@@ -4,7 +4,7 @@
 
 - 项目代号：猫爪远程（Maozhua Remote）
 - 许可证：[MIT](LICENSE)
-- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5、局域网直连 PoC 与 **Linux PC 端（X11 局域网远程桌面）**已实现并通过实测；WinUI 3 暂缓，Android 客户端待开发
+- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5、局域网直连 PoC 与 **Linux PC 端后端（X11 局域网远程桌面）**已实现并通过实测；PC 正式前端已定为 **Flutter Desktop + Rust**（见 ADR-0003），Android 客户端待开发
 
 ## 为什么是猫爪远程
 
@@ -22,10 +22,10 @@
 ```
 Android 主控端 ┐
                ├─ WSS(443) 信令 ─► Cloudflare 边缘 ─Tunnel─► Rust 信令服务
-Windows 主控端 ┘                         │
+PC 主控端（Flutter）┘                     │
                                          └─ 交换 SDP / ICE candidates / TURN 凭证
 
-主控端 ◄──── WebRTC ICE 打洞成功：UDP 直连 ────► Windows 被控端
+主控端 ◄──── WebRTC ICE 打洞成功：UDP 直连 ────► PC 被控端（Windows / Linux）
    └──────── 打洞失败：TURN 中继（兜底）──────────┘
 ```
 
@@ -43,11 +43,12 @@ Windows 主控端 ┘                         │
 
 | 模块 | 技术 |
 | --- | --- |
-| Linux PC 端（当前优先） | Rust：X11 截屏 + XTEST 输入注入 + minifb 主控窗口（`mz-linux`） |
-| Windows 界面 | WinUI 3（C#）+ Windows App SDK（暂缓，先用 Linux 端验证闭环） |
+| PC 前端（Windows / Linux） | Flutter Desktop（Dart + Flutter），`apps/desktop/` 规划中（ADR-0003） |
+| PC 后端（当前优先 Linux） | Rust：X11 截屏 + XTEST 输入注入（`mz-linux`）；`minifb` 主控窗口降级为调试/验证工具 |
 | Windows 核心/被控端 | Rust（`cdylib` + Windows Service / 会话内 Agent） |
 | Android 主控端 | Kotlin + Jetpack Compose + WebRTC Android SDK |
 | 信令服务 | Rust（axum + WebSocket） |
+| 前后端桥接 | `flutter_rust_bridge`（Flutter ↔ Rust FFI） |
 | 媒体与传输 | WebRTC（当前 Linux LAN：JPEG 帧走 `control` DataChannel；目标 H.264 视频轨） |
 | 信令入口 | Cloudflare Tunnel |
 | 中继兜底 | Cloudflare Realtime TURN / 自建 coturn |
@@ -64,6 +65,8 @@ Windows 主控端 ┘                         │
     protocol.md                   # 信令协议与 DataChannel 协议 v0.1
     development-plan.md           # 开发计划（里程碑、WBS、验收指标、风险）
     adr/0001-architecture-decisions.md
+    adr/0002-dual-stack-domain-ddns.md
+    adr/0003-pc-flutter-rust.md   # PC 端 Flutter Desktop + Rust
   crates/
     mz-core/                      # 协议、信令客户端、会话状态
     mz-lan/                       # 局域网直连：本地信令网关 + WebRTC 会话 + DataChannel
@@ -73,8 +76,9 @@ Windows 主控端 ┘                         │
   server/
     signaling/                    # Rust 信令服务
   apps/
-    linux/                        # Linux PC 端说明（实现位于 crates/mz-linux）
-    windows/                      # WinUI 3 工程（Windows 上生成，暂缓）
+    desktop/                      # Flutter Desktop 前端（Windows / Linux，规划中）
+    linux/                        # Linux PC 端后端说明（实现位于 crates/mz-linux）
+    windows/                      # 旧 WinUI 3 占位说明（已被 apps/desktop 取代）
     android/                      # Kotlin 工程（Android Studio）
   infra/
     cloudflare/                   # cloudflared Named Tunnel 示例配置
@@ -93,14 +97,14 @@ cargo run -p mz-lan --bin mz-lan-connect -- \
   --url ws://<主机局域网IP>:8080/ws --device-id MZ-LAN --password <主机打印的密码>
 ```
 
-当前 PoC 限制：明文 `ws://`、自动确认连接、单会话、CLI 验证；TLS/8443 直连网关、局域网自动发现、WinUI 3 / Android 接入待后续完成。详见 [crates/mz-lan/README.md](crates/mz-lan/README.md)。
+当前 PoC 限制：明文 `ws://`、自动确认连接、单会话、CLI 验证；TLS/8443 直连网关、局域网自动发现、Flutter Desktop / Android 接入待后续完成。详见 [crates/mz-lan/README.md](crates/mz-lan/README.md)。
 
 ## Linux PC 端（X11，局域网远程桌面，当前可用）
 
-PC 端暂不使用 WinUI 3，先用 **Linux 端**跑通完整远程桌面闭环：
+PC 端正式前端已确定为 **Flutter Desktop**，后端继续用 Rust（ADR-0003）。当前先用 Linux 端跑通完整远程桌面闭环，Windows/Linux 共用同一套 Flutter UI 与 Rust 核心：
 
 - **被控端**（`mz-linux-host`）：X11 根窗口截屏 → 按比例缩小 → JPEG 编码 → 分片经 WebRTC `control` DataChannel 发送（`frame_ack` 背压 + 15 秒无新 ack 判定对端断开）→ 接收主控键鼠 JSON 并调用 XTEST 注入。
-- **主控端**（`mz-linux-controller`）：连接局域网网关 → 收齐 JPEG 帧 → `minifb` 窗口显示；采集鼠标移动/点击/滚轮与键盘边沿 → 归一化坐标与 X11 keysym 发回被控端；对端断开或 15 秒无画面时自动关闭窗口退出。支持 `--headless` 无界面收帧验证。
+- **主控端**（`mz-linux-controller`，过渡调试壳）：连接局域网网关 → 收齐 JPEG 帧 → `minifb` 窗口显示；采集鼠标移动/点击/滚轮与键盘边沿 → 归一化坐标与 X11 keysym 发回被控端；对端断开或 15 秒无画面时自动关闭窗口退出。支持 `--headless` 无界面收帧验证。正式 PC 界面由 `apps/desktop` 的 Flutter Desktop 前端替代。
 
 ```bash
 # 终端 1：被控端（需要 X11/Xorg 会话与 XTEST 扩展，桌面会话或 Xvfb 均可）
@@ -134,18 +138,20 @@ cargo run -p mz-signaling
 - [开发环境搭建](docs/dev-setup.md)
 - [架构决策记录 ADR-0001](docs/adr/0001-architecture-decisions.md)
 - [架构决策记录 ADR-0002：IPv4/IPv6 双栈、域名直连与 DDNS](docs/adr/0002-dual-stack-domain-ddns.md)
+- [架构决策记录 ADR-0003：PC 端统一采用 Flutter Desktop 前端 + Rust 后端](docs/adr/0003-pc-flutter-rust.md)
 
 ## 开发状态
 
 - [x] 仓库骨架、MIT LICENSE、README
 - [x] 架构文档、协议草案、开发计划
 - [x] ADR-0002：IPv4/IPv6 双栈、域名直连与客户端 DDNS 方案
+- [x] ADR-0003：PC 端统一采用 Flutter Desktop 前端 + Rust 后端
 - [x] 信令服务 T1.1–T1.5：hello/心跳、设备注册与一次性密码、会话房间与 SDP/ICE 转发、TURN 短期凭证、限流与密码退避
 - [x] 局域网直连 PoC：本地信令网关 + WebRTC host candidate + DataChannel `ping/pong`（两个独立进程通过局域网 IP 验证通过）
 - [ ] T0.4：用真实域名/账号验证 Cloudflare Named Tunnel（已按用户要求暂缓）
 - [x] Linux PC 端首版（X11 LAN）：被控截屏/JPEG 推流 + XTEST 键鼠注入，主控 minifb 窗口 + 输入采集；Xvfb 双显示端到端实测通过
 - [ ] Linux PC 端完善：Wayland（portal + PipeWire）、H.264 视频轨、多显示器/剪贴板/文件传输、TLS 直连网关
-- [ ] Windows 界面 WinUI 3（已按用户要求暂缓，PC 端先做 Linux）
+- [ ] PC 前端：初始化 Flutter Desktop 工程（Windows/Linux），通过 `flutter_rust_bridge` 接入 Rust 后端并替换 `minifb` 正式壳（替代原 WinUI 3 计划）
 - [ ] 局域网直连完善：TLS 直连网关（T1.7/T1.8）、自动发现、Android 接入
 - [ ] P0：WebRTC 打洞 + 双栈候选 PoC
 - [ ] P1：Windows 被控 + Windows 主控 + Android 主控 MVP

@@ -1,6 +1,6 @@
 # ADR-0001：架构决策记录
 
-- 状态：已接受
+- 状态：已接受（PC 前端选型部分由 [ADR-0003](0003-pc-flutter-rust.md) 取代：WinUI 3 → Flutter Desktop + Rust）
 - 日期：2026-12-23
 - 决策人：猫爪远程项目组
 

@@ -1,9 +1,9 @@
 # 猫爪远程 · 开发计划 v0.1
 
 - 制定日期：2026-12-23
-- 适用范围：Linux 与 Windows 10/11 被控端/主控端 + Android 8+ 主控端 + Rust 信令服务（决策更新：PC 端暂缓 WinUI 3，先同步开发 Linux 端，见 10.3）
+- 适用范围：Linux 与 Windows 10/11 被控端/主控端 + Android 8+ 主控端 + Rust 信令服务（决策更新：PC 端统一 **Flutter Desktop 前端 + Rust 后端**，见 10.4 与 ADR-0003；此前 Linux 端优先与暂缓 WinUI 3 的历史记录见 10.3）
 - 许可：MIT
-- 相关文档：[总体架构](architecture.md) · [协议草案](protocol.md) · [ADR-0001](adr/0001-architecture-decisions.md) · [ADR-0002](adr/0002-dual-stack-domain-ddns.md)
+- 相关文档：[总体架构](architecture.md) · [协议草案](protocol.md) · [ADR-0001](adr/0001-architecture-decisions.md) · [ADR-0002](adr/0002-dual-stack-domain-ddns.md) · [ADR-0003](adr/0003-pc-flutter-rust.md)
 
 ## 1. 摘要
 
@@ -21,7 +21,7 @@
 
 1. 有一个可托管在 Cloudflare 的域名 + Cloudflare 账号，用于 Named Tunnel 与 DNS。
 2. 第一版接受“无账号体系”：设备码 + 一次性密码 + 被控端确认。
-3. 团队至少 1 名 Rust、1 名 Windows/C#、1 名 Android/Kotlin；测试与运维可兼职。
+3. 团队至少 1 名 Rust、1 名 Flutter/Dart（PC 前端）、1 名 Android/Kotlin；测试与运维可兼职。
 4. 不复制任何 GPL/AGPL 代码；依赖准入按 MIT/Apache/BSD/ISC 执行。
 
 ## 2. 范围
@@ -29,7 +29,7 @@
 ### 2.1 本期范围（MVP → Beta）
 
 - **Windows 被控端**：屏幕捕获、H.264 硬编、键鼠注入、剪贴板文本、单/多显示器、被控确认、一次性密码、隐私屏（Beta）。
-- **Windows 主控端**：WinUI 3 界面、设备码/历史、解码渲染、键鼠控制、全屏、多屏切换。
+- **PC 主控端（Windows / Linux，Flutter Desktop）**：Flutter 界面、设备码/历史、Rust 后端解码渲染（平台纹理）、键鼠控制、全屏、多屏切换。
 - **Android 主控端**：Kotlin + Compose、设备码/扫码、WebRTC 解码渲染、触控板/直接触控、虚拟键盘与组合键、剪贴板文本。
 - **信令服务**：Rust axum WebSocket、设备注册、连接请求、SDP/ICE 转发、TURN 短期凭证、限流。
 - **网络**：Cloudflare Tunnel 仅暴露信令；STUN 地址发现；ICE UDP 打洞；TURN 兜底（Cloudflare Realtime TURN / 自建 coturn）。
@@ -45,7 +45,7 @@
 
 ## 3. 技术基线（已定，不再讨论）
 
-- Windows UI：WinUI 3（C#）；Windows 核心：Rust `cdylib`；被控核心：Rust。
+- PC 前端：Flutter Desktop（Dart + Flutter），一套 UI 覆盖 Windows/Linux；PC 后端：Rust（`mz-core`、`mz-lan`、`mz-win-core`、`mz-linux`、`mz-host`、`server/signaling`），经 `flutter_rust_bridge` FFI 与 Flutter 通信；原 `minifb` 主控窗口仅作调试/无界面验证壳。
 - Android：Kotlin 原生 + Jetpack Compose + WebRTC Android SDK；**不引入 Rust/JNI**。
 - 传输：标准 WebRTC；视频 H.264；输入/剪贴板/文件走 DataChannel；音频（P2）Opus。
 - Cloudflare Tunnel 只做信令；**音视频绝不经过 Tunnel**；地址发现靠 STUN；直连失败走 TURN。
@@ -57,8 +57,8 @@
 
 | 角色 | 人数 | 主要负责 |
 | --- | --- | --- |
-| Rust 系统工程师 | 1–2 | 信令服务、webrtc-rs、Windows 捕获/编码/输入、FFI |
-| Windows 客户端工程师 | 1 | WinUI 3、D3D11 渲染、托盘/安装包 |
+| Rust 系统工程师 | 1–2 | 信令服务、webrtc-rs、Windows/Linux 捕获/编解码/输入、FFI 桥接 |
+| PC 前端工程师（Flutter） | 1 | Flutter Desktop UI（Windows/Linux）、画面纹理渲染、托盘/安装包 |
 | Android 工程师 | 1 | Compose、WebRTC SDK、MediaCodec、触控交互 |
 | 测试/运维（兼职） | 0.5 | 网络矩阵、回归、构建与发布、安全扫描 |
 
@@ -81,7 +81,7 @@
 | --- | --- | --- | --- | --- | --- |
 | T0.1 | 仓库骨架、MIT、README、架构/协议/ADR/计划 | 当前仓库 | 1 | M0（已完成） | — |
 | T0.2 | Rust workspace 可构建；CI：fmt/clippy/test/cargo-deny | `.github/workflows/ci.yml`、`deny.toml` | 0.5 | M0 | T0.1 |
-| T0.3 | Windows 开发环境文档（VS 2022、WinUI 3、Rust 工具链）；Android 环境文档 | `docs/dev-setup.md` | 1 | M0 | — |
+| T0.3 | Windows 开发环境文档（VS 2022 构建工具、Flutter SDK、Rust 工具链）；Android 环境文档 | `docs/dev-setup.md` | 1 | M0 | — |
 | T0.4 | Cloudflare Named Tunnel 本地联调：`cloudflared` 把 `127.0.0.1:8080` 暴露为 `wss://signal.<domain>` | `infra/cloudflare/config.example.yml` + 验证记录 | 0.5 | M0 | 域名/账号 |
 | T0.5 | Issue/PR 模板、分支保护、依赖许可清单 | `.github/`、`THIRD_PARTY_LICENSES.md` | 0.5 | M0 | — |
 
@@ -127,14 +127,14 @@
 | T3.11 | DDNS 更新器：STUN 探测公网 IPv4/IPv6；Cloudflare DNS / DuckDNS / RFC 2136；DPAPI 存凭证；变化才更新 | 被控端 DDNS 设置 | 2.5 | P2 | T3.4 |
 | T3.12 | 直连模式集成：监听端口、Windows 防火墙规则、TLS 证书接入、与 T1.7 对接 | 被控端“允许直连”开关 | 1.5 | P2 | T1.7, T3.11 |
 
-### E4 Windows 主控端（WinUI 3 + Rust，12 pd）
+### E4 PC 主控端（Flutter Desktop + Rust，12 pd）
 
 | ID | 任务 | 产出 | 估算 | 阶段 | 依赖 |
 | --- | --- | --- | --- | --- | --- |
-| T4.1 | WinUI 3 工程：托盘、主窗口、连接页、设置页、被控确认弹窗 | `apps/windows` | 2.5 | P1 | T0.3 |
-| T4.2 | Rust `cdylib` FFI 边界：初始化、连接、事件回调、渲染句柄；C# 封装 | `mz-core` C ABI | 2 | P1 | T3.1 |
-| T4.3 | 解码渲染：D3D11VA 硬解 + 共享纹理 → `SwapChainPanel` | 低延迟画面 | 3 | P1 | T4.2 |
-| T4.4 | 主控输入：键鼠捕获、全屏、快捷键、Ctrl+Alt+Del 屏蔽说明 | 控制输入 | 1.5 | P1 | T3.3 |
+| T4.1 | Flutter Desktop 工程（Windows/Linux）：托盘、主窗口、连接页、设置页、被控确认弹窗 | `apps/desktop` | 2.5 | P1 | T0.3 |
+| T4.2 | Rust FFI 边界：`flutter_rust_bridge` 生成绑定；初始化、连接、事件订阅、渲染纹理句柄；Dart 封装 | `mz-core` / `mz-lan` 桥接层 | 2 | P1 | T3.1 |
+| T4.3 | 解码渲染：Rust 解码 → 共享内存/平台纹理（Windows D3D11VA 共享纹理，Linux 软件纹理回退）→ Flutter 纹理组件 | 低延迟画面 | 3 | P1 | T4.2 |
+| T4.4 | 主控输入：Flutter 采集键鼠/手势 → FFI → Rust 注入；全屏、快捷键、Ctrl+Alt+Del 屏蔽说明 | 控制输入 | 1.5 | P1 | T3.3 |
 | T4.5 | 设备码连接、历史记录、错误提示、诊断页（RTT/码率/路径） | 连接体验 | 1.5 | P1 | T2.5 |
 | T4.6 | 多显示器切换、窗口/全屏切换、分辨率适配 | 多屏控制 | 1.5 | P1 | T3.4 |
 | T4.7 | 主控端“域名/IP 直连”入口：域名输入、A/AAAA 解析结果、证书指纹确认、连接诊断 | 直连 UI | 1 | P2 | T2.7, T4.5 |
@@ -176,13 +176,13 @@
 
 ## 6. 14 周排期
 
-| 周 | Rust/信令 | Windows 被控 | Windows 主控（WinUI 3） | Android 主控 | 测试/交付 |
+| 周 | Rust/信令 | Windows 被控 | PC 主控（Flutter Desktop + Rust） | Android 主控 | 测试/交付 |
 | --- | --- | --- | --- | --- | --- |
-| W1 | 仓库/CI、Tunnel 联调 | 环境与 WGC 调研 | 环境与项目模板 | 环境与 SDK 验证 | 协议 v0.1 评审 |
-| W2 | T1.1 信令骨架、T2.6 双栈候选 | T3.1 捕获、T3.2 编码 PoC | T4.2 FFI 边界 | T2.2 WebRTC PoC | P0 联调 |
-| W3 | T2.3 ICE/STUN/TURN、T2.7 域名解析器 | 编码参数调优 | 解码 PoC | SurfaceView 渲染 | **P0 Gate**：延迟/打洞/双栈数据 |
-| W4 | T1.2 设备注册 | 会话接入 T2.1 | T4.1 UI 壳 | T5.1 连接页 | 测试用例设计 |
-| W5 | T1.3 会话转发 | 捕获→编码→Track | T4.3 解码渲染 | T5.2 拉流 | 端到端联调 |
+| W1 | 仓库/CI、Tunnel 联调 | 环境与 WGC 调研 | Flutter SDK 与空工程（apps/desktop） | 环境与 SDK 验证 | 协议 v0.1 评审 |
+| W2 | T1.1 信令骨架、T2.6 双栈候选 | T3.1 捕获、T3.2 编码 PoC | T4.2 flutter_rust_bridge 边界 | T2.2 WebRTC PoC | P0 联调 |
+| W3 | T2.3 ICE/STUN/TURN、T2.7 域名解析器 | 编码参数调优 | 解码/纹理 PoC | SurfaceView 渲染 | **P0 Gate**：延迟/打洞/双栈数据 |
+| W4 | T1.2 设备注册 | 会话接入 T2.1 | T4.1 Flutter UI 壳 | T5.1 连接页 | 测试用例设计 |
+| W5 | T1.3 会话转发 | 捕获→编码→Track | T4.3 纹理渲染 | T5.2 拉流 | 端到端联调 |
 | W6 | T1.4 TURN 凭证 | 键鼠注入 T3.3 | T4.4 输入 | T5.3 触控 | 内测机部署 |
 | W7 | T1.5 限流/日志 | 剪贴板 T3.5 | T4.5 连接/诊断 | T5.4 虚拟键盘 | 安全联调（T6.1–T6.3） |
 | W8 | T2.4 重连 | 多屏 T3.4 | T4.6 多屏切换 | T5.5 设置/HUD | 网络矩阵第一轮 |
@@ -272,7 +272,7 @@
 | DDNS API Token 泄露 | 低 | 高 | Windows Credential Manager/DPAPI；最小权限 Token；日志脱敏；支持自建 RFC 2136 |
 | Cloudflare Realtime TURN 国内绕境外、延迟高/受限 | 中 | 高 | Beta 前自建 coturn（境内/香港）；Cloudflare TURN 仅作海外备用 |
 | Cloudflare 接入不稳定 | 中 | 中 | 信令服务可替换域名/自建入口；客户端信令地址可配置；不把媒体放 Cloudflare |
-| WinUI 3 + Rust FFI 调试成本高 | 中 | 中 | 先做最小 FFI 例子；C ABI 保持窄；渲染放 Rust，UI 只做壳 |
+| Flutter Desktop + Rust FFI/纹理桥接成本高 | 中 | 中 | 先做最小 FFI 例子；固定 flutter_rust_bridge 与 Flutter/Rust 版本；视频走共享内存/平台纹理，避免逐帧拷贝 |
 | WGC 抓不到独占全屏/受保护内容 | 中 | 低 | 文档说明；必要时回退 DXGI Desktop Duplication（P2） |
 | UAC/锁屏桌面隔离 | 高 | 中 | MVP 明确不支持；P2 用 Service + 会话内 Agent 专项攻关 |
 | Android 厂商后台限制/切网断连 | 中 | 中 | 主控端前台运行；监听网络回调；ICE restart；重连 UI 友好 |
@@ -284,7 +284,7 @@
 ## 10. 立即开始（第 1 周任务清单）
 
 - [x] **T0.2（部分）** 补齐 `Cargo.toml` 工作区可构建；`cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test` 已通过；CI 已配置，`cargo deny check` 待安装后在 CI 验证。
-- [x] **T0.3** 写 `docs/dev-setup.md`：Windows 11 + VS 2022（WinUI 3/Windows App SDK）+ Rust 工具链；Android Studio + 真机。
+- [x] **T0.3** 写 `docs/dev-setup.md`：Windows 11 + Flutter Desktop（Windows desktop）+ Rust 工具链；Android Studio + 真机。（原 WinUI 3 环境说明已按 ADR-0003 更新）
 - [ ] **T0.4** 申请/确认域名；创建 Named Tunnel；用 `cloudflared` 将本地 `127.0.0.1:8080` 暴露为 `wss://signal.<domain>`；记录配置。（示例配置已就绪，待真实域名/账号）
 - [ ] **协议评审**：冻结 `docs/protocol.md` 的 v0.1（至少冻结 `hello`、`host_register`、`connect_request`、`session_started`、`offer/answer/ice_candidate`）。（消息已实现并有集成测试，待正式评审冻结）
 - [x] **T1.1** 搭出可回显的 axum WebSocket 服务，作为 Tunnel 联调目标。
@@ -292,7 +292,7 @@
 - [x] **T1.3** 会话房间：`connect_request`、`incoming_connection`、accept/reject、`session_started`、offer/answer/ICE 转发、断线清理。
 - [x] **T1.4** TURN 短期凭证：coturn `use-auth-secret` REST 签发、`turn_refresh` → `turn_credentials`、会话自动下发；Cloudflare API 直连签发待接入。
 - [x] **T1.5** 限流、密码错误退避、结构化日志、基础指标（`/healthz` 含设备/会话计数）。
-- [ ] 建好 Android 空工程与 WinUI 3 空工程（在各自开发机的 Windows/Android Studio 上生成后提交）。
+- [ ] 建好 Android 空工程与 Flutter Desktop 空工程（`apps/desktop`，在各自开发机上生成后提交）。
 
 ### 10.1 执行记录（2026-12-23）
 
@@ -308,8 +308,8 @@
 - [x] **LP-3 局域网 WebRTC DataChannel**：`webrtc` 0.21.5（webrtc-rs），纯 host candidate + 非 trickle ICE；`control` DataChannel `ping/pong` 验证通过。
 - [x] **验证**：`cargo test -p mz-lan --test lan_flow` 通过；SDP 中 host candidate 为局域网地址 `172.18.17.168`；两个独立进程通过 `ws://172.18.17.168:<port>/ws` 实测连通。
 - [ ] **LP-4 直连网关 TLS/证书**：WSS（T1.7/T1.8），当前 PoC 为明文 `ws://`。
-- [ ] **LP-5 局域网自动发现与确认交互**：mDNS/UDP 广播发现、WinUI/Android 确认弹窗与 SAS 码（当前主机自动确认）。
-- [ ] **LP-6 客户端接入**：WinUI 3（Windows 双角色）与 Android Kotlin 主控端接入 LAN 直连；Windows/Android 开发机环境待补。
+- [ ] **LP-5 局域网自动发现与确认交互**：mDNS/UDP 广播发现、Flutter Desktop/Android 确认弹窗与 SAS 码（当前主机自动确认）。
+- [ ] **LP-6 客户端接入**：Flutter Desktop（Windows/Linux 双角色）与 Android Kotlin 主控端接入 LAN 直连；开发机环境待补。
 - [ ] **LP-7 视频管线**：Windows WGC 捕获 + H.264 编码 + WebRTC video track 与 Android 解码渲染（T3.1/T3.2/T2.2）。
 
 ### 10.3 PC 端策略调整：暂缓 WinUI 3，优先 Linux 端（2026-12-23）
@@ -327,7 +327,7 @@
 | LX-7 | Xvfb 端到端实测 | [x] | 双 Xvfb：被控 1280×720 → 主控显示；鼠标移动/点击/滚轮/`a`/`Ctrl+C` 注入成功；release 10 fps（6 秒 60 帧）；主控 `SIGKILL` 后恢复接受新会话 |
 | LX-8 | Wayland 捕获与输入 | [ ] | xdg-desktop-portal ScreenCast + PipeWire；RemoteDesktop portal（或 libei）注入 |
 | LX-9 | H.264 视频轨替代 JPEG over DataChannel | [ ] | Linux 捕获 → H.264 编码 → WebRTC video track；HUD 统计、码率控制 |
-| LX-10 | Linux 桌面壳与完整体验 | [ ] | 替换 minifb 为正式 PC 壳（egui/Tauri/GTK4 待定）；多显示器、剪贴板、文件传输、音频 |
+| LX-10 | Linux 桌面壳与完整体验 | [ ] | 正式 PC 壳统一由 `apps/desktop` Flutter Desktop 替代 `minifb`（ADR-0003，见 10.4）；多显示器、剪贴板、文件传输、音频 |
 | LX-11 | 安全与直连网关 | [ ] | WSS/TLS（T1.7/T1.8）、确认弹窗、SAS/证书校验、局域网自动发现；与 Windows/Android 共用 |
 
 **对排期的影响：**
@@ -335,6 +335,25 @@
 - Windows WinUI 3 任务（T4.1–T4.7 中依赖 UI 的部分）标记为**暂缓**；`mz-win-core` 的 Windows 捕获/编码/输入仍可先做 Rust 核心，待 WinUI 3 恢复时再接壳。
 - Linux X11 首版已把“捕获 → 编码 → DataChannel → 渲染 + 输入注入”闭环用纯 Rust 验证，后续 H.264/视频轨与 Wayland 可复用同一 `mz-lan` 会话层。
 - 风险：JPEG over DataChannel 的帧率/CPU/带宽不适合作为最终方案（debug 构建 1280×720 约 5 fps），LX-9 应优先安排；Wayland 在主流发行版占比上升，LX-8 需在 Beta 前完成。
+
+### 10.4 PC 前端改用 Flutter Desktop + Rust 后端（2026-12-23）
+
+用户决策：“PC 端前端使用跨平台框架，后端使用 Rust”，确认选型 **Flutter Desktop + Rust**（见 ADR-0003）。原 WinUI 3 方案废止，Linux `minifb` 主控窗口保留为调试/无界面验证壳。
+
+| ID | 任务 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| FD-1 | 决策与文档更新 | [x] | 新增 ADR-0003；更新 README、architecture、development-plan、dev-setup 与 apps/desktop 说明 |
+| FD-2 | 初始化 Flutter Desktop 工程 | [ ] | Windows 开发机安装 Flutter SDK（Windows desktop），在 `apps/desktop` 生成 Windows/Linux 工程 |
+| FD-3 | Rust FFI 桥接 | [ ] | 接入 `flutter_rust_bridge`，暴露连接/事件/会话 API；Dart 封装与最小示例 |
+| FD-4 | 画面纹理渲染 | [ ] | Rust 解码帧写入共享内存/平台纹理 → Flutter 纹理组件显示（替代 minifb 主控窗口） |
+| FD-5 | 主控与被控界面 | [ ] | 设备码/历史、连接页、被控设置/确认弹窗、全屏/多屏、输入采集、诊断 HUD |
+| FD-6 | 构建与打包 | [ ] | Windows 安装包与 Linux 构建脚本；CI 增加 Flutter 静态检查与构建 |
+
+**对排期与任务的影响：**
+
+- E4 的 T4.1–T4.7 改为 Flutter Desktop + Rust 方案；不再需要 WinUI 3 与 C# 工程，也不再维护 `apps/windows` 的 WinUI 实现。
+- `apps/desktop` 是 PC 端唯一正式前端工程；`apps/windows` 仅保留历史占位说明。
+- 现有 `crates/mz-linux` / `mz-lan` Rust 后端能力直接复用，后续以 FFI 暴露给 Flutter；`mz-linux-controller` 的 `--headless --save-frame` 继续用于 CI/无桌面验证。
 
 ## 11. 待确认问题
 

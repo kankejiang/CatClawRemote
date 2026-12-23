@@ -1,12 +1,12 @@
 # 猫爪远程 · 总体架构
 
-> 状态：v0.1（2026-12-23，含 Linux PC 端首版与局域网 PoC 补充）· 适用范围：Linux / Windows 双角色 PC + Android 主控 · 许可：MIT
+> 状态：v0.2（2026-12-23，含 Linux PC 端首版、局域网 PoC 与 PC 端 Flutter Desktop + Rust 决策）· 适用范围：Linux / Windows 双角色 PC + Android 主控 · 许可：MIT
 
 ## 1. 目标与边界
 
 ### 1.1 目标
 
-- **PC 双角色（Linux 优先，Windows 后续）**：同一个客户端既可被控，也可作为主控端。当前 PC 端暂缓 WinUI 3，先用 Linux X11 客户端验证完整闭环（被控 + 主控），Windows 复用同一套 Rust 核心与 LAN 会话层。
+- **PC 双角色（Windows / Linux）**：同一个客户端既可被控，也可作为主控端；PC 端统一采用 **Flutter Desktop 前端 + Rust 后端**（ADR-0003）。当前先用 Linux X11 纯 Rust 客户端验证完整闭环（被控 + 主控），Windows 复用同一套 Rust 核心与 LAN 会话层，正式界面由 `apps/desktop` 的 Flutter 工程提供。
 - **Android 仅主控**：手机控制 Windows，不做 Android 被控端。
 - **无公网 IP 可用**：家庭宽带、公司内网、4G/5G 网络下均可建立连接。
 - **IPv4/IPv6 双栈**：同一会话同时收集并尝试 IPv4、IPv6 候选；支持域名访问（A + AAAA）。
@@ -26,16 +26,17 @@
 ## 2. 角色与组件
 
 ```
-┌──────────────────────────── Windows 10/11 ────────────────────────────┐
-│  WinUI 3 UI (C#)                                                      │
-│   ├─ 主控窗口：设备码/扫码、画面、键鼠、文件面板                         │
+┌──────────────────── PC 客户端（Windows 10/11 / Linux）─────────────────┐
+│  Flutter Desktop UI (Dart，apps/desktop)                               │
+│   ├─ 主控窗口：设备码/扫码、画面纹理、键鼠/触控、文件面板                │
 │   ├─ 被控设置：设备码、一次性密码、确认弹窗、权限                       │
-│   └─ Rust Core (cdylib, C ABI)                                        │
-│        ├─ 捕获：Windows.Graphics.Capture (WGC)                         │
-│        ├─ 编码：Media Foundation H.264 硬编 MFT                        │
-│        ├─ 输入：SendInput (windows-rs)                                 │
+│   └─ Rust Backend（复用 crates，经 flutter_rust_bridge FFI 调用）       │
+│        ├─ Windows 捕获：Windows.Graphics.Capture (WGC)                 │
+│        ├─ Linux 捕获：X11 (x11rb) / 后续 PipeWire                       │
+│        ├─ 编码：Media Foundation H.264 硬编 MFT（Linux 后续 H.264）     │
+│        ├─ 输入：SendInput (windows-rs) / XTEST                          │
 │        ├─ WebRTC：webrtc-rs（ICE/DTLS/SRTP/DataChannel）               │
-│        └─ 解码/渲染：D3D11VA / 共享纹理 → SwapChainPanel               │
+│        └─ 解码/渲染：D3D11VA / 共享纹理 → Flutter 纹理（Linux 回退软件纹理）│
 │  被控端形态（P2）：Windows Service (SYSTEM) + 每个登录会话一个 Agent   │
 └───────────────────────────────────────────────────────────────────────┘
 ┌──────────────────────────── Android 8+ ───────────────────────────────┐
@@ -133,21 +134,21 @@
 
 - 优点：不依赖公网 IP、Cloudflare Tunnel、STUN/TURN；同一局域网内 WebSocket 与 WebRTC UDP 均直接走局域网地址。
 - 已验证：`crates/mz-lan/tests/lan_flow.rs` 通过容器局域网地址 `172.18.17.168` 完成信令、SDP 交换与 DataChannel `ping/pong`；两个独立 CLI 进程实测通过。
-- 尚未完成：TLS/8443 直连网关（T1.7/T1.8）、局域网自动发现、WinUI 3 / Android 客户端接入、正式确认弹窗与 SAS 校验、视频采集/编码/渲染。
+- 尚未完成：TLS/8443 直连网关（T1.7/T1.8）、局域网自动发现、Flutter Desktop / Android 客户端接入、正式确认弹窗与 SAS 校验、视频采集/编码/渲染。
 - 当前为 PoC：使用明文 `ws://`、主机自动确认、单会话；后续接入正式直连网关时改为 `wss://<host>:8443/signal` 并复用同一 WebRTC 传输层。
 
 ### 3.7 Linux PC 端（X11 局域网首版，当前可用）
 
-按“PC 端先不用 WinUI 3，同步开发 Linux 端”的决策，新增 `crates/mz-linux`：
+按“PC 端统一 Flutter Desktop 前端 + Rust 后端（ADR-0003）”的决策，当前先以纯 Rust 的 Linux 端验证闭环，新增 `crates/mz-linux`；正式 GUI 后续由 `apps/desktop` Flutter 工程替代 `minifb`：
 
 ```
 Linux 被控端（mz-linux-host）
   ├─ mz-lan::HostRuntime：本地信令网关（0.0.0.0:8080/ws，STUN/TURN 为空）+ 设备注册 + 连续会话
   ├─ X11Screen：x11rb 截取根窗口（BGRA→RGB）→ 最近邻缩放到 --max-width → JPEG 编码
   └─ control DataChannel：hello / frame 元数据 + 24KB 分片；收 frame_ack 背压；收 input JSON → XTEST 注入
-Linux 主控端（mz-linux-controller）
+Linux 主控端（mz-linux-controller，过渡调试壳）
   ├─ mz-lan::ControllerSession → mz_linux::ControllerConnection（后台收帧/重组/回 ack/发输入）
-  ├─ minifb X11 窗口：显示 JPEG 解码后的 RGB 帧，窗口缩放时最近邻 blit
+  ├─ minifb X11 窗口：显示 JPEG 解码后的 RGB 帧，窗口缩放时最近邻 blit（正式壳由 Flutter Desktop 替代）
   └─ 采集鼠标移动/左中右键/滚轮/键盘边沿 → 归一化坐标 + X11 keysym → input JSON
 ```
 
@@ -171,7 +172,7 @@ Linux 主控端（mz-linux-controller）
 
 ### 4.2 主控端
 
-- **Windows**：webrtc-rs 接收 H.264 → 硬解（D3D11VA / Media Foundation）→ 共享纹理 → WinUI 3 `SwapChainPanel` 渲染。
+- **PC（Windows / Linux，Flutter Desktop + Rust）**：Rust（`webrtc-rs`）接收视频帧/码流 → 解码（Windows：D3D11VA / Media Foundation；Linux：后续硬解或软解回退）→ 共享内存/平台纹理 → Flutter 纹理渲染；输入与 UI 事件经 `flutter_rust_bridge` 发回 Rust。当前 Linux 过渡壳 `minifb` 直接显示解码后的 RGB 帧。
 - **Android**：WebRTC Android SDK 接收 → MediaCodec 硬解 → `SurfaceView` 渲染；触摸/键盘事件封装为 DataChannel 消息发送给被控端。
 
 ### 4.3 输入与辅助数据（DataChannel）
@@ -214,7 +215,7 @@ Linux 主控端（mz-linux-controller）
 | --- | --- | --- |
 | Windows 10/11 | Session 0 无法直接抓桌面/注入输入；UAC 安全桌面隔离 | MVP 先用户态 Agent；P2 增加 SYSTEM Service + 会话内 Agent，单独处理 Winlogon 桌面 |
 | Windows 显示 | 多显示器、DPI 缩放、全屏游戏独占 | MVP 主显示器；P2 多屏与 DPI 适配；独占全屏走 WGC 兼容性验证 |
-| WinUI 3 | 无官方 Rust 绑定 | C# 写 UI；Rust 编译为 `cdylib`，C ABI + P/Invoke |
+| PC 前端 | Flutter Desktop 跨 Windows/Linux；与 Rust 经 `flutter_rust_bridge` FFI | Dart 写 UI，Rust 负责捕获/编解码/网络；高帧率画面走共享内存/平台纹理，避免逐帧拷贝；`minifb` 仅保留为调试壳 |
 | Android | 无被控需求；仅主控 | 省掉 MediaProjection/无障碍权限，只做解码渲染与输入回传 |
 | Android 网络 | 切网/后台限制 | 连接页保持前台；监听网络变化，ICE restart；切网后 3 秒内恢复 |
 | 国内网络 | UDP 丢包/限速、跨运营商、Cloudflare 绕境外 | 信令可换自建节点；TURN 自建境内；保留 TURN over TLS 443 |

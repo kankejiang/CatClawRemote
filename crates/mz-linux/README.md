@@ -1,6 +1,6 @@
 # mz-linux · 猫爪远程 Linux PC 端（X11 局域网首版）
 
-Linux 端同时支持 **被控端** 与 **主控端**（与 Windows 双角色定位一致）。当前目标是先不依赖 WinUI 3、不依赖 Cloudflare，在局域网内跑通“看到屏幕 + 控制键鼠”的完整闭环。
+Linux 端同时支持 **被控端** 与 **主控端**（与 Windows 双角色定位一致）。当前目标是先不依赖 Cloudflare，在局域网内跑通“看到屏幕 + 控制键鼠”的完整闭环；PC 正式前端统一为 Flutter Desktop（ADR-0003），本 crate 提供其后端与 `minifb` 过渡调试壳。
 
 ## 能力
 
@@ -82,4 +82,4 @@ cargo run -p mz-linux --bin mz-linux-controller -- \
 - 画面走 JPEG + DataChannel（便于 PoC），尚未切换到 H.264 视频轨 / 硬件编解码；当前帧率与码率控制较粗（`--fps` + `frame_ack` 背压）。
 - 无多显示器选择、剪贴板、文件传输、音频、输入法/Unicode 文本与自动按键重复（按住键依赖主控窗口采集到重复按压）。
 - 输入状态按帧轮询采样，短于约一帧（~16 ms）的瞬时按下+抬起可能漏采；会话保活依赖 `frame_ack` 与画面空闲检测，尚未引入独立应用层心跳。
-- 主控 GUI 基于 `minifb`（X11 位图窗口），后续可替换为 Tauri/egui/GTK4 等更完整的 PC 壳。
+- 主控 GUI 目前基于 `minifb`（X11 位图窗口），属于过渡调试壳；正式 PC 壳由 `apps/desktop` 的 Flutter Desktop 前端替代（ADR-0003），`minifb` 保留用于无桌面/CI 验证。
