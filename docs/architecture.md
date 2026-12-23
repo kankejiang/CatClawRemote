@@ -1,12 +1,12 @@
 # 猫爪远程 · 总体架构
 
-> 状态：v0.1（2026-12-23）· 适用范围：Windows 被控/主控 + Android 主控 · 许可：MIT
+> 状态：v0.1（2026-12-23，含 Linux PC 端首版与局域网 PoC 补充）· 适用范围：Linux / Windows 双角色 PC + Android 主控 · 许可：MIT
 
 ## 1. 目标与边界
 
 ### 1.1 目标
 
-- **Windows 双角色**：同一个安装包既可被控，也可作为主控端控制其他 Windows。
+- **PC 双角色（Linux 优先，Windows 后续）**：同一个客户端既可被控，也可作为主控端。当前 PC 端暂缓 WinUI 3，先用 Linux X11 客户端验证完整闭环（被控 + 主控），Windows 复用同一套 Rust 核心与 LAN 会话层。
 - **Android 仅主控**：手机控制 Windows，不做 Android 被控端。
 - **无公网 IP 可用**：家庭宽带、公司内网、4G/5G 网络下均可建立连接。
 - **IPv4/IPv6 双栈**：同一会话同时收集并尝试 IPv4、IPv6 候选；支持域名访问（A + AAAA）。
@@ -18,7 +18,7 @@
 
 ### 1.2 MVP 非目标
 
-- Android 被控端、iOS、macOS、Linux、Web 客户端
+- Android 被控端、iOS、macOS、Web 客户端（Wayland 桌面捕获在 Linux 端后续任务中补齐）
 - 4K/144Hz、游戏级手柄、远程打印、远程摄像头
 - 账号云同步、企业设备管理后台（P2 之后）
 - 保证任意 NAT 组合都能直连（打洞失败必须接受中继）
@@ -135,6 +135,26 @@
 - 已验证：`crates/mz-lan/tests/lan_flow.rs` 通过容器局域网地址 `172.18.17.168` 完成信令、SDP 交换与 DataChannel `ping/pong`；两个独立 CLI 进程实测通过。
 - 尚未完成：TLS/8443 直连网关（T1.7/T1.8）、局域网自动发现、WinUI 3 / Android 客户端接入、正式确认弹窗与 SAS 校验、视频采集/编码/渲染。
 - 当前为 PoC：使用明文 `ws://`、主机自动确认、单会话；后续接入正式直连网关时改为 `wss://<host>:8443/signal` 并复用同一 WebRTC 传输层。
+
+### 3.7 Linux PC 端（X11 局域网首版，当前可用）
+
+按“PC 端先不用 WinUI 3，同步开发 Linux 端”的决策，新增 `crates/mz-linux`：
+
+```
+Linux 被控端（mz-linux-host）
+  ├─ mz-lan::HostRuntime：本地信令网关（0.0.0.0:8080/ws，STUN/TURN 为空）+ 设备注册 + 连续会话
+  ├─ X11Screen：x11rb 截取根窗口（BGRA→RGB）→ 最近邻缩放到 --max-width → JPEG 编码
+  └─ control DataChannel：hello / frame 元数据 + 24KB 分片；收 frame_ack 背压；收 input JSON → XTEST 注入
+Linux 主控端（mz-linux-controller）
+  ├─ mz-lan::ControllerSession → mz_linux::ControllerConnection（后台收帧/重组/回 ack/发输入）
+  ├─ minifb X11 窗口：显示 JPEG 解码后的 RGB 帧，窗口缩放时最近邻 blit
+  └─ 采集鼠标移动/左中右键/滚轮/键盘边沿 → 归一化坐标 + X11 keysym → input JSON
+```
+
+- 复用：`mz-lan` 暴露 `HostRuntime`（一次注册、连续接受会话）、`ControllerSession`、原始 `control` DataChannel 与 PeerConnection 状态流；`Platform` 新增 `linux`。主机会话加入 `frame_ack` 5 秒看门狗与 `Failed/Closed` 状态监听，对端崩溃/强杀后可自动回到等待状态并接受新主控。
+- 当前取舍：先以 JPEG + DataChannel 打通“画面 + 输入”闭环，尚未切换 H.264 视频轨 / 硬件编解码；仅支持 X11/Xorg + XTEST；仍是明文 `ws://`、自动确认、单会话。
+- 已验证：两个独立 Xvfb 显示下，被控 1280×720 测试桌面 → 主控 minifb 窗口正确显示；主控鼠标移动/点击/滚轮、`a`、`Ctrl+C` 经 DataChannel 注入被控端 Tk 测试窗口；主控被 `SIGKILL` 后 5 秒看门狗结束会话并可接受新连接。
+- 后续：Wayland（xdg-desktop-portal ScreenCast + PipeWire 捕获，RemoteDesktop portal 注入）、H.264 硬件编码 + WebRTC 视频轨、多显示器/剪贴板/文件传输/音频、WSS/TLS、确认弹窗与 SAS。
 
 ## 4. 媒体管线
 

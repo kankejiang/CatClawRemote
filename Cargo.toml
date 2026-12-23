@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/mz-core",
     "crates/mz-lan",
+    "crates/mz-linux",
     "crates/mz-win-core",
     "crates/mz-host",
     "server/signaling",

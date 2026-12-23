@@ -1,10 +1,10 @@
 # 猫爪远程
 
-开源、免公网 IP、配置简单的远程桌面：**Windows 控制 Windows / Android 控制 Windows**。
+开源、免公网 IP、配置简单的远程桌面：**Windows / Linux 双角色 PC + Android 主控**。
 
 - 项目代号：猫爪远程（Maozhua Remote）
 - 许可证：[MIT](LICENSE)
-- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5 与**局域网直连 PoC（不依赖 Cloudflare）**已实现并通过测试；Windows / Android 客户端待开发
+- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5、局域网直连 PoC 与 **Linux PC 端（X11 局域网远程桌面）**已实现并通过实测；WinUI 3 暂缓，Android 客户端待开发
 
 ## 为什么是猫爪远程
 
@@ -43,11 +43,12 @@ Windows 主控端 ┘                         │
 
 | 模块 | 技术 |
 | --- | --- |
-| Windows 界面 | WinUI 3（C#）+ Windows App SDK |
+| Linux PC 端（当前优先） | Rust：X11 截屏 + XTEST 输入注入 + minifb 主控窗口（`mz-linux`） |
+| Windows 界面 | WinUI 3（C#）+ Windows App SDK（暂缓，先用 Linux 端验证闭环） |
 | Windows 核心/被控端 | Rust（`cdylib` + Windows Service / 会话内 Agent） |
 | Android 主控端 | Kotlin + Jetpack Compose + WebRTC Android SDK |
 | 信令服务 | Rust（axum + WebSocket） |
-| 媒体与传输 | WebRTC（H.264 视频 + DataChannel） |
+| 媒体与传输 | WebRTC（当前 Linux LAN：JPEG 帧走 `control` DataChannel；目标 H.264 视频轨） |
 | 信令入口 | Cloudflare Tunnel |
 | 中继兜底 | Cloudflare Realtime TURN / 自建 coturn |
 
@@ -65,13 +66,15 @@ Windows 主控端 ┘                         │
     adr/0001-architecture-decisions.md
   crates/
     mz-core/                      # 协议、信令客户端、会话状态
-    mz-lan/                       # 局域网直连 PoC：本地信令网关 + WebRTC DataChannel
+    mz-lan/                       # 局域网直连：本地信令网关 + WebRTC 会话 + DataChannel
+    mz-linux/                     # Linux PC 端：X11 截屏/XTEST 注入/JPEG 帧/主控窗口
     mz-win-core/                  # Windows 捕获/编码/输入/解码/webrtc-rs
     mz-host/                      # Windows 被控端入口
   server/
     signaling/                    # Rust 信令服务
   apps/
-    windows/                      # WinUI 3 工程（Windows 上生成）
+    linux/                        # Linux PC 端说明（实现位于 crates/mz-linux）
+    windows/                      # WinUI 3 工程（Windows 上生成，暂缓）
     android/                      # Kotlin 工程（Android Studio）
   infra/
     cloudflare/                   # cloudflared Named Tunnel 示例配置
@@ -91,6 +94,28 @@ cargo run -p mz-lan --bin mz-lan-connect -- \
 ```
 
 当前 PoC 限制：明文 `ws://`、自动确认连接、单会话、CLI 验证；TLS/8443 直连网关、局域网自动发现、WinUI 3 / Android 接入待后续完成。详见 [crates/mz-lan/README.md](crates/mz-lan/README.md)。
+
+## Linux PC 端（X11，局域网远程桌面，当前可用）
+
+PC 端暂不使用 WinUI 3，先用 **Linux 端**跑通完整远程桌面闭环：
+
+- **被控端**（`mz-linux-host`）：X11 根窗口截屏 → 按比例缩小 → JPEG 编码 → 分片经 WebRTC `control` DataChannel 发送（`frame_ack` 背压 + 5 秒无 ack 判定对端断开）→ 接收主控键鼠 JSON 并调用 XTEST 注入。
+- **主控端**（`mz-linux-controller`）：连接局域网网关 → 收齐 JPEG 帧 → `minifb` 窗口显示；采集鼠标移动/点击/滚轮与键盘边沿 → 归一化坐标与 X11 keysym 发回被控端。支持 `--headless` 无界面收帧验证。
+
+```bash
+# 终端 1：被控端（需要 X11/Xorg 会话与 XTEST 扩展，桌面会话或 Xvfb 均可）
+cargo run -p mz-linux --bin mz-linux-host -- --bind 0.0.0.0:8080
+
+# 终端 2：主控端（图形窗口，需要 X11 会话）
+cargo run -p mz-linux --bin mz-linux-controller -- \
+  --host <被控端IP> --port 8080 --device-id MZ-LINUX --password <被控端打印的密码>
+
+# 无桌面环境验证收帧（保存最后一帧 JPEG 后退出）
+cargo run -p mz-linux --bin mz-linux-controller -- \
+  --host <被控端IP> --device-id MZ-LINUX --password <密码> --headless --seconds 5 --save-frame frame.jpg
+```
+
+当前 Linux 版边界：仅 X11/Xorg（Wayland 待接入 xdg-desktop-portal + PipeWire）；明文 `ws://`、自动确认、单会话；JPEG 经 DataChannel 传输（尚未切换 H.264 视频轨）；不支持多显示器、剪贴板、文件传输与音频；主控快捷键/组合键通过 X11 keysym 注入。详见 [crates/mz-linux/README.md](crates/mz-linux/README.md) 与 [apps/linux/README.md](apps/linux/README.md)。
 
 ## 本地运行信令服务（设备码模式 / 开发用）
 
@@ -118,7 +143,10 @@ cargo run -p mz-signaling
 - [x] 信令服务 T1.1–T1.5：hello/心跳、设备注册与一次性密码、会话房间与 SDP/ICE 转发、TURN 短期凭证、限流与密码退避
 - [x] 局域网直连 PoC：本地信令网关 + WebRTC host candidate + DataChannel `ping/pong`（两个独立进程通过局域网 IP 验证通过）
 - [ ] T0.4：用真实域名/账号验证 Cloudflare Named Tunnel（已按用户要求暂缓）
-- [ ] 局域网直连完善：TLS 直连网关（T1.7/T1.8）、自动发现、WinUI 3 / Android 接入
+- [x] Linux PC 端首版（X11 LAN）：被控截屏/JPEG 推流 + XTEST 键鼠注入，主控 minifb 窗口 + 输入采集；Xvfb 双显示端到端实测通过
+- [ ] Linux PC 端完善：Wayland（portal + PipeWire）、H.264 视频轨、多显示器/剪贴板/文件传输、TLS 直连网关
+- [ ] Windows 界面 WinUI 3（已按用户要求暂缓，PC 端先做 Linux）
+- [ ] 局域网直连完善：TLS 直连网关（T1.7/T1.8）、自动发现、Android 接入
 - [ ] P0：WebRTC 打洞 + 双栈候选 PoC
 - [ ] P1：Windows 被控 + Windows 主控 + Android 主控 MVP
 - [ ] P2：Service/UAC、音频、文件传输、自动更新

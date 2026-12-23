@@ -33,6 +33,7 @@ pub enum Role {
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     Windows,
+    Linux,
     Android,
 }
 
@@ -335,6 +336,23 @@ mod tests {
         assert_eq!(hello.platform, Platform::Windows);
         assert!(hello.device_id.is_none());
         assert!(hello.capabilities.is_empty());
+    }
+
+    #[test]
+    fn serializes_linux_platform_lowercase() {
+        let hello = HelloPayload {
+            role: Role::Host,
+            device_id: Some("MZ-LINUX".to_string()),
+            name: "Linux 工作站".to_string(),
+            platform: Platform::Linux,
+            pubkey: "PUB".to_string(),
+            capabilities: vec!["datachannel".to_string()],
+            mode: Some("direct".to_string()),
+        };
+        let value = serde_json::to_value(&hello).unwrap();
+        assert_eq!(value["platform"], "linux");
+        let back: HelloPayload = serde_json::from_value(value).unwrap();
+        assert_eq!(back.platform, Platform::Linux);
     }
 
     #[test]

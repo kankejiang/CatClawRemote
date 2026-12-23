@@ -29,7 +29,7 @@
 
 | type | 方向 | payload | 说明 |
 | --- | --- | --- | --- |
-| `hello` | 客户端 → 信令 | `{role, device_id?, name, platform, pubkey, capabilities}` | 连接后第一条消息。`role`: `host` / `controller`；`platform`: `windows` / `android`；`pubkey`: Ed25519 公钥 Base64 |
+| `hello` | 客户端 → 信令 | `{role, device_id?, name, platform, pubkey, capabilities}` | 连接后第一条消息。`role`: `host` / `controller`；`platform`: `windows` / `linux` / `android`；`pubkey`: Ed25519 公钥 Base64 |
 | `hello_ack` | 信令 → 客户端 | `{session_id, server_time}` | 确认连接，分配临时会话 ID |
 | `host_register` | 被控端 → 信令 | `{device_id, name, one_time_password_hash, allow_unattended}` | 被控端上线注册。服务端只保存密码哈希（内存 + TTL） |
 | `host_registered` | 信令 → 被控端 | `{device_id, expires_at}` | 注册成功，设备码对外可连接 |
@@ -139,6 +139,36 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | `file.complete` | 双向 | `{"id":"f1"}` | 传输完成 |
 | `session.stats` | 双向 | `{"rtt_ms":32,"mbps":4.2,"fps":30,"loss":0.01}` | 2 秒一次，用于 HUD 与自适应 |
 | `ping` / `pong` | 双向 | `{"t":1798000000000}` | 延迟测量 |
+
+### 4.1 Linux 端当前实现（`mz-linux`，局域网 X11 首版）
+
+在 H.264 视频轨与正式 `input.mouse` / `input.key` 之前，Linux 首版通过同一条 `control` DataChannel 发送紧凑的 JSON 控制消息与二进制帧分片（与 `crates/mz-linux/src/protocol.rs` 一致）：
+
+文本消息（`t` 字段）：
+
+| `t` | 方向 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| `hello` | 被控 → 主控 | `width, height` | 被控屏幕物理尺寸（DataChannel 打开后立即发送） |
+| `frame` | 被控 → 主控 | `seq, width, height, size, chunks` | 一帧 JPEG 的元数据，随后发送 `chunks` 个二进制分片 |
+| `frame_ack` | 主控 → 被控 | `seq` | 收齐一帧后确认；被控端据此做背压，5 秒无 ack 判定对端断开 |
+| `input` | 主控 → 被控 | `event: {k, ...}` | 输入事件，见下表 |
+
+二进制帧分片（12 字节头 + 载荷，单分片载荷最多 24000 字节）：
+
+```
+" M Z 0x01 0x01 " | seq (u32 BE) | index (u16 BE) | total (u16 BE) | JPEG bytes
+```
+
+输入事件 `event`：
+
+| `k` | 字段 | 说明 |
+| --- | --- | --- |
+| `mouse_move` | `x, y` | 相对被控屏幕 0–1 归一化坐标 |
+| `mouse_button` | `button, down` | X11 按钮号：1 左键、2 中键、3 右键 |
+| `wheel` | `dx, dy` | 滚轮格数；`dy>0` 向上、`dx>0` 向右，被控端映射为 X11 按钮 4/5/6/7 |
+| `key` | `keysym, down` | X11 keysym（如 `0x0061` = `a`、`0xffe3` = Control_L），被控端按自身键盘映射转 keycode |
+
+> `ping` / `pong` 文本消息仍由 PoC CLI（`mz-lan-connect`）使用；Linux 端以 `frame_ack` 作为会话保活。后续切换到 H.264 视频轨时，媒体走 SRTP，`input`/`clipboard`/`file` 按本节目标表迁移。
 
 ## 5. 错误与重连
 

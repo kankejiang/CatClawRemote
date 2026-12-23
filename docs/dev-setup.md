@@ -33,6 +33,14 @@ cargo test --workspace
 3. 真机一台（Android 10+，开启 USB 调试）；模拟器可用于 UI，WebRTC 硬解与性能需真机验证。
 4. 工程目录：`apps/android/`（见该目录 README）。
 
+## 3.1 Linux PC 端（X11 局域网首版）
+
+- 系统：Ubuntu 22.04+ 等 X11/Xorg 桌面（或 Xvfb）；需要 `DISPLAY` 可用、X 服务器启用 XTEST 扩展（`xdpyinfo | grep XTEST`）。
+- Rust stable 即可构建 `mz-linux`（`cargo run -p mz-linux --bin mz-linux-host` / `mz-linux-controller`）；无需 GTK/Qt 开发包，主控窗口使用 `minifb`（X11）。
+- 中文界面/日志建议安装 `fonts-noto-cjk`；自动化验证可用 `Xvfb :100 -screen 0 1280x720x24 -ac` + `xdotool`。
+- 本地验证：`cargo test -p mz-linux --lib`（协议/JPEG/按键映射单测）与 `crates/mz-linux/README.md` 中的 Xvfb 端到端步骤。
+- Wayland 支持尚未实现（计划 xdg-desktop-portal + PipeWire），当前请切换到 Xorg 会话测试。
+
 ## 4. 信令/TURN 联调
 
 - 本地运行信令服务（P0 阶段先最小 WebSocket 回显）监听 `127.0.0.1:8080`。

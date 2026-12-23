@@ -15,7 +15,9 @@ pub mod host;
 pub mod signal_client;
 pub mod webrtc_lan;
 
-pub use controller::{connect_lan, ControllerReport};
+pub use controller::{
+    connect_lan, connect_session, ControllerConfig, ControllerReport, ControllerSession,
+};
 pub use gateway::{detect_lan_ip, format_ws_url, start_lan_gateway};
-pub use host::{HostConfig, HostHandle, HostInfo, HostReport};
-pub use webrtc_lan::{LanAnswerer, LanOfferer};
+pub use host::{HostConfig, HostHandle, HostInfo, HostReport, HostRuntime, HostSession};
+pub use webrtc_lan::{send_ping_and_wait_pong, wait_ping_and_reply, LanAnswerer, LanOfferer};

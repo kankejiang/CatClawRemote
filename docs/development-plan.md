@@ -1,7 +1,7 @@
 # 猫爪远程 · 开发计划 v0.1
 
 - 制定日期：2026-12-23
-- 适用范围：Windows 10/11 被控端/主控端 + Android 8+ 主控端 + Rust 信令服务
+- 适用范围：Linux 与 Windows 10/11 被控端/主控端 + Android 8+ 主控端 + Rust 信令服务（决策更新：PC 端暂缓 WinUI 3，先同步开发 Linux 端，见 10.3）
 - 许可：MIT
 - 相关文档：[总体架构](architecture.md) · [协议草案](protocol.md) · [ADR-0001](adr/0001-architecture-decisions.md) · [ADR-0002](adr/0002-dual-stack-domain-ddns.md)
 
@@ -38,7 +38,7 @@
 
 ### 2.2 非本期范围
 
-- Android 被控端、iOS、macOS、Linux、Web 端
+- Android 被控端、iOS、macOS、Web 端（Linux 端已提前进入当前范围；Wayland 后续补齐）
 - 4K/144Hz、游戏手柄、远程打印、摄像头
 - 账号体系、云设备列表同步、企业后台、多租户
 - 商业级 24×7 运维与 SLA
@@ -311,6 +311,30 @@
 - [ ] **LP-5 局域网自动发现与确认交互**：mDNS/UDP 广播发现、WinUI/Android 确认弹窗与 SAS 码（当前主机自动确认）。
 - [ ] **LP-6 客户端接入**：WinUI 3（Windows 双角色）与 Android Kotlin 主控端接入 LAN 直连；Windows/Android 开发机环境待补。
 - [ ] **LP-7 视频管线**：Windows WGC 捕获 + H.264 编码 + WebRTC video track 与 Android 解码渲染（T3.1/T3.2/T2.2）。
+
+### 10.3 PC 端策略调整：暂缓 WinUI 3，优先 Linux 端（2026-12-23）
+
+用户决策：“pc端先不用winui3同步开发linux端”。执行如下：
+
+| ID | 任务 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| LX-1 | `Platform::Linux` 与协议兼容 | [x] | `mz-core` 新增 `linux`；信令服务/网关无需改动 |
+| LX-2 | `mz-lan` 可复用会话层 | [x] | 新增 `HostRuntime`（连续会话）、`ControllerSession`、原始 DataChannel、PeerConnection 状态流；PoC CLI/测试保持兼容 |
+| LX-3 | X11 截屏与 XTEST 输入 | [x] | `mz-linux::x11`：根窗口抓帧 BGRA→RGB、鼠标/滚轮/键盘 keysym→keycode 注入 |
+| LX-4 | 帧/输入应用层协议 | [x] | JSON（`hello`/`frame`/`frame_ack`/`input`）+ 24KB 二进制分片；`FrameAssembler` 容忍乱序/重复；单测覆盖 |
+| LX-5 | Linux 被控端 `mz-linux-host` | [x] | 本地网关 + 注册 + 连续会话 + JPEG 推流 + ack 背压 + 5 秒看门狗 + 对端崩溃恢复 |
+| LX-6 | Linux 主控端 `mz-linux-controller` | [x] | `minifb` 窗口显示 + 鼠标/键盘采集；`--headless --save-frame` 无窗口验证 |
+| LX-7 | Xvfb 端到端实测 | [x] | 双 Xvfb：被控 1280×720 → 主控显示；鼠标移动/点击/滚轮/`a`/`Ctrl+C` 注入成功；release 10 fps（6 秒 60 帧）；主控 `SIGKILL` 后恢复接受新会话 |
+| LX-8 | Wayland 捕获与输入 | [ ] | xdg-desktop-portal ScreenCast + PipeWire；RemoteDesktop portal（或 libei）注入 |
+| LX-9 | H.264 视频轨替代 JPEG over DataChannel | [ ] | Linux 捕获 → H.264 编码 → WebRTC video track；HUD 统计、码率控制 |
+| LX-10 | Linux 桌面壳与完整体验 | [ ] | 替换 minifb 为正式 PC 壳（egui/Tauri/GTK4 待定）；多显示器、剪贴板、文件传输、音频 |
+| LX-11 | 安全与直连网关 | [ ] | WSS/TLS（T1.7/T1.8）、确认弹窗、SAS/证书校验、局域网自动发现；与 Windows/Android 共用 |
+
+**对排期的影响：**
+
+- Windows WinUI 3 任务（T4.1–T4.7 中依赖 UI 的部分）标记为**暂缓**；`mz-win-core` 的 Windows 捕获/编码/输入仍可先做 Rust 核心，待 WinUI 3 恢复时再接壳。
+- Linux X11 首版已把“捕获 → 编码 → DataChannel → 渲染 + 输入注入”闭环用纯 Rust 验证，后续 H.264/视频轨与 Wayland 可复用同一 `mz-lan` 会话层。
+- 风险：JPEG over DataChannel 的帧率/CPU/带宽不适合作为最终方案（debug 构建 1280×720 约 5 fps），LX-9 应优先安排；Wayland 在主流发行版占比上升，LX-8 需在 Beta 前完成。
 
 ## 11. 待确认问题
 

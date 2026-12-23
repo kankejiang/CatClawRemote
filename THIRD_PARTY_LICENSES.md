@@ -20,6 +20,11 @@
 | base64 | TURN 凭证编码 | MIT OR Apache-2.0 | 已引入（0.22） |
 | webrtc | 局域网 PoC 的 WebRTC（ICE/DTLS/SCTP/DataChannel） | MIT/Apache-2.0 | 已引入（0.21.5，`mz-lan`） |
 | anyhow / async-trait | 错误处理 / 异步事件回调 | MIT OR Apache-2.0 | 已引入（1 / 0.1） |
+| bytes | DataChannel 二进制帧缓冲区 | MIT | 已引入（1，`mz-linux`） |
+| x11rb | Linux X11 截屏（GetImage）与 XTEST 输入注入 | MIT OR Apache-2.0 | 已引入（0.14，`mz-linux`） |
+| minifb | Linux 主控端轻量窗口与键鼠采集（仅 x11 feature） | MIT OR Apache-2.0 | 已引入（0.29.1，`mz-linux`） |
+| jpeg-decoder | 主控端 JPEG 解码 | MIT OR Apache-2.0 | 已引入（0.3.2，`mz-linux`） |
+| jpeg-encoder | 被控端 JPEG 编码 | (MIT OR Apache-2.0) AND IJG | 已引入（0.7.1，`mz-linux`）；IJG 为 BSD 系宽松许可，分发二进制时需保留 IJG 致谢声明（见下） |
 | webrtc-rs | Windows WebRTC（ICE/DTLS/SRTP/DataChannel） | MIT / Apache-2.0 | 待引入 |
 | windows-rs | Windows API（SendInput、WinRT 等） | MIT / Apache-2.0 | 待引入 |
 | openh264 | H.264 软件编码回退 | BSD-2-Clause | 待引入 |
@@ -42,6 +47,14 @@
 | --- | --- | --- | --- |
 | cloudflared | Cloudflare Tunnel 连接器 | Apache-2.0 | 仅信令，不随客户端分发 |
 | coturn | 自建 TURN 中继 | BSD-3-Clause | 仅中继密文 |
+
+## 特别说明：IJG 许可致谢（jpeg-encoder）
+
+`jpeg-encoder` 0.7.1 采用 `(MIT OR Apache-2.0) AND IJG` 组合许可；其中 IJG（Independent JPEG Group）条款属于宽松的 BSD 风格许可，允许商用、修改与再分发，要求在文档中致谢。按 IJG 要求，本项目的文档/关于页面需包含：
+
+> This software is based in part on the work of the Independent JPEG Group.
+
+若后续引入 `cargo-deny`，需将 `IJG` 加入 allow 列表并核对 `jpeg-encoder` 版本；若合规要求只允许 MIT/Apache/BSD/ISC，可在 LX-9 切换 H.264 视频轨时移除 `jpeg-encoder` 依赖。
 
 ## 明确禁止复制代码的项目
 
