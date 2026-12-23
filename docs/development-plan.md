@@ -301,6 +301,17 @@
 - 环境限制：当前云主机为 Linux，无 Windows/Android Studio，WinUI 3 与 Android 空工程需在对应开发机生成后提交；`cargo-deny` 与 Cloudflare 真实隧道联调待补。
 - 下一步（按计划）：T0.4 真实 Cloudflare Tunnel 验证 → T1.6 部署文档/容器化 → T2.1/T2.2 WebRTC PoC（Windows/Android 开发机）→ T2.7 `mz-core::resolver` 双栈解析与 Happy Eyeballs。
 
+### 10.2 局域网直连优先（2026-12-23，用户调整：暂缓 Cloudflare）
+
+- [x] **LP-1 本地信令网关**：`mz-lan` 在主机上启动 `mz-signaling` 网关（默认 `0.0.0.0:8080/ws`，关闭 STUN/TURN），不依赖 Cloudflare。
+- [x] **LP-2 局域网主机/主控流程**：`mz-lan-host` / `mz-lan-connect` CLI，复用 `hello` / `host_register` / `connect_request` / `connection_accepted` / `session_started` / `offer` / `answer` / `session_end`。
+- [x] **LP-3 局域网 WebRTC DataChannel**：`webrtc` 0.21.5（webrtc-rs），纯 host candidate + 非 trickle ICE；`control` DataChannel `ping/pong` 验证通过。
+- [x] **验证**：`cargo test -p mz-lan --test lan_flow` 通过；SDP 中 host candidate 为局域网地址 `172.18.17.168`；两个独立进程通过 `ws://172.18.17.168:<port>/ws` 实测连通。
+- [ ] **LP-4 直连网关 TLS/证书**：WSS（T1.7/T1.8），当前 PoC 为明文 `ws://`。
+- [ ] **LP-5 局域网自动发现与确认交互**：mDNS/UDP 广播发现、WinUI/Android 确认弹窗与 SAS 码（当前主机自动确认）。
+- [ ] **LP-6 客户端接入**：WinUI 3（Windows 双角色）与 Android Kotlin 主控端接入 LAN 直连；Windows/Android 开发机环境待补。
+- [ ] **LP-7 视频管线**：Windows WGC 捕获 + H.264 编码 + WebRTC video track 与 Android 解码渲染（T3.1/T3.2/T2.2）。
+
 ## 11. 待确认问题
 
 1. Cloudflare 账号/域名由谁提供？是否已有可托管 DNS 的域名？

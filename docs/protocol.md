@@ -102,6 +102,13 @@ T1.4 已实现 coturn `use-auth-secret`（REST）凭证签发：
 
 时序：主控端解析域名 → TCP/TLS（Happy Eyeballs）→ WSS `hello(mode=direct)` → `connect_request` → 被控端确认 → `session_started` → `offer/answer/ice_candidate` → WebRTC。
 
+**当前局域网 PoC 实现（`crates/mz-lan`）：**
+
+- 被控端直接运行本地信令网关，默认 `ws://0.0.0.0:8080/ws`（PoC 明文；正式直连网关仍按 T1.7/T1.8 使用 `wss://<host>:8443/signal`）。
+- 网关 `AppState` 关闭 STUN/TURN（`ice_servers` 为空），双方仅收集 host candidate；`hello.mode = "direct"`。
+- 主控端通过被控端打印的局域网地址直连；`session_started` 后由主控端发起非 trickle `offer`（SDP 内嵌 host candidate），被控端回复 `answer`，随后建立 `control` DataChannel，主控发送 `ping:<nonce>`、被控端回复 `pong:<nonce>`。
+- 当前仅为连接层 PoC：自动确认、单会话、无 TLS、无视频；`fingerprint_sig` 为占位值，待 T6 安全任务接入真实签名。
+
 **域名解析规则（主控端）：**
 
 - 同时查询 `A` 与 `AAAA`；记录 TTL，TTL 内复用缓存，连接发起时若距上次解析超过 TTL 或连接失败则强制刷新。

@@ -4,7 +4,7 @@
 
 - 项目代号：猫爪远程（Maozhua Remote）
 - 许可证：[MIT](LICENSE)
-- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5 已实现并通过测试；Windows / Android 客户端待开发
+- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5 与**局域网直连 PoC（不依赖 Cloudflare）**已实现并通过测试；Windows / Android 客户端待开发
 
 ## 为什么是猫爪远程
 
@@ -65,6 +65,7 @@ Windows 主控端 ┘                         │
     adr/0001-architecture-decisions.md
   crates/
     mz-core/                      # 协议、信令客户端、会话状态
+    mz-lan/                       # 局域网直连 PoC：本地信令网关 + WebRTC DataChannel
     mz-win-core/                  # Windows 捕获/编码/输入/解码/webrtc-rs
     mz-host/                      # Windows 被控端入口
   server/
@@ -76,7 +77,22 @@ Windows 主控端 ┘                         │
     cloudflare/                   # cloudflared Named Tunnel 示例配置
 ```
 
-## 本地运行信令服务
+## 本地局域网连接（PoC，已可用，不依赖 Cloudflare）
+
+被控端在局域网内启动本地信令网关；主控端通过 `ws://<主机局域网IP>:8080/ws` 直连，双方用 WebRTC host candidate 建立 DTLS + DataChannel（`control`），并完成 `ping/pong` 验证。
+
+```bash
+# 终端 1：被控端（会打印局域网地址、设备码和随机密码，并给出主控命令）
+cargo run -p mz-lan --bin mz-lan-host -- --bind 0.0.0.0:8080
+
+# 终端 2（同一局域网另一台机器）：主控端
+cargo run -p mz-lan --bin mz-lan-connect -- \
+  --url ws://<主机局域网IP>:8080/ws --device-id MZ-LAN --password <主机打印的密码>
+```
+
+当前 PoC 限制：明文 `ws://`、自动确认连接、单会话、CLI 验证；TLS/8443 直连网关、局域网自动发现、WinUI 3 / Android 接入待后续完成。详见 [crates/mz-lan/README.md](crates/mz-lan/README.md)。
+
+## 本地运行信令服务（设备码模式 / 开发用）
 
 ```bash
 cargo run -p mz-signaling
@@ -100,7 +116,9 @@ cargo run -p mz-signaling
 - [x] 架构文档、协议草案、开发计划
 - [x] ADR-0002：IPv4/IPv6 双栈、域名直连与客户端 DDNS 方案
 - [x] 信令服务 T1.1–T1.5：hello/心跳、设备注册与一次性密码、会话房间与 SDP/ICE 转发、TURN 短期凭证、限流与密码退避
-- [ ] T0.4：用真实域名/账号验证 Cloudflare Named Tunnel（示例配置已就绪）
+- [x] 局域网直连 PoC：本地信令网关 + WebRTC host candidate + DataChannel `ping/pong`（两个独立进程通过局域网 IP 验证通过）
+- [ ] T0.4：用真实域名/账号验证 Cloudflare Named Tunnel（已按用户要求暂缓）
+- [ ] 局域网直连完善：TLS 直连网关（T1.7/T1.8）、自动发现、WinUI 3 / Android 接入
 - [ ] P0：WebRTC 打洞 + 双栈候选 PoC
 - [ ] P1：Windows 被控 + Windows 主控 + Android 主控 MVP
 - [ ] P2：Service/UAC、音频、文件传输、自动更新

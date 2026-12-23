@@ -116,6 +116,26 @@
 | 解析域名、拿到最新 A/AAAA | 主控端（Rust/Android） | 连接时实时解析 + TTL 缓存 + Happy Eyeballs |
 | 公网 IP 变化时更新 DNS 记录 | 被控端（可选） | 不开启时用户可继续用路由器/第三方 DDNS 客户端 |
 
+### 3.6 局域网直连 PoC（当前已实现，优先于 Cloudflare）
+
+按用户要求先跳过 Cloudflare Tunnel，完成同一局域网内的端到端连接验证：
+
+```
+被控端（mz-lan-host）
+  ├─ 本地信令网关：ws://0.0.0.0:8080/ws（复用 mz-signaling，STUN/TURN 为空）
+  ├─ 本机回环注册 host：设备码 + 一次性密码哈希（明文 WS，PoC）
+  └─ WebRTC PeerConnection（webrtc-rs）：0.0.0.0:0 host candidate + DataChannel
+主控端（mz-lan-connect）
+  └─ 直连 ws://<被控端局域网IP>:8080/ws → hello(mode=direct) → connect_request
+       → session_started → offer（非 trickle，SDP 含 IPv4 host candidate）
+       → answer → DTLS/SCTP → DataChannel `control` → ping/pong
+```
+
+- 优点：不依赖公网 IP、Cloudflare Tunnel、STUN/TURN；同一局域网内 WebSocket 与 WebRTC UDP 均直接走局域网地址。
+- 已验证：`crates/mz-lan/tests/lan_flow.rs` 通过容器局域网地址 `172.18.17.168` 完成信令、SDP 交换与 DataChannel `ping/pong`；两个独立 CLI 进程实测通过。
+- 尚未完成：TLS/8443 直连网关（T1.7/T1.8）、局域网自动发现、WinUI 3 / Android 客户端接入、正式确认弹窗与 SAS 校验、视频采集/编码/渲染。
+- 当前为 PoC：使用明文 `ws://`、主机自动确认、单会话；后续接入正式直连网关时改为 `wss://<host>:8443/signal` 并复用同一 WebRTC 传输层。
+
 ## 4. 媒体管线
 
 ### 4.1 被控端（Windows）

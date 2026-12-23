@@ -58,6 +58,7 @@ pub struct AppState {
     started_at_ms: u64,
     host_password_ttl_secs: u64,
     rate_limit_per_min: u32,
+    stun_urls: Option<Vec<String>>,
     turn: Option<TurnConfig>,
 }
 
@@ -126,6 +127,7 @@ impl AppState {
             started_at_ms: now_ms(),
             host_password_ttl_secs: ttl_secs.max(1),
             rate_limit_per_min,
+            stun_urls: None,
             turn: TurnConfig::from_env(),
         }
     }
@@ -133,6 +135,17 @@ impl AppState {
     /// 覆盖 TURN 配置（测试或自定义配置用）。
     pub fn with_turn(mut self, turn: Option<TurnConfig>) -> Self {
         self.turn = turn;
+        self
+    }
+
+    /// 覆盖 STUN URL 列表（传空列表用于纯局域网直连，不下发外部 STUN）。
+    pub fn with_stun_servers(mut self, urls: Vec<String>) -> Self {
+        self.stun_urls = Some(
+            urls.into_iter()
+                .map(|url| url.trim().to_string())
+                .filter(|url| !url.is_empty())
+                .collect(),
+        );
         self
     }
 
@@ -963,7 +976,7 @@ fn handle_turn_refresh(
 }
 
 fn ice_servers_for_session(state: &AppState, session_id: &str) -> Vec<IceServer> {
-    let mut servers = default_stun_servers();
+    let mut servers = state.stun_servers();
     if let Some(turn) = &state.turn {
         if let Some(server) = turn.ice_server(session_id, now_ms() / 1000) {
             servers.push(server);
@@ -972,22 +985,33 @@ fn ice_servers_for_session(state: &AppState, session_id: &str) -> Vec<IceServer>
     servers
 }
 
-fn default_stun_servers() -> Vec<IceServer> {
-    let raw = std::env::var("SIGNAL_STUN_URLS")
-        .unwrap_or_else(|_| "stun:stun.cloudflare.com:3478".to_string());
-    let mut urls: Vec<String> = raw
-        .split(',')
-        .map(|item| item.trim().to_string())
-        .filter(|item| !item.is_empty())
-        .collect();
-    if urls.is_empty() {
-        urls.push("stun:stun.cloudflare.com:3478".to_string());
+impl AppState {
+    fn stun_servers(&self) -> Vec<IceServer> {
+        let urls = match &self.stun_urls {
+            Some(urls) => urls.clone(),
+            None => {
+                let raw = std::env::var("SIGNAL_STUN_URLS")
+                    .unwrap_or_else(|_| "stun:stun.cloudflare.com:3478".to_string());
+                let mut parsed: Vec<String> = raw
+                    .split(',')
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty())
+                    .collect();
+                if parsed.is_empty() {
+                    parsed.push("stun:stun.cloudflare.com:3478".to_string());
+                }
+                parsed
+            }
+        };
+        if urls.is_empty() {
+            return Vec::new();
+        }
+        vec![IceServer {
+            urls,
+            username: None,
+            credential: None,
+        }]
     }
-    vec![IceServer {
-        urls,
-        username: None,
-        credential: None,
-    }]
 }
 
 fn send_typed<T: Serialize>(

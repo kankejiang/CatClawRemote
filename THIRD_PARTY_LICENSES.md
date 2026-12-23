@@ -2,7 +2,7 @@
 
 项目采用 **MIT** 许可证。只允许引入 MIT / Apache-2.0 / BSD-2-Clause / BSD-3-Clause / ISC 等宽松许可依赖；**禁止 GPL / AGPL / SSPL**。
 
-下表为计划引入的依赖，引入版本时需结合 `cargo-deny`（Rust）与 Android 依赖报告逐项复核，并在 PR 中更新本表。
+下表为已引入与计划引入的依赖，引入版本时需结合 `cargo-deny`（Rust）与 Android 依赖报告逐项复核，并在 PR 中更新本表。`webrtc` 的传递依赖（`ring`、`rustls`、`rcgen`、`x509-parser`、`rtc-*` 等）均为 Apache-2.0/MIT/ISC/BSD 系宽松许可，最终以 `cargo-deny` 结果为准。
 
 ## Rust（计划）
 
@@ -18,6 +18,8 @@
 | hmac / sha1 | TURN REST HMAC-SHA1 凭证 | MIT OR Apache-2.0 | 已引入（hmac 0.12 / sha1 0.10） |
 | subtle | 恒定时间比较（hmac 传递依赖） | BSD-3-Clause | 已引入（2.6，传递依赖） |
 | base64 | TURN 凭证编码 | MIT OR Apache-2.0 | 已引入（0.22） |
+| webrtc | 局域网 PoC 的 WebRTC（ICE/DTLS/SCTP/DataChannel） | MIT/Apache-2.0 | 已引入（0.21.5，`mz-lan`） |
+| anyhow / async-trait | 错误处理 / 异步事件回调 | MIT OR Apache-2.0 | 已引入（1 / 0.1） |
 | webrtc-rs | Windows WebRTC（ICE/DTLS/SRTP/DataChannel） | MIT / Apache-2.0 | 待引入 |
 | windows-rs | Windows API（SendInput、WinRT 等） | MIT / Apache-2.0 | 待引入 |
 | openh264 | H.264 软件编码回退 | BSD-2-Clause | 待引入 |
