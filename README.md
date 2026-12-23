@@ -99,8 +99,8 @@ cargo run -p mz-lan --bin mz-lan-connect -- \
 
 PC 端暂不使用 WinUI 3，先用 **Linux 端**跑通完整远程桌面闭环：
 
-- **被控端**（`mz-linux-host`）：X11 根窗口截屏 → 按比例缩小 → JPEG 编码 → 分片经 WebRTC `control` DataChannel 发送（`frame_ack` 背压 + 5 秒无 ack 判定对端断开）→ 接收主控键鼠 JSON 并调用 XTEST 注入。
-- **主控端**（`mz-linux-controller`）：连接局域网网关 → 收齐 JPEG 帧 → `minifb` 窗口显示；采集鼠标移动/点击/滚轮与键盘边沿 → 归一化坐标与 X11 keysym 发回被控端。支持 `--headless` 无界面收帧验证。
+- **被控端**（`mz-linux-host`）：X11 根窗口截屏 → 按比例缩小 → JPEG 编码 → 分片经 WebRTC `control` DataChannel 发送（`frame_ack` 背压 + 15 秒无新 ack 判定对端断开）→ 接收主控键鼠 JSON 并调用 XTEST 注入。
+- **主控端**（`mz-linux-controller`）：连接局域网网关 → 收齐 JPEG 帧 → `minifb` 窗口显示；采集鼠标移动/点击/滚轮与键盘边沿 → 归一化坐标与 X11 keysym 发回被控端；对端断开或 15 秒无画面时自动关闭窗口退出。支持 `--headless` 无界面收帧验证。
 
 ```bash
 # 终端 1：被控端（需要 X11/Xorg 会话与 XTEST 扩展，桌面会话或 Xvfb 均可）

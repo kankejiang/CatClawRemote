@@ -150,7 +150,7 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | --- | --- | --- | --- |
 | `hello` | 被控 → 主控 | `width, height` | 被控屏幕物理尺寸（DataChannel 打开后立即发送） |
 | `frame` | 被控 → 主控 | `seq, width, height, size, chunks` | 一帧 JPEG 的元数据，随后发送 `chunks` 个二进制分片 |
-| `frame_ack` | 主控 → 被控 | `seq` | 收齐一帧后确认；被控端据此做背压，5 秒无 ack 判定对端断开 |
+| `frame_ack` | 主控 → 被控 | `seq` | 收齐一帧后确认；被控端据此做背压，接受不晚于已发帧序号的新 ack（迟到 ack 不错位），15 秒无新 ack 判定对端断开 |
 | `input` | 主控 → 被控 | `event: {k, ...}` | 输入事件，见下表 |
 
 二进制帧分片（12 字节头 + 载荷，单分片载荷最多 24000 字节）：

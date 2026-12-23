@@ -151,9 +151,10 @@ Linux 主控端（mz-linux-controller）
   └─ 采集鼠标移动/左中右键/滚轮/键盘边沿 → 归一化坐标 + X11 keysym → input JSON
 ```
 
-- 复用：`mz-lan` 暴露 `HostRuntime`（一次注册、连续接受会话）、`ControllerSession`、原始 `control` DataChannel 与 PeerConnection 状态流；`Platform` 新增 `linux`。主机会话加入 `frame_ack` 5 秒看门狗与 `Failed/Closed` 状态监听，对端崩溃/强杀后可自动回到等待状态并接受新主控。
+- 复用：`mz-lan` 暴露 `HostRuntime`（一次注册、连续接受会话）、`ControllerSession`、原始 `control` DataChannel 与 PeerConnection 状态流；`Platform` 新增 `linux`。主机会话加入 `frame_ack` 15 秒看门狗（接受 `seq` 更新且不晚于已发送帧的任意迟到 ack，避免丢包导致序号错位）与 `Failed/Closed` 状态监听，对端崩溃/强杀后可自动回到等待状态并接受新主控；主控端会话结束或 15 秒无新帧自动关窗退出。
 - 当前取舍：先以 JPEG + DataChannel 打通“画面 + 输入”闭环，尚未切换 H.264 视频轨 / 硬件编解码；仅支持 X11/Xorg + XTEST；仍是明文 `ws://`、自动确认、单会话。
-- 已验证：两个独立 Xvfb 显示下，被控 1280×720 测试桌面 → 主控 minifb 窗口正确显示；主控鼠标移动/点击/滚轮、`a`、`Ctrl+C` 经 DataChannel 注入被控端 Tk 测试窗口；主控被 `SIGKILL` 后 5 秒看门狗结束会话并可接受新连接。
+- 已验证：两个独立 Xvfb 显示下，被控 1280×720 测试桌面 → 主控 minifb 窗口正确显示；主控鼠标移动/点击/滚轮、`a`、`Ctrl+C` 经 DataChannel 注入被控端 Tk 测试窗口；主控被 `SIGKILL` 后看门狗结束会话并可接受新连接。
+- 跨机已验证（2026-12-23）：`10.0.0.108`（Debian 13 LXC）与 `10.0.0.100`（PVE 宿主）双向互测，被控→主控画面显示与鼠标/左右键/键盘/滚轮输入均到端生效；对端断线后主控窗口 15 秒内自动关闭退出。测试链路曾出现 100→108 方向 12–20% ICMP 丢包，SCTP 重传 + 迟到 ack 容忍下会话仍可继续工作。
 - 后续：Wayland（xdg-desktop-portal ScreenCast + PipeWire 捕获，RemoteDesktop portal 注入）、H.264 硬件编码 + WebRTC 视频轨、多显示器/剪贴板/文件传输/音频、WSS/TLS、确认弹窗与 SAS。
 
 ## 4. 媒体管线

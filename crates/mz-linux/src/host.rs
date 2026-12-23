@@ -168,9 +168,12 @@ async fn handle_session(
     let mut opened = false;
     let mut seq: u32 = 0;
     let mut awaiting_ack: Option<(u32, Instant)> = None;
+    let mut last_acked_seq: u32 = 0;
     let mut sent_frames: u64 = 0;
     let mut last_ack_at = Instant::now();
-    let ack_watchdog = Duration::from_secs(5);
+    // 局域网丢包时 SCTP 会重传并指数退避，5 秒偏激进；放宽到 15 秒，
+    // 既能跨过短暂丢包突发，又能在对端真正消失后及时回收会话。
+    let ack_watchdog = Duration::from_secs(15);
 
     loop {
         tokio::select! {
@@ -194,7 +197,13 @@ async fn handle_session(
                         dc.send_text(&hello).await.context("发送 hello 失败")?;
                     }
                     Some(DataChannelEvent::OnMessage(message)) => {
-                        if handle_control_message(screen, message, &mut awaiting_ack) {
+                        if handle_control_message(
+                            screen,
+                            message,
+                            &mut awaiting_ack,
+                            seq,
+                            &mut last_acked_seq,
+                        ) {
                             last_ack_at = Instant::now();
                         }
                     }
@@ -269,11 +278,16 @@ async fn handle_session(
     Ok(())
 }
 
-/// 处理来自主控端的一条消息；收到当前帧的 `frame_ack` 时返回 `true`。
+/// 处理来自主控端的一条消息；收到新的 `frame_ack` 时返回 `true`。
+///
+/// 接受 `last_acked_seq < seq <= last_sent_seq` 的确认，这样单帧确认丢失或
+/// 迟到后不会因为序号错位而永久失配；只要确认号不小于当前等待帧号就解除等待。
 fn handle_control_message(
     screen: &X11Screen,
     message: RTCDataChannelMessage,
     awaiting_ack: &mut Option<(u32, Instant)>,
+    last_sent_seq: u32,
+    last_acked_seq: &mut u32,
 ) -> bool {
     if !message.is_string {
         return false;
@@ -281,17 +295,27 @@ fn handle_control_message(
     let text = String::from_utf8_lossy(&message.data);
     match ControlMessage::from_json(&text) {
         Ok(ControlMessage::FrameAck { seq }) => {
-            if let Some((pending, _)) = awaiting_ack {
-                if *pending == seq {
-                    *awaiting_ack = None;
-                    return true;
+            let is_new = seq > *last_acked_seq && seq <= last_sent_seq;
+            if is_new {
+                *last_acked_seq = seq;
+                if let Some((pending, _)) = *awaiting_ack {
+                    if seq >= pending {
+                        *awaiting_ack = None;
+                    }
                 }
+                tracing::debug!(
+                    seq,
+                    awaiting = ?(*awaiting_ack).map(|(s, _)| s),
+                    "收到 frame_ack"
+                );
             }
-            false
+            is_new
         }
         Ok(ControlMessage::Input { event }) => {
             if let Err(err) = screen.apply_input(&event) {
                 tracing::warn!(%err, ?event, "应用远端输入事件失败");
+            } else {
+                tracing::debug!(?event, "已应用远端输入事件");
             }
             false
         }

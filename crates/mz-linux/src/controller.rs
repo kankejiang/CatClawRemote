@@ -35,6 +35,7 @@ pub struct ControllerConnection {
     pub session_id: String,
     pub peer_name: String,
     frames: watch::Receiver<Option<ReceivedFrame>>,
+    alive: watch::Receiver<bool>,
     input_tx: Option<mpsc::UnboundedSender<InputEvent>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
@@ -53,13 +54,21 @@ impl ControllerConnection {
         let session_id = session.session_id.clone();
         let peer_name = session.peer_name.clone();
         let (frames_tx, frames_rx) = watch::channel(None);
+        let (alive_tx, alive_rx) = watch::channel(true);
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let task = tokio::spawn(controller_task(session, frames_tx, input_rx, shutdown_rx));
+        let task = tokio::spawn(controller_task(
+            session,
+            frames_tx,
+            alive_tx,
+            input_rx,
+            shutdown_rx,
+        ));
         Ok(Self {
             session_id,
             peer_name,
             frames: frames_rx,
+            alive: alive_rx,
             input_tx: Some(input_tx),
             shutdown_tx: Some(shutdown_tx),
             task: Some(task),
@@ -69,6 +78,11 @@ impl ControllerConnection {
     /// 订阅最新完整帧（`watch` 通道只保留最新值，适合界面渲染）。
     pub fn frames(&self) -> watch::Receiver<Option<ReceivedFrame>> {
         self.frames.clone()
+    }
+
+    /// 后台会话任务是否仍在运行；远端断开或本端关闭后变为 `false`。
+    pub fn is_alive(&self) -> bool {
+        *self.alive.borrow()
     }
 
     /// 发送一条输入事件；连接已关闭时静默丢弃。
@@ -115,6 +129,7 @@ async fn recv_peer_state(
 async fn controller_task(
     mut session: ControllerSession,
     frames_tx: watch::Sender<Option<ReceivedFrame>>,
+    alive_tx: watch::Sender<bool>,
     mut input_rx: mpsc::UnboundedReceiver<InputEvent>,
     mut shutdown_rx: oneshot::Receiver<()>,
 ) {
@@ -171,7 +186,9 @@ async fn controller_task(
                             let ack = ControlMessage::FrameAck { seq }.to_json();
                             if let Ok(ack) = ack {
                                 if let Err(err) = channel.send_text(&ack).await {
-                                    tracing::warn!(%err, "发送 frame_ack 失败");
+                                    tracing::warn!(%err, seq, "发送 frame_ack 失败");
+                                } else {
+                                    tracing::debug!(seq, "已回传 frame_ack");
                                 }
                             }
                         }
@@ -189,10 +206,13 @@ async fn controller_task(
             event = input_rx.recv(), if input_open => {
                 match event {
                     Some(event) => {
+                        let event_desc = format!("{event:?}");
                         match (ControlMessage::Input { event }).to_json() {
                             Ok(json) => {
                                 if let Err(err) = channel.send_text(&json).await {
-                                    tracing::warn!(%err, "发送输入事件失败");
+                                    tracing::warn!(%err, event = %event_desc, "发送输入事件失败");
+                                } else {
+                                    tracing::debug!(event = %event_desc, "已发送输入事件");
                                 }
                             }
                             Err(err) => tracing::warn!(%err, "序列化输入事件失败"),
@@ -203,5 +223,7 @@ async fn controller_task(
             }
         }
     }
+    let _ = alive_tx.send(false);
+    tracing::info!("主控会话任务结束");
     session.close().await;
 }

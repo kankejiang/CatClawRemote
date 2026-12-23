@@ -322,7 +322,7 @@
 | LX-2 | `mz-lan` 可复用会话层 | [x] | 新增 `HostRuntime`（连续会话）、`ControllerSession`、原始 DataChannel、PeerConnection 状态流；PoC CLI/测试保持兼容 |
 | LX-3 | X11 截屏与 XTEST 输入 | [x] | `mz-linux::x11`：根窗口抓帧 BGRA→RGB、鼠标/滚轮/键盘 keysym→keycode 注入 |
 | LX-4 | 帧/输入应用层协议 | [x] | JSON（`hello`/`frame`/`frame_ack`/`input`）+ 24KB 二进制分片；`FrameAssembler` 容忍乱序/重复；单测覆盖 |
-| LX-5 | Linux 被控端 `mz-linux-host` | [x] | 本地网关 + 注册 + 连续会话 + JPEG 推流 + ack 背压 + 5 秒看门狗 + 对端崩溃恢复 |
+| LX-5 | Linux 被控端 `mz-linux-host` | [x] | 本地网关 + 注册 + 连续会话 + JPEG 推流 + ack 背压 + 15 秒看门狗（容忍迟到 ack）+ 对端崩溃恢复；主控端断线/无帧 15 秒自动退出；108↔100 跨机双向实测通过 |
 | LX-6 | Linux 主控端 `mz-linux-controller` | [x] | `minifb` 窗口显示 + 鼠标/键盘采集；`--headless --save-frame` 无窗口验证 |
 | LX-7 | Xvfb 端到端实测 | [x] | 双 Xvfb：被控 1280×720 → 主控显示；鼠标移动/点击/滚轮/`a`/`Ctrl+C` 注入成功；release 10 fps（6 秒 60 帧）；主控 `SIGKILL` 后恢复接受新会话 |
 | LX-8 | Wayland 捕获与输入 | [ ] | xdg-desktop-portal ScreenCast + PipeWire；RemoteDesktop portal（或 libei）注入 |
