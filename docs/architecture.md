@@ -9,6 +9,8 @@
 - **Windows 双角色**：同一个安装包既可被控，也可作为主控端控制其他 Windows。
 - **Android 仅主控**：手机控制 Windows，不做 Android 被控端。
 - **无公网 IP 可用**：家庭宽带、公司内网、4G/5G 网络下均可建立连接。
+- **IPv4/IPv6 双栈**：同一会话同时收集并尝试 IPv4、IPv6 候选；支持域名访问（A + AAAA）。
+- **可选的域名直连与 DDNS**：不依赖 Cloudflare 信令时，主控端可用域名/IP 直连被控端；被控端可选内置 DDNS 更新器。
 - **配置简单**：被控端安装后只需把设备码 + 密码/二维码给对方；主控端输入设备码或扫码。
 - **低延迟**：优先 UDP P2P 直连；直连失败才走 TURN。
 - **端到端加密**：媒体与数据在两端之间加密，信令服务器与 TURN 都无法解密内容。
@@ -83,6 +85,37 @@
 | 家宽 ↔ 4G/5G（CGNAT） | 部分可打洞，取决于运营商 NAT | TURN |
 | 公司严格防火墙（只放 443） | UDP 被阻断 | TURN over TLS 443 |
 
+### 3.4 IPv4 / IPv6 双栈
+
+- **候选收集**：ICE 同时收集 `host`、`srflx`（分别通过 IPv4/IPv6 访问 STUN）和 `relay` candidate；IPv6 全局地址与 ULA 参与候选，链路本地地址（`fe80::`）默认不作为候选，避免 scope id 问题。
+- **候选交换**：信令消息 `ice_candidate` 原样转发所有 family 的候选；ICE 连通性检查本身会尝试所有候选对并选择 RTT 最优者，不需要手动指定“优先 IPv6”。
+- **TCP/TLS 建连**（信令、直连网关的 WSS）：域名同时返回 A 与 AAAA 时，按 RFC 8305 Happy Eyeballs v2 并发建连——AAAA 优先，A 查询紧随；解析延迟 50ms，连接尝试间隔 250ms，先成功者胜出。[RFC 8305]
+- **纯 IPv4 ↔ 纯 IPv6**：两端不在同一地址族时不可能直接通信，必须由**双栈 TURN**（同时有 A 与 AAAA 记录、同时监听 IPv4/IPv6 中继地址）或 NAT64/DNS64 网络兜底。因此 TURN 服务必须双栈部署，客户端 ICE 配置同时下发 IPv4/IPv6 的 TURN URL。
+- **DDNS 与 IPv6**：家宽 IPv6 前缀变化或隐私地址轮换都会导致 AAAA 失效；被控端 DDNS 更新器使用长期稳定的接口地址（关闭 IPv6 隐私扩展或使用固定后缀），并在网络切换时主动重新探测。
+
+### 3.5 域名直连与 DDNS
+
+**模式 B：域名/IP 直连（不走 Cloudflare）**
+
+1. 被控端在设置中开启“允许直连”，启动内置直连网关：`wss://<域名>:8443/signal`（端口可配置），TLS 证书由 Let's Encrypt/ACME 自动申请，或使用自签名证书 + 设备公钥固定（证书指纹通过设备码/配对码校验）。
+2. 主控端输入域名（或 `域名:端口` / IP）：客户端用 `hickory-resolver` 同时查询 A 与 AAAA（可选 DoH，绕过系统 DNS 缓存；按 TTL 缓存并在连接时强制刷新），得到 IPv4/IPv6 地址列表。
+3. 主控端按 Happy Eyeballs 连接直连网关，复用 `docs/protocol.md` 的同一套信令消息（`hello` 中 `mode: "direct"`）完成认证与 SDP/ICE 交换，之后仍走 WebRTC UDP 打洞或中继。
+4. 直连模式默认关闭；开启时仅放行指定端口（Windows 防火墙规则由安装器可选创建）。无公网 IPv4 时仍可通过 IPv6 直连（前提：路由器/防火墙放行 IPv6 入站）；否则回退到模式 A。
+
+**DDNS 更新（被控端可选）**
+
+- 在“设置 → 直连与 DDNS”中配置提供方：Cloudflare DNS API（A/AAAA）、DuckDNS、RFC 2136 动态更新（自建 DNS）。
+- 公网 IPv4 通过 STUN 探测；公网 IPv6 通过 STUN/HTTP 回声探测（只接受全局单播地址），变化时才调用更新 API。
+- 触发时机：网络切换、启动、每 5 分钟检查；TTL 建议 60–120 秒；失败指数退避，不频繁打 API。
+- 凭证保存：Windows Credential Manager（DPAPI）；日志脱敏；API Token 仅授予对应 Zone 的 DNS 编辑权限。
+
+**两种“DDNS 解析”的分工**
+
+| 能力 | 负责端 | 说明 |
+| --- | --- | --- |
+| 解析域名、拿到最新 A/AAAA | 主控端（Rust/Android） | 连接时实时解析 + TTL 缓存 + Happy Eyeballs |
+| 公网 IP 变化时更新 DNS 记录 | 被控端（可选） | 不开启时用户可继续用路由器/第三方 DDNS 客户端 |
+
 ## 4. 媒体管线
 
 ### 4.1 被控端（Windows）
@@ -144,12 +177,17 @@
 | Android | 无被控需求；仅主控 | 省掉 MediaProjection/无障碍权限，只做解码渲染与输入回传 |
 | Android 网络 | 切网/后台限制 | 连接页保持前台；监听网络变化，ICE restart；切网后 3 秒内恢复 |
 | 国内网络 | UDP 丢包/限速、跨运营商、Cloudflare 绕境外 | 信令可换自建节点；TURN 自建境内；保留 TURN over TLS 443 |
+| IPv6 环境 | 路由器/防火墙可能默认拦截 IPv6 入站；前缀与隐私地址会变化 | 直连模式文档明确需放行入站；DDNS 更新器使用稳定接口地址并在网络切换时重探；无法直连时回退模式 A |
+| 域名/DDNS | 系统 DNS 缓存陈旧、运营商 DNS 污染、DDNS API 失败 | 客户端自建解析器（TTL + 连接时刷新 + 可选 DoH）；DDNS 变化才更新、指数退避、凭证存 DPAPI |
 
 ## 8. 关键指标（MVP 验收）
 
 - 安装到看到第一帧 ≤ 30 秒（输入设备码/扫码流程）。
 - 1080p30 默认画质，典型家宽 P2P 端到端延迟 ≤ 80ms，局域网 ≤ 50ms。
 - 打洞成功率与 TURN 回落比例有基线数据；回落可用且无需用户干预。
+- 双栈：同一域名/设备同时存在 A 与 AAAA 时，IPv4-only、IPv6-only、双栈客户端均能连上（纯 v4 ↔ 纯 v6 通过双栈 TURN 验证）。
+- 域名直连：输入域名后按 A/AAAA 建连；DDNS 记录变化后 2 个 TTL 周期内客户端可连到新地址。
 - 连续 60 分钟会话不掉线；断线重连 ≤ 3 秒。
 - 被控端 1080p30 编码 CPU 占用 ≤ 15%（4 核现代 CPU，硬件编码）。
-- 无入站端口；媒体全程 DTLS-SRTP；依赖无 GPL/AGPL。
+- 默认模式（设备码 + Cloudflare Tunnel 信令）无入站端口；直连模式仅在用户开启后放行单个配置端口（默认 8443）。
+- 媒体全程 DTLS-SRTP；依赖无 GPL/AGPL；双栈 TURN 作为纯 v4 ↔ 纯 v6 的兜底。

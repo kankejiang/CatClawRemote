@@ -13,6 +13,8 @@
 | 家里/公司没有公网 IP | 信令走 Cloudflare Tunnel（仅 `wss://` 信令，不经过任何音视频流） |
 | 配置复杂 | 被控端装好即出设备码；主控端输入设备码或扫码连接 |
 | 远程桌面延迟高 | WebRTC ICE 打洞 UDP 直连，失败自动 TURN 兜底 |
+| 双栈网络互通 | 同时收集 IPv4/IPv6 candidate；域名解析 A + AAAA，Happy Eyeballs 并发建连 |
+| 已有域名/DDNS | 支持域名或 IP 直连；被控端可选内置 DDNS 更新（IPv4 A + IPv6 AAAA） |
 | 闭源/私有化困难 | MIT 协议，客户端、核心与信令服务全部开源 |
 
 ## 架构（定稿）
@@ -34,6 +36,8 @@ Windows 主控端 ┘                         │
 - **ICE**：UDP 打洞；直连时数据不经过任何服务器。
 - **TURN**：打洞失败时中继，候选为 Cloudflare Realtime TURN 或自建 coturn。
 - **WebRTC**：DTLS-SRTP 端到端媒体加密；输入、剪贴板、文件走 DataChannel。
+- **双栈**：ICE 同时收集 host/srflx 的 IPv4 与 IPv6 candidate；纯 IPv6 ↔ 纯 IPv4 无法直连时由双栈 TURN 兜底。
+- **域名直连**：主控端可输入域名（同时查 A/AAAA）或 IP，直连被控端内置的 WSS 信令网关，不依赖 Cloudflare；被控端可选 DDNS 自动更新 A/AAAA 记录。
 
 ## 技术栈
 
@@ -79,12 +83,14 @@ Windows 主控端 ┘                         │
 - [开发计划](docs/development-plan.md)
 - [开发环境搭建](docs/dev-setup.md)
 - [架构决策记录 ADR-0001](docs/adr/0001-architecture-decisions.md)
+- [架构决策记录 ADR-0002：IPv4/IPv6 双栈、域名直连与 DDNS](docs/adr/0002-dual-stack-domain-ddns.md)
 
 ## 开发状态
 
 - [x] 仓库骨架、MIT LICENSE、README
 - [x] 架构文档、协议草案、开发计划
-- [ ] P0：Cloudflare Tunnel 信令 + WebRTC 打洞 PoC
+- [x] ADR-0002：IPv4/IPv6 双栈、域名直连与客户端 DDNS 方案
+- [ ] P0：Cloudflare Tunnel 信令 + WebRTC 打洞 + 双栈候选 PoC
 - [ ] P1：Windows 被控 + Windows 主控 + Android 主控 MVP
 - [ ] P2：Service/UAC、音频、文件传输、自动更新
 - [ ] v1.0：安全评审与公测

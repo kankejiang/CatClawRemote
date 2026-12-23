@@ -3,7 +3,7 @@
 - 制定日期：2026-12-23
 - 适用范围：Windows 10/11 被控端/主控端 + Android 8+ 主控端 + Rust 信令服务
 - 许可：MIT
-- 相关文档：[总体架构](architecture.md) · [协议草案](protocol.md) · [ADR-0001](adr/0001-architecture-decisions.md)
+- 相关文档：[总体架构](architecture.md) · [协议草案](protocol.md) · [ADR-0001](adr/0001-architecture-decisions.md) · [ADR-0002](adr/0002-dual-stack-domain-ddns.md)
 
 ## 1. 摘要
 
@@ -33,6 +33,7 @@
 - **Android 主控端**：Kotlin + Compose、设备码/扫码、WebRTC 解码渲染、触控板/直接触控、虚拟键盘与组合键、剪贴板文本。
 - **信令服务**：Rust axum WebSocket、设备注册、连接请求、SDP/ICE 转发、TURN 短期凭证、限流。
 - **网络**：Cloudflare Tunnel 仅暴露信令；STUN 地址发现；ICE UDP 打洞；TURN 兜底（Cloudflare Realtime TURN / 自建 coturn）。
+- **双栈与域名**：ICE 同时收集 IPv4/IPv6 候选；域名同时解析 A/AAAA 并按 Happy Eyeballs v2 建连；被控端可选直连网关（WSS）与 DDNS 更新（Cloudflare DNS / DuckDNS / RFC 2136）；主控端支持域名/IP 直连。
 - **安全**：DTLS-SRTP、设备 Ed25519 身份、SDP 指纹签名、SAS 确认码、一次性密码、连接确认。
 
 ### 2.2 非本期范围
@@ -48,6 +49,8 @@
 - Android：Kotlin 原生 + Jetpack Compose + WebRTC Android SDK；**不引入 Rust/JNI**。
 - 传输：标准 WebRTC；视频 H.264；输入/剪贴板/文件走 DataChannel；音频（P2）Opus。
 - Cloudflare Tunnel 只做信令；**音视频绝不经过 Tunnel**；地址发现靠 STUN；直连失败走 TURN。
+- 双栈：ICE 收集 IPv4/IPv6 全族候选；信令/直连的 TCP/TLS 建连遵循 RFC 8305 Happy Eyeballs v2；纯 v4 ↔ 纯 v6 由双栈 TURN 兜底。
+- 域名直连与客户端 DDNS：见 `docs/adr/0002-dual-stack-domain-ddns.md`；直连网关默认关闭，仅按需开放单端口。
 - 仓库结构见 README；Rust workspace 包含 `mz-core`、`mz-win-core`、`mz-host`、`server/signaling`。
 
 ## 4. 团队与协作方式
@@ -92,6 +95,8 @@
 | T1.4 | TURN 短期凭证：Cloudflare Realtime TURN API / coturn REST | `turn_credentials` 消息 | 1.5 | P1 | T1.1 |
 | T1.5 | 限流、密码错误退避、结构化日志、基础指标 | 防爆破与可观测性 | 1 | P1 | T1.2 |
 | T1.6 | 部署文档：cloudflared + systemd/Docker + 健康检查 | `infra/cloudflare/README.md` | 1 | P2 | T1.1 |
+| T1.7 | 被控端直连网关：内置 WSS 服务（默认 `:8443`，TLS，复用信令 `mode=direct`） | 直连信令入口 | 3 | P2 | T1.3 |
+| T1.8 | 直连证书：ACME/Let's Encrypt 申请续期；自签 + 指纹固定（TOFU） | 证书管理 | 1.5 | P2 | T1.7 |
 
 ### E2 WebRTC 与连接生命周期（10 pd）
 
@@ -102,6 +107,8 @@
 | T2.3 | ICE：候选收集（host/srflx/relay）、交换、IPv6、TURN 回落 | 连接策略模块 | 2 | P0 | T2.1, T2.2 |
 | T2.4 | 会话恢复：信令重连、ICE restart、切网（Wi-Fi ↔ 5G） | 重连策略 | 2 | P1 | T2.3 |
 | T2.5 | 性能统计：RTT、码率、FPS、丢包、编码耗时；`session.stats` | HUD 数据源 | 1 | P1 | T2.4 |
+| T2.6 | IPv4/IPv6 双栈：host/srflx/relay 双族候选收集与交换；排除 IPv6 link-local；双栈 TURN 配置 | 双栈连接 | 2 | P1 | T2.3 |
+| T2.7 | 域名解析器：`hickory-resolver` 查 A+AAAA、TTL 缓存、连接时强制刷新、可选 DoH；Happy Eyeballs v2 | `mz-core::resolver` | 1.5 | P1 | T2.3 |
 
 ### E3 Windows 被控端（MVP 11.5 pd + P2 10 pd）
 
@@ -117,6 +124,8 @@
 | T3.8 | Windows Service（SYSTEM）+ 会话内 Agent；开机自启；UAC/锁屏支持 | `mz-host` 服务模式 | 4 | P2 | T3.3 |
 | T3.9 | 文件传输：`file.offer/chunk/complete`，64KB 分块，断点续传 | 文件面板后端 | 2.5 | P2 | T2.3 |
 | T3.10 | 被控端自动更新与静默安装（与 T7.3 协同） | 更新通道 | 2 | P2 | T7.3 |
+| T3.11 | DDNS 更新器：STUN 探测公网 IPv4/IPv6；Cloudflare DNS / DuckDNS / RFC 2136；DPAPI 存凭证；变化才更新 | 被控端 DDNS 设置 | 2.5 | P2 | T3.4 |
+| T3.12 | 直连模式集成：监听端口、Windows 防火墙规则、TLS 证书接入、与 T1.7 对接 | 被控端“允许直连”开关 | 1.5 | P2 | T1.7, T3.11 |
 
 ### E4 Windows 主控端（WinUI 3 + Rust，12 pd）
 
@@ -128,6 +137,7 @@
 | T4.4 | 主控输入：键鼠捕获、全屏、快捷键、Ctrl+Alt+Del 屏蔽说明 | 控制输入 | 1.5 | P1 | T3.3 |
 | T4.5 | 设备码连接、历史记录、错误提示、诊断页（RTT/码率/路径） | 连接体验 | 1.5 | P1 | T2.5 |
 | T4.6 | 多显示器切换、窗口/全屏切换、分辨率适配 | 多屏控制 | 1.5 | P1 | T3.4 |
+| T4.7 | 主控端“域名/IP 直连”入口：域名输入、A/AAAA 解析结果、证书指纹确认、连接诊断 | 直连 UI | 1 | P2 | T2.7, T4.5 |
 
 ### E5 Android 主控端（Kotlin，12 pd）
 
@@ -139,6 +149,7 @@
 | T5.4 | 输入辅助：虚拟键盘（含 Ctrl/Alt/Win/Tab/Esc/F1–F12）、外接鼠标 | 输入层 | 2 | P1 | T5.3 |
 | T5.5 | 剪贴板文本、画质档位（流畅/均衡/高清）、统计 HUD | 体验项 | 1.5 | P1 | T5.2 |
 | T5.6 | 稳定性：切网重连、亮屏保持、前后台生命周期、错误提示 | 连接生命周期 | 1.5 | P1 | T2.4 |
+| T5.7 | Android“域名直连”入口：域名输入、A/AAAA 解析（系统 DNS / 可替换 Dns）、直连 WSS TLS、证书指纹确认 | 直连 UI | 1 | P2 | T2.7, T5.6 |
 
 ### E6 安全与合规（5.5 pd）
 
@@ -159,16 +170,17 @@
 | T7.3 | 安装包与发布：Windows MSI/EXE、Android APK；签名；版本检查 | 安装包与 Release 流程 | 1.5 | P2 | T4.5, T5.1 |
 | T7.4 | 用户文档：安装、连接、常见问题、隐私说明、自建信令/TURN 指南 | `docs/guide/` | 1 | P2 | — |
 | T7.5 | Beta 回归、缺陷清零、发布说明 | `v0.5.0` Beta | 1（不含回归工时） | P2 | T7.1–T7.4 |
+| T7.6 | 双栈与域名/DDNS 专项测试：v4/v6/双栈、纯 v4↔纯 v6（双栈 TURN）、域名直连、DDNS 变更传播 | 测试报告 | 1.5 | P2 | T7.1 |
 
-**估算汇总：** MVP（不含 P2）约 65–70 pd；P2 约 15–20 pd；总计约 85–90 pd。3 人并行开发、0.5 人测试/运维时，MVP 10 周、Beta 14 周是可实现目标；若只有 2 人，整体顺延 4–6 周。
+**估算汇总：** 原估算 MVP 65–70 pd、P2 15–20 pd；加入双栈/域名/DDNS 后，MVP（含 T2.6、T2.7）约 68–74 pd，P2 约 27–32 pd，总计约 100–106 pd。3 人并行开发、0.5 人测试/运维时，MVP 10 周、Beta 14 周仍可行，但 T1.7/T3.11/T3.12 必须从 W11 起并行推进；若只保留“设备码模式”，域名直连与 DDNS 可推迟到 v0.6。
 
 ## 6. 14 周排期
 
 | 周 | Rust/信令 | Windows 被控 | Windows 主控（WinUI 3） | Android 主控 | 测试/交付 |
 | --- | --- | --- | --- | --- | --- |
 | W1 | 仓库/CI、Tunnel 联调 | 环境与 WGC 调研 | 环境与项目模板 | 环境与 SDK 验证 | 协议 v0.1 评审 |
-| W2 | T1.1 信令骨架 | T3.1 捕获、T3.2 编码 PoC | T4.2 FFI 边界 | T2.2 WebRTC PoC | P0 联调 |
-| W3 | T2.3 ICE/STUN/TURN | 编码参数调优 | 解码 PoC | SurfaceView 渲染 | **P0 Gate**：延迟/打洞数据 |
+| W2 | T1.1 信令骨架、T2.6 双栈候选 | T3.1 捕获、T3.2 编码 PoC | T4.2 FFI 边界 | T2.2 WebRTC PoC | P0 联调 |
+| W3 | T2.3 ICE/STUN/TURN、T2.7 域名解析器 | 编码参数调优 | 解码 PoC | SurfaceView 渲染 | **P0 Gate**：延迟/打洞/双栈数据 |
 | W4 | T1.2 设备注册 | 会话接入 T2.1 | T4.1 UI 壳 | T5.1 连接页 | 测试用例设计 |
 | W5 | T1.3 会话转发 | 捕获→编码→Track | T4.3 解码渲染 | T5.2 拉流 | 端到端联调 |
 | W6 | T1.4 TURN 凭证 | 键鼠注入 T3.3 | T4.4 输入 | T5.3 触控 | 内测机部署 |
@@ -176,9 +188,9 @@
 | W8 | T2.4 重连 | 多屏 T3.4 | T4.6 多屏切换 | T5.5 设置/HUD | 网络矩阵第一轮 |
 | W9 | 修复/性能 | 性能与稳定性 | 性能与稳定性 | T5.6 生命周期 | 性能基准 T7.2 |
 | W10 | 代码冻结 | 缺陷修复 | 缺陷修复 | 缺陷修复 | **MVP Gate**：`v0.2.0` |
-| W11 | 部署/运维 T1.6 | T3.8 Service + UAC | 打包协作 | 体验打磨 | 回归测试 |
-| W12 | 安全评审 T6.4 | T3.7 音频、T3.6 隐私屏 | 稳定性修复 | 触控打磨 | 安全测试 |
-| W13 | 依赖许可审计 | T3.9 文件传输、T3.10 更新 | 安装包联调 | APK 签名/发布 | T7.1 网络矩阵 |
+| W11 | 部署/运维 T1.6 | T3.8 Service + UAC；T3.11 DDNS 更新器 | 打包协作 | 体验打磨 | 回归测试 |
+| W12 | T1.7 直连网关、安全评审 T6.4 | T3.7 音频、T3.12 直连集成 | T4.7 域名直连入口 | T5.7 域名直连入口 | 安全测试 |
+| W13 | T1.8 证书/部署、依赖许可审计 | T3.9 文件传输、T3.10 更新 | 安装包联调 | APK 签名/发布 | T7.6 双栈/域名/DDNS 测试 |
 | W14 | 发布冻结 | 修复 | 修复 | 修复 | **Beta Gate**：`v0.5.0` |
 
 > 如果 TURN 成本或跨境延迟不可接受，W3 的 P0 Gate 就要决定是否立刻上自建 coturn；不要拖到 P2。
@@ -199,6 +211,11 @@
 | 家宽 ↔ 家宽（跨运营商） | 打洞成功率、延迟、丢包 |
 | 家宽 ↔ 4G/5G | CGNAT 下打洞成功率、TURN 回落 |
 | 公司网（仅 443 出网）↔ 家宽 | 信令可达、TURN over TLS 可用 |
+| 双栈家宽 ↔ 双栈家宽 | IPv4/IPv6 候选收集、ICE 选路、延迟对比 |
+| IPv6-only（4G/5G）↔ 双栈家宽 | IPv6 直连成功；失败回退 TURN |
+| 纯 IPv4 ↔ 纯 IPv6 | 直连不可达，双栈 TURN 兜底成功 |
+| 域名直连（A-only / AAAA-only / A+AAAA） | Happy Eyeballs、TTL 刷新、证书指纹确认 |
+| DDNS 变更（修改 A 或 AAAA） | 主控端在 2 个 TTL 周期内连到新地址 |
 | 弱网：限速 1 Mbps / 5% 丢包 | 自适应码率、清晰度与操作跟手性 |
 
 ### 7.3 测试类型
@@ -216,6 +233,7 @@
 - [ ] 经 Cloudflare Tunnel 的 WSS 信令可用；Cloudflare 不承载任何媒体流量（抓包验证）。
 - [ ] Windows 被控 → Android 主控 1080p30 画面可看、可操作。
 - [ ] 记录到至少 10 组网络测试的 ICE 结果：直连成功/失败、回落 TURN 延迟、端到端延迟。
+- [ ] 双栈最小验证：同一域名 A + AAAA 均可解析；IPv4 候选与 IPv6 候选均能出现在 ICE 候选中。
 - [ ] 决策记录：是否继续当前方案；TURN 用 Cloudflare 还是自建 coturn；是否调整编码参数。
 
 ### 8.2 MVP Gate（第 10 周末）
@@ -223,6 +241,8 @@
 - [ ] 安装 → 输入设备码 → 看到第一帧 ≤ 30 秒。
 - [ ] 1080p30 默认，30 FPS 稳定；局域网端到端延迟 ≤ 50ms；典型家宽 P2P ≤ 80ms。
 - [ ] 打洞失败时自动切 TURN，用户无感知；TURN 状态有 HUD 显示。
+- [ ] 双栈：IPv4-only、IPv6-only、双栈客户端均可连接；纯 IPv4 ↔ 纯 IPv6 经双栈 TURN 可连。
+- [ ] 域名解析器：A + AAAA 并发查询、TTL 缓存、连接时强制刷新、Happy Eyeballs 生效。
 - [ ] Windows 主控 ↔ Windows 被控、Android 主控 → Windows 被控 均可用。
 - [ ] 输入延迟可接受：鼠标移动/点击/滚轮、常用快捷键、文本输入、中文输入法（被控端本机输入法）可用。
 - [ ] 连续 60 分钟会话不掉线；断线 ≤ 3 秒自动重连。
@@ -235,6 +255,8 @@
 - [ ] Windows Service 支持开机自启、锁屏/UAC 远程输入（至少验证登录界面）。
 - [ ] 音频远程播放可用（可关闭）；文件传输可用；隐私屏可用。
 - [ ] 安装包可安装/升级/卸载；Android APK 可正常安装。
+- [ ] 域名/IP 直连可用：A-only、AAAA-only、A+AAAA 域名均可连接；自签名/ACME 证书路径均验证；直连端口默认关闭、按需放行。
+- [ ] DDNS 更新器可用：Cloudflare DNS（A/AAAA）与 DuckDNS 至少各验证 1 种；记录变化后 2 个 TTL 内生效；凭证不落明文日志。
 - [ ] 安全评审无高危未闭环项；隐私说明与防诈骗提示上线。
 - [ ] 网络矩阵与设备矩阵全部通过；Beta 回归无 P0/P1 缺陷。
 
@@ -243,6 +265,11 @@
 | 风险 | 可能性 | 影响 | 预案 |
 | --- | --- | --- | --- |
 | 国内运营商 NAT 导致打洞成功率低 | 高 | 中 | P0 先测；提高 TURN 容量；考虑自建 coturn 境内节点；优化候选策略（IPv6 优先） |
+| 纯 IPv4 与纯 IPv6 无法直连 | 中 | 中 | 双栈 TURN 兜底；测试矩阵覆盖；文档明确说明；考虑 NAT64/DNS64 网络 |
+| IPv6 前缀/隐私地址变化导致 AAAA 过期 | 中 | 中 | DDNS 更新器网络切换即探测；稳定接口 ID；TTL 60–120 秒；连接失败强制重解析 |
+| 运营商 DNS 污染/缓存陈旧 | 中 | 中 | 并发 A/AAAA、TTL 缓存、连接失败强制刷新；可选 DoH |
+| 直连网关暴露端口被扫描/爆破 | 中 | 高 | 默认关闭；仅放行单端口；TLS、限流、密码退避、被控确认、SAS 码；不提供静默接受 |
+| DDNS API Token 泄露 | 低 | 高 | Windows Credential Manager/DPAPI；最小权限 Token；日志脱敏；支持自建 RFC 2136 |
 | Cloudflare Realtime TURN 国内绕境外、延迟高/受限 | 中 | 高 | Beta 前自建 coturn（境内/香港）；Cloudflare TURN 仅作海外备用 |
 | Cloudflare 接入不稳定 | 中 | 中 | 信令服务可替换域名/自建入口；客户端信令地址可配置；不把媒体放 Cloudflare |
 | WinUI 3 + Rust FFI 调试成本高 | 中 | 中 | 先做最小 FFI 例子；C ABI 保持窄；渲染放 Rust，UI 只做壳 |
@@ -271,6 +298,9 @@
 4. 团队实际人数与角色是否与第 4 节一致？是否需要把 Beta 排期拉长到 16 周？
 5. 是否需要 Windows 7/8 支持？（当前仅 Windows 10/11）
 6. 商业化计划？若闭源分发，仍需保留 MIT 版权声明；如涉及 H.264 专利需要法务评估。
+7. DDNS 首发支持哪些提供方？（建议：Cloudflare DNS + DuckDNS，RFC 2136 作为自建选项）
+8. 直连网关默认端口用 8443 还是 443？证书优先 ACME 还是自签 + 指纹固定？
+9. “IPv6/IPv4 互联”是否包含**纯 IPv6 网络访问纯 IPv4 主机**（需要双栈 TURN）？如果要求直连，需要 NAT64/双栈接入，需明确。
 
 ---
 

@@ -79,6 +79,27 @@
                            {"urls":["turn:turn.cloudflare.com:3478?transport=udp"],"username":"...","credential":"..."}]}}
 ```
 
+### 2.6 直连模式（域名/IP，可选）
+
+当被控端开启“允许直连”时，会暴露一个直连信令网关：`wss://<host>:8443/signal`（默认端口 8443，可配置；TLS 必须启用）。直连网关复用本协议的信封与消息，仅作以下差异：
+
+| 差异点 | 说明 |
+| --- | --- |
+| `hello.payload.mode` | `"direct"`；`role` 仍为 `controller` / `host` |
+| 连接目标 | 主控端连接域名本身，不需要 `target_device_id`；`connect_request.payload.target_device_id` 可省略，改传 `{"domain":"pc.example.com"}` |
+| `session_started.ice_servers` | 由被控端直连网关自己下发（可配置 STUN/TURN；不依赖 Cloudflare 信令） |
+| 认证 | 仍用一次性密码 + 被控端确认 + SAS 确认码；另外校验直连网关证书指纹与设备公钥的绑定 |
+| 证书 | 优先 ACME（Let's Encrypt）签发；自签名时客户端首次连接显示证书指纹，用户确认后固定（TOFU） |
+
+时序：主控端解析域名 → TCP/TLS（Happy Eyeballs）→ WSS `hello(mode=direct)` → `connect_request` → 被控端确认 → `session_started` → `offer/answer/ice_candidate` → WebRTC。
+
+**域名解析规则（主控端）：**
+
+- 同时查询 `A` 与 `AAAA`；记录 TTL，TTL 内复用缓存，连接发起时若距上次解析超过 TTL 或连接失败则强制刷新。
+- 多个地址按 RFC 8305 Happy Eyeballs v2 排序与竞争：IPv6 优先、A/AAAA 交替，解析延迟 50ms，连接尝试间隔 250ms。
+- 可选 DoH（`hickory-resolver` 支持 DoT/DoH/DoQ）以绕过本地 DNS 污染/缓存；默认使用系统 resolver 配置。
+- 域名解析仅用于直连模式；模式 A（设备码）由 Cloudflare Tunnel 暴露的信令域名完成，同样支持 IPv4/IPv6。
+
 ## 3. 安全握手
 
 1. `hello` 中携带设备身份公钥（Ed25519）。
@@ -116,4 +137,7 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 - [ ] TURN 凭证签发方式（Cloudflare API / coturn `use-auth-secret`）
 - [ ] DataChannel 是否启用 unordered/partial reliability 传输入事件
 - [ ] IPv6 candidate 优先级与 ICE 策略
+- [ ] 直连模式默认端口（8443 或 443）与自签名证书固定策略
+- [ ] DDNS 提供方优先级（Cloudflare DNS / DuckDNS / RFC 2136）
+- [ ] 双栈 TURN 的 URL 下发格式与 IPv6-only ↔ IPv4-only 回退策略
 - [ ] SAS 确认码的精确输入/展示流程

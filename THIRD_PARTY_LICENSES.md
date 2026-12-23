@@ -14,6 +14,8 @@
 | webrtc-rs | Windows WebRTC（ICE/DTLS/SRTP/DataChannel） | MIT / Apache-2.0 | 待引入 |
 | windows-rs | Windows API（SendInput、WinRT 等） | MIT / Apache-2.0 | 待引入 |
 | openh264 | H.264 软件编码回退 | BSD-2-Clause | 待引入 |
+| hickory-resolver | 域名 A/AAAA 解析、TTL 缓存、可选 DoH（MIT OR Apache-2.0） | MIT / Apache-2.0 | 待引入（已核对 crates.io：MIT OR Apache-2.0） |
+| rustls / tokio-rustls | 直连网关 TLS、证书校验 | Apache-2.0 / MIT / ISC（以实际版本为准） | 待引入，引入时复核 |
 | cargo-deny / cargo-audit | CI 许可与漏洞检查 | MIT / Apache-2.0 | 工具链 |
 
 ## Android（计划）
