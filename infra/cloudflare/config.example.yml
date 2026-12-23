@@ -1,0 +1,17 @@
+# 猫爪远程 · cloudflared 示例配置（仅暴露信令 WebSocket）
+# 复制为 config.yml 后替换 <TUNNEL_ID>、<USER> 与域名。
+#
+# 注意：
+# 1. 只把信令服务（127.0.0.1:8080）暴露到 Cloudflare，不要暴露任何媒体端口。
+# 2. 音视频由 WebRTC 在两端之间 UDP 直连，打洞失败走 TURN，不经过本隧道。
+
+tunnel: <TUNNEL_ID>
+credentials-file: C:\Users\<USER>\.cloudflared\<TUNNEL_ID>.json
+
+# 国内部分家宽/路由器对 UDP（QUIC）不友好时，可改为 http2（TCP）
+# protocol: http2
+
+ingress:
+  - hostname: signal.example.com
+    service: http://127.0.0.1:8080
+  - service: http_status:404

@@ -1,0 +1,9 @@
+[package]
+name = "mz-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mz-core.workspace = true
+mz-win-core.workspace = true

@@ -1,0 +1,8 @@
+[package]
+name = "mz-signaling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mz-core.workspace = true
