@@ -283,12 +283,23 @@
 
 ## 10. 立即开始（第 1 周任务清单）
 
-- [ ] **T0.2** 补齐 `Cargo.toml` 工作区可构建；CI 接入 `cargo fmt --check`、`cargo clippy`、`cargo test`、`cargo deny check`。
-- [ ] **T0.3** 写 `docs/dev-setup.md`：Windows 11 + VS 2022（WinUI 3/Windows App SDK）+ Rust 工具链；Android Studio + 真机。
-- [ ] **T0.4** 申请/确认域名；创建 Named Tunnel；用 `cloudflared` 将本地 `127.0.0.1:8080` 暴露为 `wss://signal.<domain>`；记录配置。
-- [ ] **协议评审**：冻结 `docs/protocol.md` 的 v0.1（至少冻结 `hello`、`host_register`、`connect_request`、`session_started`、`offer/answer/ice_candidate`）。
-- [ ] **T1.1** 搭出可回显的 axum WebSocket 服务，作为 Tunnel 联调目标。
+- [x] **T0.2（部分）** 补齐 `Cargo.toml` 工作区可构建；`cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test` 已通过；CI 已配置，`cargo deny check` 待安装后在 CI 验证。
+- [x] **T0.3** 写 `docs/dev-setup.md`：Windows 11 + VS 2022（WinUI 3/Windows App SDK）+ Rust 工具链；Android Studio + 真机。
+- [ ] **T0.4** 申请/确认域名；创建 Named Tunnel；用 `cloudflared` 将本地 `127.0.0.1:8080` 暴露为 `wss://signal.<domain>`；记录配置。（示例配置已就绪，待真实域名/账号）
+- [ ] **协议评审**：冻结 `docs/protocol.md` 的 v0.1（至少冻结 `hello`、`host_register`、`connect_request`、`session_started`、`offer/answer/ice_candidate`）。（消息已实现并有集成测试，待正式评审冻结）
+- [x] **T1.1** 搭出可回显的 axum WebSocket 服务，作为 Tunnel 联调目标。
+- [x] **T1.2** 设备注册：`host_register` / `host_registered`、一次性密码哈希、TTL、在线状态。
+- [x] **T1.3** 会话房间：`connect_request`、`incoming_connection`、accept/reject、`session_started`、offer/answer/ICE 转发、断线清理。
+- [x] **T1.4** TURN 短期凭证：coturn `use-auth-secret` REST 签发、`turn_refresh` → `turn_credentials`、会话自动下发；Cloudflare API 直连签发待接入。
+- [x] **T1.5** 限流、密码错误退避、结构化日志、基础指标（`/healthz` 含设备/会话计数）。
 - [ ] 建好 Android 空工程与 WinUI 3 空工程（在各自开发机的 Windows/Android Studio 上生成后提交）。
+
+### 10.1 执行记录（2026-12-23）
+
+- 已完成并验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（`mz-core` 6 个单测、`mz-signaling` 4 个 TURN 单测、5 个会话集成测试、1 个握手集成测试）。
+- 信令服务已覆盖：`/healthz`、`/ws`、`hello`/`heartbeat`、设备注册与一次性密码 TTL、连接建立/拒绝、SDP/ICE 双端转发、TURN 凭证与刷新、连接级限流、密码错误指数退避、断线清理。
+- 环境限制：当前云主机为 Linux，无 Windows/Android Studio，WinUI 3 与 Android 空工程需在对应开发机生成后提交；`cargo-deny` 与 Cloudflare 真实隧道联调待补。
+- 下一步（按计划）：T0.4 真实 Cloudflare Tunnel 验证 → T1.6 部署文档/容器化 → T2.1/T2.2 WebRTC PoC（Windows/Android 开发机）→ T2.7 `mz-core::resolver` 双栈解析与 Happy Eyeballs。
 
 ## 11. 待确认问题
 

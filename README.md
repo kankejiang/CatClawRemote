@@ -4,7 +4,7 @@
 
 - 项目代号：猫爪远程（Maozhua Remote）
 - 许可证：[MIT](LICENSE)
-- 当前阶段：仓库骨架与开发计划（尚未进入功能开发）
+- 当前阶段：M0/M1 进行中——信令服务 T1.1–T1.5 已实现并通过测试；Windows / Android 客户端待开发
 
 ## 为什么是猫爪远程
 
@@ -76,6 +76,15 @@ Windows 主控端 ┘                         │
     cloudflare/                   # cloudflared Named Tunnel 示例配置
 ```
 
+## 本地运行信令服务
+
+```bash
+cargo run -p mz-signaling
+# 默认监听 127.0.0.1:8080；健康检查：curl http://127.0.0.1:8080/healthz
+```
+
+协议与配置（TURN、限流、TTL 等环境变量）见 [docs/protocol.md](docs/protocol.md)。
+
 ## 文档
 
 - [总体架构](docs/architecture.md)
@@ -90,7 +99,9 @@ Windows 主控端 ┘                         │
 - [x] 仓库骨架、MIT LICENSE、README
 - [x] 架构文档、协议草案、开发计划
 - [x] ADR-0002：IPv4/IPv6 双栈、域名直连与客户端 DDNS 方案
-- [ ] P0：Cloudflare Tunnel 信令 + WebRTC 打洞 + 双栈候选 PoC
+- [x] 信令服务 T1.1–T1.5：hello/心跳、设备注册与一次性密码、会话房间与 SDP/ICE 转发、TURN 短期凭证、限流与密码退避
+- [ ] T0.4：用真实域名/账号验证 Cloudflare Named Tunnel（示例配置已就绪）
+- [ ] P0：WebRTC 打洞 + 双栈候选 PoC
 - [ ] P1：Windows 被控 + Windows 主控 + Android 主控 MVP
 - [ ] P2：Service/UAC、音频、文件传输、自动更新
 - [ ] v1.0：安全评审与公测

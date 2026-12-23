@@ -4,8 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[dependencies]
-mz-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # P0 起逐步引入：windows / webrtc / windows-capture 等（均为 MIT/Apache-2.0）

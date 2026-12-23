@@ -8,9 +8,16 @@
 
 | 依赖 | 用途 | 预期许可 | 状态 |
 | --- | --- | --- | --- |
-| tokio | 异步运行时 | MIT | 待引入 |
-| serde / serde_json | 信令 JSON 编解码 | MIT / Apache-2.0 | 待引入 |
-| axum | 信令 HTTP/WebSocket 服务 | MIT | 待引入 |
+| tokio | 异步运行时 | MIT | 已引入（1.55） |
+| serde / serde_json | 信令 JSON 编解码 | MIT / Apache-2.0 | 已引入（serde 1.0 / serde_json 1.0） |
+| axum | 信令 HTTP/WebSocket 服务 | MIT | 已引入（0.8.9，含 ws） |
+| futures-util / tokio-tungstenite | WebSocket 流处理 / 集成测试客户端 | MIT / Apache-2.0 | 已引入（0.3.34 / 0.30.0） |
+| tracing / tracing-subscriber | 结构化日志 | MIT | 已引入（0.1 / 0.3） |
+| uuid | 信令会话 ID | Apache-2.0 / MIT | 已引入（1.30，v4） |
+| sha2 | 一次性密码哈希 | MIT OR Apache-2.0 | 已引入（0.11） |
+| hmac / sha1 | TURN REST HMAC-SHA1 凭证 | MIT OR Apache-2.0 | 已引入（hmac 0.12 / sha1 0.10） |
+| subtle | 恒定时间比较（hmac 传递依赖） | BSD-3-Clause | 已引入（2.6，传递依赖） |
+| base64 | TURN 凭证编码 | MIT OR Apache-2.0 | 已引入（0.22） |
 | webrtc-rs | Windows WebRTC（ICE/DTLS/SRTP/DataChannel） | MIT / Apache-2.0 | 待引入 |
 | windows-rs | Windows API（SendInput、WinRT 等） | MIT / Apache-2.0 | 待引入 |
 | openh264 | H.264 软件编码回退 | BSD-2-Clause | 待引入 |

@@ -35,6 +35,8 @@
 | `host_registered` | 信令 → 被控端 | `{device_id, expires_at}` | 注册成功，设备码对外可连接 |
 | `heartbeat` / `heartbeat_ack` | 双向 | `{}` | 30 秒一次；3 次无响应视为离线 |
 
+一次性密码哈希算法（T1.2 已实现）：`one_time_password_hash = lowercase_hex(SHA-256(device_id + ":" + password))`。被控端在本地计算后只上报哈希；信令服务用同一算法计算主控端发来的明文密码并做恒定时间比较，不保存明文密码。服务端保存哈希并带 TTL（默认 300 秒，`SIGNAL_HOST_PASSWORD_TTL_SECS` 可配）；过期后返回 `connect_failed{reason:"password_expired"}`。
+
 ### 2.2 建立连接
 
 | type | 方向 | payload | 说明 |
@@ -43,7 +45,7 @@
 | `incoming_connection` | 信令 → 被控端 | `{session_id, controller: {...}, password_ok}` | 通知被控端，弹出确认（或免确认策略） |
 | `connection_accepted` | 被控端 → 信令 | `{session_id, allow_clipboard, allow_file}` | 用户确认 |
 | `connection_rejected` | 被控端 → 信令 | `{session_id, reason}` | 拒绝：`user_rejected` / `busy` / `bad_password` |
-| `connect_failed` | 信令 → 主控 | `{reason}` | 设备离线、密码错误、超时等 |
+| `connect_failed` | 信令 → 主控 | `{reason}` | `peer_offline` / `bad_password` / `password_expired` / `rate_limited` / 被控端拒绝原因（如 `user_rejected`、`busy`） |
 | `session_started` | 信令 → 双方 | `{session_id, peer: {name, platform, pubkey}, ice_servers: [...]}` | 进入 WebRTC 协商；`ice_servers` 含 STUN/TURN 与短期凭证 |
 
 ### 2.3 WebRTC 协商（信令只转发）
@@ -55,7 +57,7 @@
 | `ice_candidate` | 双向 | `{session_id, candidate, mid, index}` | 逐条或批量转发；含 host/srflx/relay 候选 |
 | `ice_gathering_done` | 双向 | `{session_id}` | 候选收集完成 |
 | `session_end` | 双向 | `{session_id, reason}` | 主动挂断/连接失败 |
-| `error` | 信令 → 客户端 | `{code, message, ref_id?}` | 统一错误：`bad_request` / `unauthorized` / `rate_limited` / `peer_offline` / `internal` |
+| `error` | 信令 → 客户端 | `{code, message, ref_id?}` | 统一错误：`bad_request` / `unsupported_version` / `unauthorized` / `rate_limited` / `peer_offline` / `not_implemented` / `internal` |
 
 ### 2.4 TURN 凭证
 
@@ -63,6 +65,13 @@
 | --- | --- | --- | --- |
 | `turn_credentials` | 信令 → 客户端 | `{urls: [...], username, credential, ttl_sec}` | 短期凭证（Cloudflare Realtime TURN 或 coturn REST 格式） |
 | `turn_refresh` | 客户端 → 信令 | `{session_id}` | 会话中凭证过期前刷新（可选） |
+
+T1.4 已实现 coturn `use-auth-secret`（REST）凭证签发：
+
+- `username = "<过期 Unix 秒>:<session_id>"`，`credential = base64(HMAC-SHA1(shared_secret, username))`；
+- 建立会话时 `session_started.ice_servers` 自动附带 TURN 配置（STUN 仍由 `SIGNAL_STUN_URLS` 下发）；
+- `turn_refresh` 仅允许会话参与者在 `session_started` 之后调用，返回新的 `turn_credentials`；
+- 未配置 TURN 时 `turn_refresh` 返回 `not_implemented`；也支持直接配置静态 `TURN_USERNAME` / `TURN_CREDENTIAL`（例如外部预签发的 Cloudflare Realtime TURN 凭证）。
 
 ### 2.5 示例：主控连接被控
 
@@ -107,7 +116,7 @@
 3. 对端使用对方 `pubkey` 验签，确认 SDP 中的 DTLS 指纹未被信令服务器篡改。
 4. 首次配对时，两端显示 6 位 SAS 确认码：
    `SAS = Base10(Truncate(HMAC-SHA256(sort(pubkey_a, pubkey_b) || fingerprint_a || fingerprint_b), 6 digits))`
-5. 一次性密码仅用于授权“允许发起连接”，不参与媒体加密；密码错误 5 次锁定 10 分钟。
+5. 一次性密码仅用于授权“允许发起连接”，不参与媒体加密；同一主控连接连续密码错误 5 次后进入指数退避（30s 起、每次翻倍、封顶 5 分钟），退避期间返回 `connect_failed{reason:"rate_limited"}`。
 
 ## 4. DataChannel 消息（SCTP，DTLS 加密）
 
@@ -133,11 +142,26 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 ## 6. 待冻结项（P0 结束前确定）
 
 - [ ] 设备码长度与格式（建议 9 位数字，无歧义字符）
-- [ ] `one_time_password` 是否服务端可见（当前设计只存哈希）
-- [ ] TURN 凭证签发方式（Cloudflare API / coturn `use-auth-secret`）
+- [x] `one_time_password` 是否服务端可见（只存哈希；算法见 2.1）
+- [x] TURN 凭证签发方式（已实现 coturn `use-auth-secret` REST；Cloudflare API 直连签发待接入）
 - [ ] DataChannel 是否启用 unordered/partial reliability 传输入事件
 - [ ] IPv6 candidate 优先级与 ICE 策略
 - [ ] 直连模式默认端口（8443 或 443）与自签名证书固定策略
 - [ ] DDNS 提供方优先级（Cloudflare DNS / DuckDNS / RFC 2136）
 - [ ] 双栈 TURN 的 URL 下发格式与 IPv6-only ↔ IPv4-only 回退策略
 - [ ] SAS 确认码的精确输入/展示流程
+
+## 7. 信令服务配置（T1.1–T1.5）
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `SIGNAL_BIND` | `127.0.0.1:8080` | 监听地址；暴露到 Cloudflare Tunnel 时保持本地回环 |
+| `SIGNAL_HOST_PASSWORD_TTL_SECS` | `300` | 一次性密码哈希有效期 |
+| `SIGNAL_RATE_LIMIT_PER_MIN` | `120` | 单连接每 60 秒业务消息上限，超出返回 `error{code:"rate_limited"}` |
+| `SIGNAL_STUN_URLS` | `stun:stun.cloudflare.com:3478` | 逗号分隔的 STUN URL 列表 |
+| `TURN_URLS` | 未设置 | 逗号分隔的 TURN URL 列表；未设置则禁用 TURN |
+| `TURN_SHARED_SECRET` | 未设置 | coturn `use-auth-secret` 静态认证密钥 |
+| `TURN_USERNAME` / `TURN_CREDENTIAL` | 未设置 | 可选静态凭证，用于外部预签发的 TURN 服务 |
+| `TURN_TTL_SECS` | `600` | TURN 短期凭证有效期 |
+
+`/healthz` 返回 `connections`、`online_devices`、`active_sessions`、`server_time` 等基础指标。
