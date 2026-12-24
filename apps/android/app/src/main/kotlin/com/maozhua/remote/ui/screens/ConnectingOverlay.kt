@@ -31,8 +31,8 @@ import com.maozhua.remote.ui.components.RadarPulse
 import com.maozhua.remote.ui.theme.MzColors
 
 private val connectSteps = listOf(
-    "解析设备码并连接局域网网关",
-    "ICE 打洞 · P2P 直连",
+    "解析主机地址并建立信令连接",
+    "WebRTC 打洞 · P2P 直连",
     "DTLS 握手与身份校验",
     "请求桌面视频与输入通道",
 )
@@ -60,7 +60,7 @@ fun ConnectingOverlay(state: AppState) {
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "${state.code} · 优先 P2P 直连，失败自动回退 TURN",
+                "${state.code} · 正在建立加密连接",
                 color = MzColors.Muted,
                 fontSize = 11.5.sp,
                 textAlign = TextAlign.Center,

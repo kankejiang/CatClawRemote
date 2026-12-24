@@ -17,8 +17,11 @@ import com.maozhua.remote.net.DnsResolution
 import com.maozhua.remote.net.Keysyms
 import com.maozhua.remote.net.PairedHost
 import com.maozhua.remote.net.PairingStore
+import com.maozhua.remote.net.RecentConnection
+import com.maozhua.remote.net.RecentConnectionStore
 import com.maozhua.remote.net.RemoteSession
 import com.maozhua.remote.net.SharedPreferencesPairingStore
+import com.maozhua.remote.net.SharedPreferencesRecentConnectionStore
 import com.maozhua.remote.net.SharedPreferencesTofuStore
 import com.maozhua.remote.net.TofuDecision
 import com.maozhua.remote.net.TofuStore
@@ -27,18 +30,10 @@ import org.webrtc.EglBase
 import org.webrtc.VideoTrack
 
 /** Android 端主控页面。 */
-enum class MzScreen { Home, Devices, Settings, Scanner, Connecting, Session }
+enum class MzScreen { Home, Devices, Settings, Connecting, Session }
 
 /** 远程会话输入模式。 */
 data class ToastMsg(val id: Long, val text: String)
-
-data class DeviceItem(
-    val name: String,
-    val id: String,
-    val sub: String,
-    val os: String,
-    val online: Boolean,
-)
 
 /** 画质档位对应的被控端串流参数。 */
 data class StreamPreset(
@@ -98,8 +93,9 @@ private data class ConnectParams(
 /**
  * Android 端界面状态。
  *
- * 首页「连接电脑」走真实链路：OkHttp 信令 → WebRTC DataChannel → 接收 Windows 被控端
- * JPEG 帧并发送鼠标/键盘输入。设备列表、扫码与连接请求弹层仍保留演示数据。
+ * 首页「连接电脑」走真实链路：OkHttp 信令 → WebRTC DataChannel → 接收被控端
+ * JPEG/H.264 画面并发送鼠标/键盘输入。最近连接与已配对主机均保存在本机，
+ * 不包含任何演示数据。
  *
  * `wss://` 直连模式先解析 A/AAAA 并探测服务器证书指纹：首次连接弹出确认，用户信任后
  * 按 `host:port` 持久化（TOFU）；后续连接静默固定校验，指纹变化直接拒绝。
@@ -109,12 +105,13 @@ class AppState(
     private val dns: Dns = Dns.SYSTEM,
     private val tofuStoreOverride: TofuStore? = null,
     private val pairingStoreOverride: PairingStore? = null,
+    private val recentStoreOverride: RecentConnectionStore? = null,
 ) {
     var screen by mutableStateOf(MzScreen.Home)
 
-    // 连接页输入
-    var hostUrl by mutableStateOf("ws://10.0.0.110:8080/ws")
-    var code by mutableStateOf("MZ-8F3K-2Q")
+    // 连接页输入：默认空白，从最近一次真实连接记录恢复地址与设备码（不保存密码）
+    var hostUrl by mutableStateOf("")
+    var code by mutableStateOf("")
     var pass by mutableStateOf("")
 
     // 直连 WSS：DNS A/AAAA 解析结果、探测进度与证书确认弹层
@@ -131,12 +128,24 @@ class AppState(
     private val pairingStore: PairingStore? by lazy {
         pairingStoreOverride ?: appContext?.let { SharedPreferencesPairingStore(it) }
     }
+    private val recentStore: RecentConnectionStore? by lazy {
+        recentStoreOverride ?: appContext?.let { SharedPreferencesRecentConnectionStore(it) }
+    }
+
+    // 最近成功连接过的主机（来自本机持久化记录）
+    var recentConnections by mutableStateOf<List<RecentConnection>>(emptyList())
+        private set
 
     init {
         refreshPairedHosts()
+        recentConnections = recentStore?.list() ?: emptyList()
+        recentConnections.firstOrNull()?.let {
+            hostUrl = it.url
+            code = it.code
+        }
     }
 
-    // 真实会话（connectRemote 使用；startConnect 保留给演示流程与单测）
+    // 真实会话状态（connectRemote 使用）
     var realConnecting by mutableStateOf(false)
     var remoteWidth by mutableStateOf(0)
     var remoteHeight by mutableStateOf(0)
@@ -164,7 +173,7 @@ class AppState(
     private var videoEglBase: EglBase? = null
 
     // 会话
-    var deviceName by mutableStateOf("Windows 工作站")
+    var deviceName by mutableStateOf("")
     var connectingStep by mutableStateOf(0)
     var keyboardVisible by mutableStateOf(false)
     var dragActive by mutableStateOf(false)
@@ -174,13 +183,7 @@ class AppState(
 
     // 设置
     var quality by mutableStateOf("auto")
-    var inertia by mutableStateOf(true)
-    var autoQuality by mutableStateOf(true)
-    var audio by mutableStateOf(false)
     var keepAwake by mutableStateOf(true)
-
-    // 连接请求底部弹层
-    var requestSheet by mutableStateOf(false)
 
     // Toast（单条展示，2.2 秒自动消失）
     var toast by mutableStateOf<ToastMsg?>(null)
@@ -404,8 +407,7 @@ class AppState(
         session = null
         realConnecting = true
         if (!isReconnect) {
-            deviceName = "Windows 工作站"
-            requestSheet = false
+            deviceName = params.code.ifBlank { DEFAULT_DEVICE_NAME }
             pairingDialog = null
             keyboardVisible = false
             connectingStep = 0
@@ -445,7 +447,12 @@ class AppState(
                 reconnecting = false
                 reconnectAttempt = 0
                 realConnecting = false
-                deviceName = peerName.ifBlank { "Windows 工作站" }
+                val params = reconnectParams
+                val resolvedName = peerName.ifBlank {
+                    params?.code?.ifBlank { DEFAULT_DEVICE_NAME } ?: DEFAULT_DEVICE_NAME
+                }
+                deviceName = resolvedName
+                params?.let { rememberRecentConnection(it.url, it.code, resolvedName) }
                 this@AppState.remoteWidth = remoteWidth.takeIf { it > 0 } ?: 1920
                 this@AppState.remoteHeight = remoteHeight.takeIf { it > 0 } ?: 1080
                 cursorX = 0.5f
@@ -506,7 +513,9 @@ class AppState(
 
             override fun onSasReady(sasCode: String, peerName: String, peerPubkey: String) {
                 if (session !== created) return
-                val displayName = peerName.ifBlank { "Windows 工作站" }
+                val displayName = peerName.ifBlank {
+                    reconnectParams?.code?.ifBlank { DEFAULT_DEVICE_NAME } ?: DEFAULT_DEVICE_NAME
+                }
                 if (pairingStore?.find(peerPubkey) != null) {
                     logInfo("已配对主机，跳过 SAS 确认: $displayName sas=$sasCode key=${peerPubkey.take(12)}…")
                     created.resolvePairing(true)
@@ -738,20 +747,32 @@ class AppState(
         showToast(if (enabled) "剪贴板同步已开启" else "剪贴板同步已关闭")
     }
 
-    /** 演示流程/单测用模拟连接：进入连接动画，由根组件按步骤推进到会话页。 */
-    fun startConnect(name: String) {
-        if (screen == MzScreen.Connecting) return
-        realConnecting = false
-        deviceName = name.ifBlank { "Windows 工作站" }
-        requestSheet = false
-        keyboardVisible = false
-        connectingStep = 0
-        cursorX = 0.5f
-        cursorY = 0.5f
-        fps = 0f
-        bitrateKbps = 0
-        rttMs = 0
-        screen = MzScreen.Connecting
+    private fun rememberRecentConnection(url: String, code: String, name: String) {
+        val record = RecentConnection(
+            url = url.trim(),
+            code = code.trim(),
+            name = name.trim().ifBlank { code.trim().ifBlank { DEFAULT_DEVICE_NAME } },
+            lastConnectedAt = System.currentTimeMillis(),
+        )
+        val store = recentStore
+        if (store != null) {
+            store.remember(record)
+            recentConnections = store.list()
+        } else {
+            recentConnections = (listOf(record) + recentConnections.filterNot {
+                it.url == record.url && it.code == record.code
+            }).sortedByDescending { it.lastConnectedAt }.take(8)
+        }
+    }
+
+    /** 点击最近连接：回填主机地址与设备码，密码仍需用户手动输入。 */
+    fun selectRecentConnection(connection: RecentConnection) {
+        hostUrl = connection.url
+        code = connection.code
+        pass = ""
+        lastResolution = null
+        navigate(MzScreen.Home)
+        showToast("已填入 ${connection.name}，请输入临时密码后连接")
     }
 
     fun disconnect() {
@@ -978,34 +999,11 @@ class AppState(
         if (mods.isNotEmpty()) mods.clear()
     }
 
-    fun openRequestSheet() {
-        requestSheet = true
-    }
-
-    fun closeRequestSheet(accepted: Boolean) {
-        requestSheet = false
-        if (accepted) {
-            startConnect("Windows 工作站")
-        } else {
-            showToast("已拒绝连接请求")
-        }
-    }
-
-    val recentDevices: List<DeviceItem> = listOf(
-        DeviceItem("Windows 工作站", "MZ-8F3K-2Q", "刚刚还连过", "win", true),
-        DeviceItem("Ubuntu 开发机", "MZ-LNX-9D", "昨天 22:14", "linux", false),
-    )
-
-    val allDevices: List<DeviceItem> = listOf(
-        DeviceItem("Windows 工作站", "MZ-8F3K-2Q", "Windows 11 · 局域网 · 10.0.0.108", "win", true),
-        DeviceItem("Ubuntu 开发机", "MZ-LNX-9D", "Debian 13 · 局域网 · 10.0.0.120", "linux", true),
-        DeviceItem("设计部 iMac", "MZ-MAC-3A", "上次连接：昨天 18:22", "mac", false),
-    )
-
     companion object {
         private const val TAG = "MzRemote"
         const val MAX_RECONNECT_ATTEMPTS = 3
         private const val CLIPBOARD_MAX_CHARS = 8000
+        const val DEFAULT_DEVICE_NAME = "被控电脑"
     }
 }
 

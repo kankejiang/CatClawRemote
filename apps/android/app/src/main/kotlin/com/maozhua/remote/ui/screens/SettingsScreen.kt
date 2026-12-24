@@ -33,7 +33,6 @@ import com.maozhua.remote.ui.components.MzSegmented
 import com.maozhua.remote.ui.components.MzSettingRow
 import com.maozhua.remote.ui.components.MzSwitch
 import com.maozhua.remote.ui.components.PawLogo
-import com.maozhua.remote.ui.components.StatusPill
 import com.maozhua.remote.ui.theme.MzColors
 
 @Composable
@@ -79,7 +78,6 @@ fun SettingsScreen(state: AppState) {
                 Spacer(Modifier.height(3.dp))
                 Text("MIT 开源 · 不采集桌面内容", color = MzColors.Muted, fontSize = 10.5.sp)
             }
-            StatusPill("在线")
         }
         Spacer(Modifier.height(14.dp))
 
@@ -104,30 +102,15 @@ fun SettingsScreen(state: AppState) {
                     trailing = {
                         MzSwitch(state.clipboardSync, onCheckedChange = { state.updateClipboardSync(it) })
                     },
-                )
-                MzSettingRow(
-                    title = "触控板惯性",
-                    subtitle = "滑动后带一点惯性移动",
-                    trailing = { MzSwitch(state.inertia, onCheckedChange = { state.inertia = it }) },
-                )
-                MzSettingRow(
-                    title = "自适应画质",
-                    subtitle = "弱网自动降低码率",
-                    trailing = { MzSwitch(state.autoQuality, onCheckedChange = { state.autoQuality = it }) },
                     divider = false,
                 )
             }
         }
         Spacer(Modifier.height(12.dp))
 
-        // 声音与常亮
+        // 常亮
         MzCard(modifier = Modifier.fillMaxWidth(), padding = 14.dp) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                MzSettingRow(
-                    title = "声音传输",
-                    subtitle = "Opus 音频（Beta）",
-                    trailing = { MzSwitch(state.audio, onCheckedChange = { state.audio = it }) },
-                )
                 MzSettingRow(
                     title = "保持屏幕常亮",
                     subtitle = "远程会话期间不熄屏",
@@ -241,7 +224,7 @@ fun SettingsScreen(state: AppState) {
                 )
                 MzSettingRow(
                     title = "关于猫爪远程",
-                    subtitle = "v0.1.0 概念演示",
+                    subtitle = "v0.1.0 技术预览",
                     trailing = {
                         Icon(
                             Icons.Outlined.Info,

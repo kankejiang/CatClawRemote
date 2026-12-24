@@ -1,7 +1,9 @@
 package com.maozhua.remote.state
 
 import com.maozhua.remote.net.InMemoryPairingStore
+import com.maozhua.remote.net.InMemoryRecentConnectionStore
 import com.maozhua.remote.net.PairedHost
+import com.maozhua.remote.net.RecentConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,35 +13,48 @@ import org.junit.Test
 
 class AppStateTest {
     @Test
-    fun startConnect_entersConnecting_withResetStep() {
+    fun newState_hasEmptyInputsAndNoDemoHistory() {
         val state = AppState()
-        state.connectingStep = 3
-        state.startConnect("Ubuntu 开发机")
-        assertEquals(MzScreen.Connecting, state.screen)
-        assertEquals("Ubuntu 开发机", state.deviceName)
-        assertEquals(0, state.connectingStep)
-        assertFalse(state.keyboardVisible)
+        assertEquals("", state.hostUrl)
+        assertEquals("", state.code)
+        assertEquals("", state.pass)
+        assertTrue(state.recentConnections.isEmpty())
+        assertTrue(state.pairedHosts.isEmpty())
     }
 
     @Test
-    fun acceptRequest_startsConnecting_andClosesSheet() {
-        val state = AppState()
-        state.openRequestSheet()
-        assertTrue(state.requestSheet)
-        state.closeRequestSheet(accepted = true)
-        assertFalse(state.requestSheet)
-        assertEquals(MzScreen.Connecting, state.screen)
-        assertEquals("Windows 工作站", state.deviceName)
-    }
+    fun recentConnection_prefillsInputs_andSelectBackfillsWithoutPassword() {
+        val store = InMemoryRecentConnectionStore()
+        store.remember(
+            RecentConnection("ws://192.168.1.10:8080/ws", "MZ-REAL-01", "办公室电脑", 1000L),
+        )
+        val state = AppState(recentStoreOverride = store)
+        assertEquals("ws://192.168.1.10:8080/ws", state.hostUrl)
+        assertEquals("MZ-REAL-01", state.code)
+        assertEquals(1, state.recentConnections.size)
 
-    @Test
-    fun rejectRequest_keepsHome_andShowsToast() {
-        val state = AppState()
-        state.requestSheet = true
-        state.closeRequestSheet(accepted = false)
-        assertFalse(state.requestSheet)
+        state.hostUrl = ""
+        state.code = ""
+        state.pass = "secret"
+        state.selectRecentConnection(state.recentConnections.first())
+        assertEquals("ws://192.168.1.10:8080/ws", state.hostUrl)
+        assertEquals("MZ-REAL-01", state.code)
+        assertEquals("", state.pass)
         assertEquals(MzScreen.Home, state.screen)
-        assertEquals("已拒绝连接请求", state.toast?.text)
+    }
+
+    @Test
+    fun recentConnectionStore_dedupesAndKeepsNewest() {
+        val store = InMemoryRecentConnectionStore()
+        for (i in 1..10) {
+            store.remember(RecentConnection("ws://10.0.0.$i:8080/ws", "MZ-$i", "电脑 $i", i.toLong()))
+        }
+        store.remember(RecentConnection("ws://10.0.0.3:8080/ws", "MZ-3", "电脑 3", 99L))
+        val list = store.list()
+        assertEquals(8, list.size)
+        assertEquals("MZ-3", list.first().code)
+        assertEquals(99L, list.first().lastConnectedAt)
+        assertEquals(1, list.count { it.code == "MZ-3" })
     }
 
     @Test
@@ -64,15 +79,15 @@ class AppStateTest {
     @Test
     fun disconnect_returnsHome_andClearsKeyboardAndMods() {
         val state = AppState()
-        state.startConnect("Windows 工作站")
         state.screen = MzScreen.Session
+        state.deviceName = "办公室电脑"
         state.keyboardVisible = true
         state.toggleMod("Ctrl")
         state.disconnect()
         assertEquals(MzScreen.Home, state.screen)
         assertFalse(state.keyboardVisible)
         assertTrue(state.mods.isEmpty())
-        assertEquals("已断开与 Windows 工作站 的连接", state.toast?.text)
+        assertEquals("已断开与 办公室电脑 的连接", state.toast?.text)
     }
 
     @Test
@@ -121,8 +136,8 @@ class AppStateTest {
     fun navigate_clearsKeyboard() {
         val state = AppState()
         state.keyboardVisible = true
-        state.navigate(MzScreen.Scanner)
-        assertEquals(MzScreen.Scanner, state.screen)
+        state.navigate(MzScreen.Devices)
+        assertEquals(MzScreen.Devices, state.screen)
         assertFalse(state.keyboardVisible)
     }
 
@@ -135,7 +150,7 @@ class AppStateTest {
 
     @Test
     fun pairingDialog_formatsSixDigitCode() {
-        val dialog = PairingDialog("009187", "Windows 工作站", "pub-key")
+        val dialog = PairingDialog("009187", "办公室电脑", "pub-key")
         assertEquals("009 187", dialog.formattedSas)
     }
 
@@ -143,12 +158,12 @@ class AppStateTest {
     fun confirmPairing_trust_savesRecordAndShowsToast() {
         val store = InMemoryPairingStore()
         val state = AppState(pairingStoreOverride = store)
-        state.pairingDialog = PairingDialog("558196", "Windows 工作站", "host-pubkey")
+        state.pairingDialog = PairingDialog("558196", "办公室电脑", "host-pubkey")
         state.confirmPairing(trust = true)
         assertNull(state.pairingDialog)
         val record = store.find("host-pubkey")
         assertNotNull(record)
-        assertEquals("Windows 工作站", record?.name)
+        assertEquals("办公室电脑", record?.name)
         assertEquals("558196", record?.lastSas)
         assertEquals(1, state.pairedHosts.size)
         assertEquals("已信任此设备", state.toast?.text)
@@ -159,7 +174,7 @@ class AppStateTest {
         val store = InMemoryPairingStore()
         val state = AppState(pairingStoreOverride = store)
         state.screen = MzScreen.Connecting
-        state.pairingDialog = PairingDialog("558196", "Windows 工作站", "host-pubkey")
+        state.pairingDialog = PairingDialog("558196", "办公室电脑", "host-pubkey")
         state.confirmPairing(trust = false)
         assertNull(state.pairingDialog)
         assertEquals(MzScreen.Home, state.screen)
@@ -170,7 +185,7 @@ class AppStateTest {
     @Test
     fun forgetPairedHost_removesRecordAndUpdatesList() {
         val store = InMemoryPairingStore()
-        store.trust(PairedHost("host-pubkey", "Windows 工作站", "009187", 1000))
+        store.trust(PairedHost("host-pubkey", "办公室电脑", "009187", 1000))
         val state = AppState(pairingStoreOverride = store)
         assertEquals(1, state.pairedHosts.size)
         state.forgetPairedHost("host-pubkey")

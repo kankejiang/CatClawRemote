@@ -47,8 +47,6 @@ import com.maozhua.remote.ui.screens.DevicesScreen
 import com.maozhua.remote.ui.screens.DirectCertSheet
 import com.maozhua.remote.ui.screens.HomeScreen
 import com.maozhua.remote.ui.screens.PairingSheet
-import com.maozhua.remote.ui.screens.RequestSheet
-import com.maozhua.remote.ui.screens.ScannerScreen
 import com.maozhua.remote.ui.screens.SessionScreen
 import com.maozhua.remote.ui.screens.SettingsScreen
 import com.maozhua.remote.ui.theme.MzColors
@@ -93,22 +91,6 @@ fun MzAppRoot() {
         }
     }
 
-    // 连接动画：仅用于演示流程（startConnect）；真实连接由 RemoteSession 回调推进。
-    LaunchedEffect(state.screen, state.realConnecting) {
-        if (state.screen == MzScreen.Connecting && !state.realConnecting) {
-            for (step in 1..3) {
-                delay(480)
-                if (state.screen != MzScreen.Connecting || state.realConnecting) return@LaunchedEffect
-                state.connectingStep = step
-            }
-            delay(460)
-            if (state.screen != MzScreen.Connecting || state.realConnecting) return@LaunchedEffect
-            state.screen = MzScreen.Session
-            state.keyboardVisible = false
-            state.showToast("已连接 ${state.deviceName} · P2P 直连 · 12 ms")
-        }
-    }
-
     // Toast 自动消失（2.2s）
     val toast = state.toast
     LaunchedEffect(toast?.id) {
@@ -141,7 +123,6 @@ fun MzAppRoot() {
                     MzScreen.Home -> HomeScreen(state)
                     MzScreen.Devices -> DevicesScreen(state)
                     MzScreen.Settings -> SettingsScreen(state)
-                    MzScreen.Scanner -> ScannerScreen(state)
                     MzScreen.Connecting -> ConnectingOverlay(state)
                     MzScreen.Session -> SessionScreen(state)
                 }
@@ -153,10 +134,6 @@ fun MzAppRoot() {
             ) {
                 BottomNav(state)
             }
-        }
-
-        if (state.requestSheet) {
-            RequestSheet(state)
         }
 
         if (state.pairingDialog != null) {

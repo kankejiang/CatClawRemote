@@ -25,9 +25,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Monitor
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,20 +38,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.maozhua.remote.net.RecentConnection
 import com.maozhua.remote.state.AppState
-import com.maozhua.remote.state.DeviceItem
 import com.maozhua.remote.state.MzScreen
-import com.maozhua.remote.ui.components.CircleIconButton
 import com.maozhua.remote.ui.components.IconBadge
 import com.maozhua.remote.ui.components.MzButton
+import com.maozhua.remote.ui.components.MzCard
 import com.maozhua.remote.ui.components.MzInput
 import com.maozhua.remote.ui.components.MzSectionTitle
 import com.maozhua.remote.ui.components.MzTextButton
 import com.maozhua.remote.ui.components.PawLogo
-import com.maozhua.remote.ui.components.StatusPill
 import com.maozhua.remote.ui.theme.MzColors
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeScreen(state: AppState) {
@@ -78,8 +80,6 @@ fun HomeScreen(state: AppState) {
                 Spacer(Modifier.height(1.dp))
                 Text("Android · Kotlin + Compose", color = MzColors.Dim, fontSize = 10.sp)
             }
-            Spacer(Modifier.weight(1f))
-            CircleIconButton(Icons.Outlined.Notifications, onClick = { state.showToast("暂无新通知") })
         }
         Spacer(Modifier.height(18.dp))
 
@@ -88,38 +88,33 @@ fun HomeScreen(state: AppState) {
         AntiFraudBanner()
         Spacer(Modifier.height(16.dp))
 
-        // 最近使用
-        MzSectionTitle("最近使用", "${state.recentDevices.size} 台设备")
+        // 最近使用：只展示真实成功连接并保存在本机的记录
+        val recent = state.recentConnections
+        MzSectionTitle("最近使用", if (recent.isEmpty()) "暂无记录" else "${recent.size} 台设备")
         Spacer(Modifier.height(9.dp))
-        state.recentDevices.forEach { device ->
-            DeviceCard(state, device, subtitle = "${device.id} · ${device.sub}")
-            Spacer(Modifier.height(9.dp))
-        }
-
-        // 连接请求横幅
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(MzColors.Amber.copy(alpha = 0.07f))
-                .border(1.dp, MzColors.Amber.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                .clickable { state.openRequestSheet() }
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconBadge(Icons.Outlined.Shield, tint = MzColors.Amber, size = 32.dp, radius = 10.dp, iconSize = 16.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("收到一个连接请求", color = Color(0xFFFFE3B3), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(1.dp))
-                Text("猫爪平板 · MZ-7A2C · 点击查看确认码", color = Color(0xFFC8A878), fontSize = 10.sp)
+        if (recent.isEmpty()) {
+            MzCard(modifier = Modifier.fillMaxWidth(), padding = 14.dp) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "还没有连接记录",
+                        color = MzColors.Text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "成功连接一台电脑后，会自动把地址和设备码保存在这里。",
+                        color = MzColors.Dim,
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
             }
-            Icon(
-                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = null,
-                tint = Color(0xFFC8A878),
-                modifier = Modifier.size(16.dp),
-            )
+        } else {
+            recent.forEach { connection ->
+                DeviceCard(state, connection)
+                Spacer(Modifier.height(9.dp))
+            }
         }
     }
 }
@@ -207,7 +202,7 @@ private fun HeroCard(state: AppState) {
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "填写 Windows 被控端打印的地址（wss:// 直连首次需确认证书指纹）、设备码与临时密码。",
+                "填写被控电脑打印的地址（wss:// 直连首次需确认证书指纹）、设备码与临时密码。",
                 color = MzColors.Muted,
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp,
@@ -220,7 +215,7 @@ private fun HeroCard(state: AppState) {
                     state.hostUrl = it
                     state.lastResolution = null
                 },
-                placeholder = "主机地址，如 wss://域名:8443/ws",
+                placeholder = "主机地址，如 ws://IP:8080/ws 或 wss://域名:8443/ws",
                 icon = Icons.Outlined.Public,
             )
             val resolution = state.lastResolution
@@ -239,7 +234,7 @@ private fun HeroCard(state: AppState) {
             MzInput(
                 value = state.code,
                 onValueChange = { state.code = it },
-                placeholder = "输入设备码，如 MZ-8F3K-2Q",
+                placeholder = "输入被控端显示的设备码",
                 icon = Icons.Outlined.Monitor,
             )
             Spacer(Modifier.height(9.dp))
@@ -268,14 +263,7 @@ private fun HeroCard(state: AppState) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MzTextButton(
-                    text = "扫码连接",
-                    icon = Icons.Outlined.QrCodeScanner,
-                    fontSize = 11,
-                    onClick = { state.navigate(MzScreen.Scanner) },
-                )
-                Text("·", color = MzColors.Dim, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 8.dp))
-                MzTextButton(
-                    text = "最近连接",
+                    text = "查看连接记录",
                     icon = Icons.Outlined.History,
                     fontSize = 11,
                     onClick = { state.navigate(MzScreen.Devices) },
@@ -288,44 +276,37 @@ private fun HeroCard(state: AppState) {
 @Composable
 fun DeviceCard(
     state: AppState,
-    device: DeviceItem,
-    subtitle: String,
+    connection: RecentConnection,
+    detail: String = "${connection.code} · ${formatLastConnected(connection.lastConnectedAt)}",
 ) {
-    val iconColor = when (device.os) {
-        "linux" -> MzColors.Amber
-        "mac" -> Color(0xFFC6B1FF)
-        else -> Color(0xFF8DB8FF)
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MzColors.Card)
             .border(1.dp, MzColors.Line, RoundedCornerShape(16.dp))
+            .clickable { state.selectRecentConnection(connection) }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconBadge(Icons.Outlined.Monitor, tint = iconColor, size = 36.dp, radius = 11.dp, iconSize = 17.dp)
+        IconBadge(Icons.Outlined.Monitor, tint = Color(0xFF8DB8FF), size = 36.dp, radius = 11.dp, iconSize = 17.dp)
         Spacer(Modifier.width(11.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    device.name,
-                    color = MzColors.Text,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(7.dp))
-                StatusPill(if (device.online) "在线" else "离线", online = device.online)
-            }
+            Text(
+                connection.name,
+                color = MzColors.Text,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(3.dp))
             Text(
-                subtitle,
+                detail,
                 color = MzColors.Dim,
                 fontSize = 10.sp,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -334,11 +315,7 @@ fun DeviceCard(
                 .size(30.dp)
                 .clip(CircleShape)
                 .background(MzColors.White04)
-                .border(1.dp, MzColors.Line, CircleShape)
-                .clickable {
-                    state.code = device.id
-                    state.connectRemote()
-                },
+                .border(1.dp, MzColors.Line, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -350,3 +327,26 @@ fun DeviceCard(
         }
     }
 }
+
+internal fun formatLastConnected(timestamp: Long): String {
+    if (timestamp <= 0L) return "未知时间"
+    val now = System.currentTimeMillis()
+    val diff = now - timestamp
+    if (diff in 0..60_000L) return "刚刚"
+    if (diff in 0..3_600_000L) return "${diff / 60_000L} 分钟前"
+    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
+    val today = Calendar.getInstance().apply { timeInMillis = now }
+    val target = Calendar.getInstance().apply { timeInMillis = timestamp }
+    if (isSameDay(today, target)) return "今天 $time"
+    val yesterday = Calendar.getInstance().apply {
+        timeInMillis = now
+        add(Calendar.DAY_OF_YEAR, -1)
+    }
+    if (isSameDay(yesterday, target)) return "昨天 $time"
+    return SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(timestamp))
+}
+
+private fun isSameDay(a: Calendar, b: Calendar): Boolean =
+    a.get(Calendar.ERA) == b.get(Calendar.ERA) &&
+        a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+        a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)

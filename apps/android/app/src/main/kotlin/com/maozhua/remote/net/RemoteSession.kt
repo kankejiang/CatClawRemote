@@ -96,7 +96,7 @@ class RemoteSession(
     private var targetCode: String = ""
     private var targetPassword: String = ""
     private var sessionId: String = ""
-    private var peerName: String = "Windows 工作站"
+    private var peerName: String = ""
     private var remoteWidth: Int = 0
     private var remoteHeight: Int = 0
     @Volatile
@@ -317,8 +317,7 @@ class RemoteSession(
             "session_started" -> {
                 sessionId = payload.optString("session_id")
                 val peer = payload.optJSONObject("peer")
-                peerName = peer?.optString("name")
-                    ?.takeIf { it.isNotBlank() } ?: "Windows 工作站"
+                peerName = peer?.optString("name")?.takeIf { it.isNotBlank() } ?: ""
                 peerPubkey = peer?.optString("pubkey") ?: ""
                 notifyStep(3)
                 createPeerAndOffer()

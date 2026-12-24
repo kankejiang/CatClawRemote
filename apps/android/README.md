@@ -11,7 +11,8 @@ Android 主控端按 `design/maozhua-ui-demo.html` 完成界面，并已接入�
 - **不引入 Rust/JNI**；与 PC 端共享 `docs/protocol.md` 的信令 JSON 与 `mz-core::stream` 的 DataChannel 协议（`hello`/`frame`/`frame_ack`/`input`/`config`/`ping`/`pong`/`clipboard`）。
 - 局域网明文 `ws://` 与直连 `wss://`（TLS + 自签名证书 + TOFU 指纹固定）均支持；Manifest 中 `usesCleartextTraffic=true` 仅用于兼容 `ws://` PoC。
 - 设备身份（T6.1）：`net/Ed25519.kt`（纯 Kotlin/JVM BigInteger RFC 8032 实现，无新增第三方依赖）与 `net/DeviceIdentity.kt`；首次启动生成 32 字节种子并保存到 `filesDir/device-identity.key`（Base64），`hello`/`connect_request` 携带真实 Ed25519 公钥，offer 对 DTLS 指纹签名，收到 answer 后校验主机签名（失败发送 `fingerprint_verify_failed` 并断开），通过后计算 6 位 SAS 确认码。
-- 首次配对与配对记录（T6.2）：`net/PairingStore.kt`（`SharedPreferences` `device_pairings`，键 `peer:<主机公钥>`，值 `Base64(name).Base64(sas).pairedAt`；`InMemoryPairingStore` 供单测）与 `ui/screens/PairingSheet.kt`；首次连接未配对主机弹出 SAS 确认弹层（展示主机名、格式化 6 位确认码与主机公钥短标识），核对后「信任此设备」写入配对记录并继续设置远端 answer，取消/点击遮罩发送 `session_end{reason:"user_rejected"}` 并返回首页；已配对主机重连自动跳过弹层但仍验签；「我的」页展示已配对设备列表并可「忘记」。
+- 最近连接（本机持久化）：`net/RecentConnectionStore.kt`（`SharedPreferences` `recent_connections`，键为 `recent:<Base64Url(url)>:<Base64Url(code)>`，值 `Base64(name).Base64(url).Base64(code).lastConnectedAt`，最多 8 条；`InMemoryRecentConnectionStore` 供单测）。仅在真实会话 `onConnected` 成功后记录地址、设备码、主机名与时间（**不保存临时密码**）；启动时用最新一条回填地址与设备码，没有记录时输入框为空，首页与设备页不展示任何演示设备。
+- 首次配对与配对记录（T6.2）：`net/PairingStore.kt`（`SharedPreferences` `device_pairings`，键 `peer:<主机公钥>`，值 `Base64(name).Base64(sas).pairedAt`；`InMemoryPairingStore` 供单测）与 `ui/screens/PairingSheet.kt`；首次连接未配对主机弹出 SAS 确认弹层（展示主机名、格式化 6 位确认码与主机公钥短标识），核对后「信任此设备」写入配对记录并继续设置远端 answer，取消/点击遮罩发送 `session_end{reason:"user_rejected"}` 并返回首页；已配对主机重连自动跳过弹层但仍验签；「我的」与「设备」页展示已配对电脑列表并可「忘记」。
 - 防诈骗与隐私（T6.5）：首页常驻「防诈骗提示」横幅（公检法/客服/银行不会要求开启远程控制或共享屏幕；索要转账/验证码/下载不明 App 请停止并拨打 96110）；「我的」页新增防诈骗提示卡片，并将「隐私与安全」副标题更新为 `端到端加密 · 本地保存身份/配对 · 不采集业务数据`；Android 清单设置 `android:allowBackup="false"`，身份种子/配对记录/TOFU 指纹不进入系统云备份；日志不输出密码与剪贴板文本（剪贴板日志仅字符数）。截图见 `docs/screenshots/android-windows/android-antifraud-banner.png`、`android-antifraud-settings.png`，完整说明见 `docs/privacy.md` 与 `docs/security-review.md`。
 
 ## 构建与测试
@@ -30,14 +31,12 @@ Windows 下使用 `gradlew.bat`，并确保 `JAVA_HOME` 指向 JDK 17 或 21。
 
 | 页面 | 内容 | 交互 |
 | --- | --- | --- |
-| 连接（首页） | 品牌头部、P2P 加密卖点、主机地址/设备码/临时密码输入、最近使用设备、连接请求横幅 | 填写 `mz-host` 打印的地址（`ws://` 或 `wss://域名:8443/ws`）、设备码、密码，点击「连接电脑」拉起真实会话；`wss://` 探测后显示「解析结果 · A … · AAAA …」；设备卡片点击也会用该设备码发起真实连接；扫码入口；最近连接入口；点击请求横幅打开确认弹层 |
+| 连接（首页） | 品牌头部、P2P 加密卖点、主机地址/设备码/临时密码输入、本机最近连接记录 | 填写被控端打印的地址（`ws://` 或 `wss://域名:8443/ws`）、设备码、密码，点击「连接电脑」拉起真实会话；`wss://` 探测后显示「解析结果 · A … · AAAA …」；点击最近连接记录会回填地址与设备码并返回首页（密码需重新输入）；没有记录时显示空状态提示 |
 | 证书确认弹层 | 首次连接 `wss://` 时展示主机、信令 URL、A/AAAA 解析结果与分组 SHA-256 指纹；主机证书变化时展示已保存期望指纹与当前实际指纹并拒绝连接 | 首次核对后「信任并连接」（按 `host:port` 持久化 TOFU）或「取消」；指纹变化弹层可「关闭」或明确「清除信任记录」后重新确认 |
-| 设备 | 已保存设备列表（在线/离线）、添加设备、局域网发现说明 | 点击设备连接；添加设备提示（列表数据为演示数据） |
-| 我的 | 账号卡片、画质模式分段、剪贴板同步/触控板惯性/自适应画质/声音/屏幕常亮开关、已配对设备列表、防诈骗提示卡片、隐私与关于 | 画质模式切换会保存并在会话中动态下发被控端；剪贴板同步与屏幕常亮在会话中生效；已配对设备显示主机名、配对 SAS 与公钥前缀，可点「忘记」移除记录（下次连接重新核对 SAS）；防诈骗卡片列出三条要点与 96110；触控板惯性/自适应画质/声音当前仅本地 UI 状态 |
-| 扫码 | 取景框、四角框、二维码示意、扫描线动画 | 模拟扫描成功 → 回填设备码并返回首页；返回手动输入 |
-| 连接中 | 雷达扩散动画 + 四步连接进度 | 真实连接时由信令步骤（信令握手/会话建立/SDP/DataChannel）推进，首次连接失败回首页并 Toast 原因 |
-| 远程会话 | 进入即横屏沉浸式全屏，真实 Windows 画面铺满屏幕（优先 WebRTC H.264 视频轨 + `SurfaceViewRenderer`，回退时用 `BitmapFactory` 解码 DataChannel JPEG 帧；左上角 HUD：fps/kbps/RTT/远端尺寸/缩放倍率/H.264 标识 + 坐标叠加 + 模拟光标）、底部悬浮控制栏（左键/右键/修饰键/键盘/断开）、居中虚拟键盘 | 全屏直接触摸：单击左键、双击左键双击、长按震动后松手右键、长按震动后滑动左键拖拽、双指上下滑动滚轮、双指捏合本地缩放（1×–4×，放大后双指拖动平移，点击坐标自动映射）；点击 HUD 循环切换画质（自动/高清/流畅）并下发 `config`（被控端重建 H.264 编码器）；剪贴板纯文本自动双向同步（可在「我的」关闭）；会话意外断线时保持会话页并显示「连接中断，正在重连（n/3）…」，退避重连最多 3 次，网络恢复/回到前台立即重试；底栏左键/右键按钮作为备用；虚拟键盘含 Shift、Fn（F1–F12）、123 数字符号层与 Ctrl/Alt/Del/Win/Tab/Esc 组合键；断开后恢复竖屏与系统栏并关闭 DataChannel/PeerConnection |
-| 连接请求弹层 | SAS 6 位确认码（729 416） | 拒绝 / 接受（演示流程） |
+| 设备 | 本机最近连接记录（地址、设备码、上次连接时间）、已配对电脑列表 | 点击最近连接记录回填连接页；已配对电脑可「忘记」；「去连接电脑」返回首页 |
+| 我的 | 本机信息卡片、画质模式分段、剪贴板同步/屏幕常亮开关、已配对设备列表、防诈骗提示卡片、隐私与关于 | 画质模式切换会保存并在会话中动态下发被控端；剪贴板同步与屏幕常亮在会话中生效；已配对设备显示主机名、公钥标识与配对时间，可点「忘记」移除记录（下次连接重新核对 SAS）；防诈骗卡片列出三条要点与 96110 |
+| 连接中 | 雷达扩散动画 + 四步连接进度 | 真实连接时由信令步骤推进，首次连接失败回首页并 Toast 原因 |
+| 远程会话 | 进入即横屏沉浸式全屏，真实被控端画面铺满屏幕（优先 WebRTC H.264 视频轨 + `SurfaceViewRenderer`，回退时用 `BitmapFactory` 解码 DataChannel JPEG 帧；左上角 HUD：fps/kbps/RTT/远端尺寸/缩放倍率/H.264 标识 + 坐标叠加 + 光标）、底部悬浮控制栏（左键/右键/修饰键/键盘/断开）、居中虚拟键盘 | 全屏直接触摸：单击左键、双击左键双击、长按震动后松手右键、长按震动后滑动左键拖拽、双指上下滑动滚轮、双指捏合本地缩放（1×–4×，放大后双指拖动平移，点击坐标自动映射）；点击 HUD 循环切换画质（自动/高清/流畅）并下发 `config`（被控端重建 H.264 编码器）；剪贴板纯文本自动双向同步（可在「我的」关闭）；会话意外断线时保持会话页并显示「连接中断，正在重连（n/3）…」，退避重连最多 3 次，网络恢复/回到前台立即重试；底栏左键/右键按钮作为备用；虚拟键盘含 Shift、Fn（F1–F12）、123 数字符号层与 Ctrl/Alt/Del/Win/Tab/Esc 组合键；断开后恢复竖屏与系统栏并关闭 DataChannel/PeerConnection |
 
 首页「连接电脑」的真实链路：`RemoteSession.connect` → OkHttp WebSocket 连 `ws://<主机IP>:8080/ws` → `hello` / `connect_request` → `session_started` → WebRTC `PeerConnection`（显式添加 recvonly 视频 transceiver）+ `control` DataChannel → 收 `hello(2300x1080)` 进入会话 → 收到远端 `VideoTrack` 后用 `SurfaceViewRenderer` 渲染 H.264 视频（`onFirstFrameRendered` 后隐藏 JPEG 回退层），同时通过 `getStats()` 读取 `inbound-rtp` 更新 HUD fps/kbps；若被控端回退 JPEG，则继续收分片帧解码显示并回 `frame_ack` → 发送 `input` / `config` / `ping` / `clipboard` 事件。`PeerConnectionFactory` 必须注入 `DefaultVideoEncoderFactory`/`DefaultVideoDecoderFactory`（否则 offer 无视频编解码器），并与 `SurfaceViewRenderer` 共享同一 `EglBase` 上下文（否则画面黑屏）。`RemoteSession` 每秒 `ping` 并由 `pong` 计算 RTT，5 秒无远端数据触发心跳超时；`AppState` 负责自动重连、退避调度、剪贴板监听/写入与前后台切换（`AppRoot` 监听生命周期与 `ConnectivityManager`）。
 
@@ -66,14 +65,14 @@ apps/android/
     net/Ed25519.kt                          # 纯 Kotlin/JVM Ed25519（RFC 8032）实现
     net/DeviceIdentity.kt                   # 设备身份持久化、SDP DTLS 指纹提取/签名/验签、SAS 6 位码、公钥短标识
     net/PairingStore.kt                     # 已配对主机记录（SharedPreferences device_pairings + 编码/内存实现）
+    net/RecentConnectionStore.kt            # 最近成功连接记录（SharedPreferences recent_connections + 编码/内存实现；不保存密码）
     net/RemoteSession.kt                    # OkHttp 信令 + WebRTC PeerConnection/DataChannel + 帧解码/输入发送 + 身份签名/验签 + 配对等待/确认
-    state/AppState.kt                       # 页面状态、真实会话接入、wss 探测/证书确认、输入转发、Toast
+    state/AppState.kt                       # 页面状态、真实会话接入、最近连接/配对、wss 探测/证书确认、输入转发、Toast
     ui/theme/MzTheme.kt                     # 配色、渐变、等宽字体
     ui/components/Common.kt                 # 按钮/开关/分段/输入框/面板/雷达/Toast 等
-    ui/components/MockDesktop.kt            # 演示用假桌面（仅保留给旧组件，真实会话不再使用）
     ui/components/RealDesktop.kt            # 真实远端帧显示 + 分辨率/fps/坐标叠加 + 虚拟光标
-    ui/screens/                             # Home / Devices / Settings / Scanner / Connecting / Session / RequestSheet / DirectCertSheet / PairingSheet
-    ui/AppRoot.kt                           # 根组件、底部导航、生命周期/网络回调、演示连接动画与 Toast 调度
+    ui/screens/                             # Home / Devices / Settings / Connecting / Session / DirectCertSheet / PairingSheet
+    ui/AppRoot.kt                           # 根组件、底部导航、生命周期/网络回调与 Toast 调度
   app/src/debug/kotlin/.../debug/ClipboardTestReceiver.kt  # debug-only：adb 剪贴板验证广播接收器
   app/src/debug/AndroidManifest.xml         # debug 专属 receiver 注册
   app/src/test/.../AppStateTest.kt          # 状态机/缩放坐标映射单元测试
@@ -112,7 +111,8 @@ apps/android/
 - 已实现真实连接：Android 模拟器（`emulator-5554`）连接局域网 `mz-host`（Windows 10.0.0.110）实测通过；画面为真实 Windows 桌面（被控端 `Windows.Graphics.Capture` 捕获、失败回退 GDI；H.264 视频轨经 MediaCodec + `SurfaceViewRenderer` 渲染，`inbound-rtp` 统计约 8–12 fps / 1.2–1.6 Mbps；JPEG 回退保留），鼠标移动/点击/虚拟键盘输入、画质档位切换、双指捏合缩放、外接鼠标（悬停/左中右键与拖拽/纵横滚轮）、剪贴板双向同步与断线自动重连（含重连后 H.264 视频恢复）已在模拟器端到端验证（详见根目录 `docs/screenshots/android-windows/verification.txt`）。
 - 已接入域名直连（T5.7）：`wss://` 输入、OkHttp `Dns`（默认系统 DNS，可替换）A/AAAA 解析展示、只读 TLS 探测获取叶证书 SHA-256、首次证书指纹确认弹层与 `SharedPreferences` 持久化 TOFU、自定义 `PinnedTrustManager`/`HostnameVerifier` 固定校验；已与 Windows `mz-host --direct` 在模拟器验证首次确认→H.264 会话与输入、二次连接/应用重启 TOFU 命中免确认、主机更换证书后探测拒绝与重连握手拒绝（详见 `docs/screenshots/android-windows/verification.txt` 第 14 节）。
 - 被控端码率自适应已接入：host 优先跟随 Android libwebrtc 的 RTCP TWCC/GCC 带宽估计，缺失/过期时按 RR 丢包与发送阻塞回退，在线动态更新 Media Foundation H.264 目标码率（不重建编码器）；实测 15% 丢包下目标码率 2.6 Mbps → 300 kbps，移除丢包后逐级恢复 2.6 Mbps，HUD 实时 kbps 随之下调/回升（详见 `docs/screenshots/android-windows/verification.txt` 第 15 节）。
-- 仍为演示数据/演示流程：设备列表、扫码、连接请求弹层、部分设置开关仅本地状态；无音频、文件传输；单会话；自签证书 + TOFU（ACME/DDNS 待做）；剪贴板仅纯文本；重连为重新建立信令/WebRTC 会话（尚未做 ICE restart）；被控端 H.264 已优先硬件 MFT（不可用/失败回退软件 MFT）并响应 RTCP PLI/FIR 按需输出 IDR。
+- 尚未实现（界面已移除对应演示入口）：真实扫码、局域网自动发现、应用内允许/拒绝连接请求；无音频、Android 文件传输/回传；单会话；自签证书 + TOFU（ACME/DDNS 待做）；剪贴板仅纯文本；重连为重新建立信令/WebRTC 会话（尚未做 ICE restart）；被控端 H.264 已优先硬件 MFT（不可用/失败回退软件 MFT）并响应 RTCP PLI/FIR 按需输出 IDR。
+- 首页/设备页/我的页不再包含硬编码演示设备、示例设备码或假连接请求；最近连接来自真实 `onConnected` 记录，已配对电脑来自 `PairingStore`。默认连接输入为空，仅在存在最近连接记录时回填地址与设备码（临时密码永不落盘）。
 - 下一步：直连方向 ACME/DDNS 与 Happy Eyeballs 双栈竞争、LX-9 Linux H.264 视频轨、局域网自动发现/真实扫码（CameraX + ML Kit）、音频/文件传输、允许/拒绝连接确认。
 - 本端仅为**主控端**：无被控能力，不申请 MediaProjection / 无障碍权限。
 
