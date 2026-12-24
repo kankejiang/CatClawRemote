@@ -19,7 +19,8 @@ async fn main() -> Result<()> {
     let mut url: Option<String> = None;
     let mut host: Option<String> = None;
     let mut port: u16 = 8080;
-    let mut device_id = "MZ-LAN".to_string();
+    // 留空表示 IP + 连接码模式：由单主机网关自动解析在线被控端。
+    let mut device_id = String::new();
     let mut password: Option<String> = None;
     let mut name = "局域网主控 CLI".to_string();
     let mut tls_fingerprint: Option<String> = None;
@@ -34,17 +35,17 @@ async fn main() -> Result<()> {
         };
         match arg.as_str() {
             "--url" => url = Some(next("--url")?),
-            "--host" => host = Some(next("--host")?),
+            "--host" | "--ip" => host = Some(next("--host")?),
             "--port" => port = next("--port")?.parse()?,
             "--device-id" => device_id = next("--device-id")?,
-            "--password" => password = Some(next("--password")?),
+            "--password" | "--code" => password = Some(next("--code")?),
             "--name" => name = next("--name")?,
             "--tls-fingerprint" => tls_fingerprint = Some(next("--tls-fingerprint")?),
             "--identity" => identity_path = Some(std::path::PathBuf::from(next("--identity")?)),
             "--pairing" => pairing_path = Some(std::path::PathBuf::from(next("--pairing")?)),
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-lan-connect (--url ws://IP:8080/ws 或 --url wss://域名:8443/ws [--tls-fingerprint 64位十六进制] | --host IP [--port 8080]) --password 123456 [--device-id MZ-LAN] [--name 名称] [--identity 身份文件] [--pairing 配对记录文件]"
+                    "用法: mz-lan-connect (--host <IP> [--port 8080] [--code 123456] | --url ws://IP:8080/ws [--code 123456] | --url wss://域名:8443/ws [--tls-fingerprint 64位十六进制]) [--device-id MZ-LAN] [--name 名称] [--identity 身份文件] [--pairing 配对记录文件]"
                 );
                 return Ok(());
             }
@@ -63,7 +64,7 @@ async fn main() -> Result<()> {
         }
         (None, None) => bail!("需要 --url 或 --host"),
     };
-    let password = password.ok_or_else(|| anyhow::anyhow!("需要 --password"))?;
+    let password = password.ok_or_else(|| anyhow::anyhow!("需要 --code（连接码）"))?;
     let identity = match identity_path {
         Some(path) => Some(Arc::new(
             DeviceIdentity::load_or_create(&path).context("加载或创建主控端设备身份失败")?,

@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::fmt;
 
 pub mod audio;
+pub mod connection_code;
 pub mod file;
 pub mod identity;
 pub mod image;
@@ -184,11 +185,16 @@ impl fmt::Debug for IceServer {
 }
 
 /// `host_register`（被控端 → 信令）。
+///
+/// `one_time_password_hash` 仍为兼容旧服务端字段，新被控端用它承载**临时连接码**哈希；
+/// `permanent_code_hash` 为永久连接码哈希（`None` 表示旧被控端，按旧的临时密码语义处理）。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostRegisterPayload {
     pub device_id: String,
     pub name: String,
     pub one_time_password_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permanent_code_hash: Option<String>,
     #[serde(default)]
     pub allow_unattended: bool,
 }
@@ -199,6 +205,7 @@ impl fmt::Debug for HostRegisterPayload {
             .field("device_id", &self.device_id)
             .field("name", &self.name)
             .field("one_time_password_hash", &REDACTED_SECRET)
+            .field("permanent_code_hash", &REDACTED_SECRET)
             .field("allow_unattended", &self.allow_unattended)
             .finish()
     }
@@ -212,6 +219,9 @@ pub struct HostRegisteredPayload {
 }
 
 /// `connect_request`（主控 → 信令）。
+///
+/// `target_device_id` 可以为空：此时信令在当前网关只有一台在线被控端时自动解析目标主机
+/// （IP + 连接码直连模式）；多台在线时返回 `device_id_required`。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectRequestPayload {
     pub target_device_id: String,
@@ -501,6 +511,7 @@ mod tests {
             device_id: "MZ-123".to_string(),
             name: "主机".to_string(),
             one_time_password_hash: "deadbeef".to_string(),
+            permanent_code_hash: None,
             allow_unattended: false,
         };
         let debug = format!("{register:?}");

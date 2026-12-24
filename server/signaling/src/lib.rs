@@ -113,8 +113,13 @@ struct DeviceEntry {
     name: String,
     platform: Platform,
     pubkey: String,
-    password_hash: String,
-    password_expires_at: u64,
+    /// 临时连接码哈希（兼容旧协议时也存旧一次性密码哈希）。
+    temporary_code_hash: Option<String>,
+    temporary_code_expires_at: u64,
+    /// 临时连接码对应的会话结束过，后续不能再次使用（仅新协议永久码存在时生效）。
+    temporary_code_consumed: bool,
+    /// 永久连接码哈希；旧被控端为 `None`。
+    permanent_code_hash: Option<String>,
     #[allow(dead_code)]
     allow_unattended: bool,
 }
@@ -122,10 +127,24 @@ struct DeviceEntry {
 #[derive(Clone)]
 struct SessionEntry {
     session_id: String,
+    device_id: String,
     host_conn: String,
     controller_conn: String,
     host: PeerInfo,
     started: bool,
+    /// 本次会话使用临时连接码认证；会话结束（且已开始）后临时码失效。
+    uses_temporary_code: bool,
+}
+
+/// 关闭会话：已开始的临时连接码会话结束后，永久标记该临时码失效。
+fn retire_session(st: &mut ServerState, session_id: &str) -> Option<SessionEntry> {
+    let session = st.sessions.remove(session_id)?;
+    if session.started && session.uses_temporary_code {
+        if let Some(device) = st.devices.get_mut(&session.device_id) {
+            device.temporary_code_consumed = true;
+        }
+    }
+    Some(session)
 }
 
 impl AppState {
@@ -247,7 +266,7 @@ impl AppState {
             .collect();
 
         for session in ended {
-            st.sessions.remove(&session.session_id);
+            retire_session(&mut st, &session.session_id);
             let peer_conn = if session.host_conn == conn_id {
                 &session.controller_conn
             } else {
@@ -686,6 +705,14 @@ fn handle_host_register(
             "one_time_password_hash must be 64 hex characters",
         ));
     }
+    if let Some(permanent) = &payload.permanent_code_hash {
+        if permanent.len() != 64 || !permanent.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(protocol_error(
+                error_codes::BAD_REQUEST,
+                "permanent_code_hash must be 64 hex characters",
+            ));
+        }
+    }
 
     let mut st = state.inner.lock().unwrap_or_else(|e| e.into_inner());
     let conn = get_conn(&st, conn_id)?;
@@ -712,8 +739,13 @@ fn handle_host_register(
             name: payload.name.clone(),
             platform: conn.platform,
             pubkey: conn.pubkey.clone(),
-            password_hash: payload.one_time_password_hash.to_ascii_lowercase(),
-            password_expires_at: expires_at,
+            temporary_code_hash: Some(payload.one_time_password_hash.to_ascii_lowercase()),
+            temporary_code_expires_at: expires_at,
+            temporary_code_consumed: false,
+            permanent_code_hash: payload
+                .permanent_code_hash
+                .as_ref()
+                .map(|hash| hash.to_ascii_lowercase()),
             allow_unattended: payload.allow_unattended,
         },
     );
@@ -739,12 +771,7 @@ fn handle_connect_request(
     env: &Envelope,
 ) -> Result<(), ErrorPayload> {
     let payload: ConnectRequestPayload = parse_payload(env)?;
-    if payload.target_device_id.trim().is_empty() {
-        return Err(protocol_error(
-            error_codes::BAD_REQUEST,
-            "target_device_id must not be empty",
-        ));
-    }
+    let requested_target = payload.target_device_id.trim().to_string();
     if payload.password.is_empty() {
         return Err(protocol_error(
             error_codes::BAD_REQUEST,
@@ -780,7 +807,46 @@ fn handle_connect_request(
         return Ok(());
     }
 
-    let Some(device) = st.devices.get(&payload.target_device_id).cloned() else {
+    // IP + 连接码模式：主控不填写设备码时，目标 IP 对应的单主机网关会自动解析在线主机。
+    let target_device_id = if requested_target.is_empty() {
+        let online: Vec<String> = st
+            .devices
+            .iter()
+            .filter(|(_, device)| {
+                st.conns
+                    .get(&device.conn_id)
+                    .is_some_and(|c| c.role == Role::Host && !c.tx.is_closed())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        match online.len() {
+            1 => online[0].clone(),
+            0 => {
+                send_typed(
+                    &controller_tx,
+                    "connect_failed",
+                    &ConnectFailedPayload {
+                        reason: "peer_offline".to_string(),
+                    },
+                );
+                return Ok(());
+            }
+            _ => {
+                send_typed(
+                    &controller_tx,
+                    "connect_failed",
+                    &ConnectFailedPayload {
+                        reason: "device_id_required".to_string(),
+                    },
+                );
+                return Ok(());
+            }
+        }
+    } else {
+        requested_target
+    };
+
+    let Some(device) = st.devices.get(&target_device_id).cloned() else {
         send_typed(
             &controller_tx,
             "connect_failed",
@@ -793,7 +859,7 @@ fn handle_connect_request(
 
     let host_conn = st.conns.get(&device.conn_id).cloned();
     let Some(host_conn) = host_conn.filter(|c| c.role == Role::Host && !c.tx.is_closed()) else {
-        st.devices.remove(&payload.target_device_id);
+        st.devices.remove(&target_device_id);
         send_typed(
             &controller_tx,
             "connect_failed",
@@ -804,24 +870,46 @@ fn handle_connect_request(
         return Ok(());
     };
 
-    if now > device.password_expires_at {
-        send_typed(
-            &controller_tx,
-            "connect_failed",
-            &ConnectFailedPayload {
-                reason: "password_expired".to_string(),
-            },
-        );
-        return Ok(());
-    }
-
-    let password_ok = verify_one_time_password(
-        &payload.target_device_id,
-        &payload.password,
-        &device.password_hash,
-    );
+    let permanent_ok = device.permanent_code_hash.as_deref().is_some_and(|hash| {
+        verify_one_time_password(&target_device_id, &payload.password, hash)
+    });
+    let legacy_host = device.permanent_code_hash.is_none();
+    let mut uses_temporary_code = false;
+    let password_ok = if permanent_ok {
+        true
+    } else {
+        let temporary_matches = device.temporary_code_hash.as_deref().is_some_and(|hash| {
+            verify_one_time_password(&target_device_id, &payload.password, hash)
+        });
+        if temporary_matches {
+            if !legacy_host && device.temporary_code_consumed {
+                send_typed(
+                    &controller_tx,
+                    "connect_failed",
+                    &ConnectFailedPayload {
+                        reason: "temporary_code_expired".to_string(),
+                    },
+                );
+                return Ok(());
+            }
+            if now > device.temporary_code_expires_at {
+                send_typed(
+                    &controller_tx,
+                    "connect_failed",
+                    &ConnectFailedPayload {
+                        reason: "password_expired".to_string(),
+                    },
+                );
+                return Ok(());
+            }
+            uses_temporary_code = !legacy_host;
+            true
+        } else {
+            false
+        }
+    };
     if !password_ok {
-        let failure_key = payload.target_device_id.clone();
+        let failure_key = target_device_id.clone();
         let global_blocked_until = st
             .password_failures
             .get(&failure_key)
@@ -877,11 +965,12 @@ fn handle_connect_request(
         ctx.failed_password_attempts = 0;
         ctx.password_blocked_until_ms = 0;
     }
-    st.password_failures.remove(&payload.target_device_id);
+    st.password_failures.remove(&target_device_id);
 
     let session_id = Uuid::new_v4().to_string();
     let session = SessionEntry {
         session_id: session_id.clone(),
+        device_id: target_device_id.clone(),
         host_conn: device.conn_id.clone(),
         controller_conn: conn_id.to_string(),
         host: PeerInfo {
@@ -890,6 +979,7 @@ fn handle_connect_request(
             pubkey: device.pubkey.clone(),
         },
         started: false,
+        uses_temporary_code,
     };
     st.sessions.insert(session_id.clone(), session);
 
@@ -1036,18 +1126,18 @@ fn forward_session_payload<T: Serialize>(
         &session.host_conn
     };
     let Some(peer) = st.conns.get(peer_conn_id).cloned() else {
-        st.sessions.remove(session_id);
+        retire_session(&mut st, session_id);
         return Err(protocol_error(error_codes::PEER_OFFLINE, "peer is offline"));
     };
     if !send_typed(&peer.tx, msg_type, payload) {
-        st.sessions.remove(session_id);
+        retire_session(&mut st, session_id);
         return Err(protocol_error(
             error_codes::PEER_OFFLINE,
             "peer connection is closed",
         ));
     }
     if remove_session {
-        st.sessions.remove(session_id);
+        retire_session(&mut st, session_id);
     }
     Ok(())
 }

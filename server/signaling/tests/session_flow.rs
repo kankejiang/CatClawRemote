@@ -96,6 +96,7 @@ async fn host_register_connect_forward_and_cleanup() {
             device_id: device_id.to_string(),
             name: "办公室电脑".to_string(),
             one_time_password_hash: password_hash.clone(),
+            permanent_code_hash: None,
             allow_unattended: false,
         },
     )
@@ -126,6 +127,7 @@ async fn host_register_connect_forward_and_cleanup() {
             device_id: "OTHER".to_string(),
             name: "x".to_string(),
             one_time_password_hash: password_hash.clone(),
+            permanent_code_hash: None,
             allow_unattended: false,
         },
     )
@@ -388,6 +390,7 @@ async fn expired_password_is_rejected() {
             device_id: device_id.to_string(),
             name: "办公室电脑".to_string(),
             one_time_password_hash: hash_one_time_password(device_id, "123456"),
+            permanent_code_hash: None,
             allow_unattended: false,
         },
     )
@@ -465,6 +468,7 @@ async fn turn_credentials_are_included_and_refreshable() {
             device_id: device_id.to_string(),
             name: "办公室电脑".to_string(),
             one_time_password_hash: hash_one_time_password(device_id, password),
+            permanent_code_hash: None,
             allow_unattended: false,
         },
     )
@@ -633,6 +637,7 @@ async fn repeated_bad_passwords_trigger_backoff() {
             device_id: device_id.to_string(),
             name: "办公室电脑".to_string(),
             one_time_password_hash: hash_one_time_password(device_id, password),
+            permanent_code_hash: None,
             allow_unattended: false,
         },
     )

@@ -8,6 +8,7 @@ use crate::signal_client::SignalClient;
 use crate::tls::DirectTlsIdentity;
 use crate::webrtc_lan::{wait_ping_and_reply, LanAnswerer};
 use anyhow::{bail, Context, Result};
+use mz_core::connection_code::generate_connection_code;
 use mz_core::identity::{
     default_identity_path, extract_dtls_fingerprint, key_id_from_pubkey, sas_code,
     verify_sdp_fingerprint, DeviceIdentity, SdpKind,
@@ -93,7 +94,7 @@ pub async fn prompt_connection_confirmation(incoming: &HostIncoming) -> bool {
         println!("主控设备码：{device_id}");
     }
     println!(
-        "一次性密码校验：{}",
+        "连接码校验：{}",
         if incoming.password_ok {
             "通过"
         } else {
@@ -159,7 +160,10 @@ pub struct HostInfo {
     /// 局域网其他设备应连接的信令地址（明文模式 `ws://`，直连模式 `wss://`）。
     pub lan_ws_url: String,
     pub device_id: String,
+    /// 永久连接码（可重复使用，不随临时码会话结束失效）。
     pub password: String,
+    /// 临时连接码（仅可使用一次，本次会话结束后失效；重启被控端生成新码）。
+    pub temporary_code: String,
     /// 本机设备身份 Ed25519 公钥（标准 Base64）。
     pub pubkey: String,
     /// 直连模式 TLS 证书 SHA-256 指纹（小写十六进制）；明文局域网模式为 `None`。
@@ -176,6 +180,7 @@ impl std::fmt::Debug for HostInfo {
             .field("lan_ws_url", &self.lan_ws_url)
             .field("device_id", &self.device_id)
             .field("password", &REDACTED_SECRET)
+            .field("temporary_code", &REDACTED_SECRET)
             .field("pubkey", &self.pubkey)
             .field("tls_fingerprint", &self.tls_fingerprint)
             .field("direct_ws_url", &self.direct_ws_url)
@@ -370,13 +375,19 @@ impl HostRuntime {
                 .context("等待 hello_ack 超时")??;
             let _: HelloAckPayload = ack_env.payload_as()?;
 
-            let hash = hash_one_time_password(&config.device_id, &config.password);
+            let mut temporary_code = generate_connection_code();
+            while temporary_code == config.password {
+                temporary_code = generate_connection_code();
+            }
+            let temporary_hash = hash_one_time_password(&config.device_id, &temporary_code);
+            let permanent_hash = hash_one_time_password(&config.device_id, &config.password);
             sig.send(
                 "host_register",
                 &HostRegisterPayload {
                     device_id: config.device_id.clone(),
                     name: config.name.clone(),
-                    one_time_password_hash: hash,
+                    one_time_password_hash: temporary_hash,
+                    permanent_code_hash: Some(permanent_hash),
                     allow_unattended: true,
                 },
             )
@@ -391,14 +402,17 @@ impl HostRuntime {
                 pubkey = %identity.pubkey_base64(),
                 "主机已注册到局域网网关，等待主控连接"
             );
-            Ok::<(), anyhow::Error>(())
+            Ok(temporary_code)
         }
         .await;
-        if let Err(err) = registered {
-            gateway_task.abort();
-            let _ = sig.close().await;
-            return Err(err);
-        }
+        let temporary_code = match registered {
+            Ok(code) => code,
+            Err(err) => {
+                gateway_task.abort();
+                let _ = sig.close().await;
+                return Err(err);
+            }
+        };
 
         let info = HostInfo {
             gateway_addr: addr,
@@ -406,6 +420,7 @@ impl HostRuntime {
             lan_ws_url: lan_ws_url.clone(),
             device_id: config.device_id.clone(),
             password: config.password.clone(),
+            temporary_code,
             pubkey: identity.pubkey_base64(),
             direct_ws_url: tls_fingerprint.as_ref().map(|_| lan_ws_url),
             tls_fingerprint,
@@ -893,12 +908,14 @@ mod tests {
             lan_ws_url: "ws://127.0.0.1:8080/ws".to_string(),
             device_id: "MZ-TEST".to_string(),
             password: "654321".to_string(),
+            temporary_code: "112233".to_string(),
             pubkey: "PUB".to_string(),
             tls_fingerprint: None,
             direct_ws_url: None,
         };
         let debug = format!("{info:?}");
         assert!(!debug.contains("654321"));
+        assert!(!debug.contains("112233"));
         assert!(debug.contains(REDACTED_SECRET));
     }
 

@@ -485,6 +485,7 @@ async fn controller_rejects_answer_signed_by_other_identity() {
                 device_id: "MZ-FAKE-HOST".to_string(),
                 name: "伪造被控端".to_string(),
                 one_time_password_hash: hash_one_time_password("MZ-FAKE-HOST", "123456"),
+                permanent_code_hash: None,
                 allow_unattended: true,
             },
         )

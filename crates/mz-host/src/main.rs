@@ -69,6 +69,9 @@ fn init_console_logging() {
 async fn main() -> anyhow::Result<()> {
     use anyhow::{bail, Context};
     use mz_acme::{ensure_certificate, run_renewal_loop, AcmeConfig};
+    use mz_core::connection_code::{
+        default_permanent_code_path, is_valid_connection_code, load_or_create_permanent_code,
+    };
     use mz_core::identity::DeviceIdentity;
     use mz_core::pairing::PairingStore;
     use mz_ddns::{default_secret_store, run_loop, DdnsConfig, DdnsUpdater};
@@ -78,7 +81,6 @@ async fn main() -> anyhow::Result<()> {
     };
     use std::path::PathBuf;
     use std::sync::Arc;
-    use uuid::Uuid;
 
     fn default_tls_cert_dir() -> PathBuf {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -125,7 +127,13 @@ async fn main() -> anyhow::Result<()> {
                 options.device_id = value.clone();
                 agent_args.extend(["--device-id".to_string(), value]);
             }
-            "--password" => password = Some(next("--password")?),
+            "--permanent-code" | "--password" => {
+                let value = next("--permanent-code")?;
+                if !is_valid_connection_code(&value) {
+                    bail!("永久连接码必须为 6 位数字");
+                }
+                password = Some(value);
+            }
             "--name" => {
                 let value = next("--name")?;
                 options.name = value.clone();
@@ -225,7 +233,7 @@ async fn main() -> anyhow::Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--auto-accept] [--device-id MZ-WIN-8F3K] [--password 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
+                    "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--auto-accept] [--device-id MZ-WIN-8F3K] [--permanent-code 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
                 );
                 println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
@@ -282,8 +290,8 @@ async fn main() -> anyhow::Result<()> {
             );
         }
         let generated_password = password.is_none();
-        let password =
-            password.unwrap_or_else(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
+        let password = password
+            .unwrap_or_else(mz_core::connection_code::generate_connection_code);
         let config_path =
             service_config_path.unwrap_or_else(mz_win_core::service::default_service_config_path);
         let config = mz_win_core::service::ServiceConfig::new(agent_args, &password)
@@ -300,7 +308,7 @@ async fn main() -> anyhow::Result<()> {
         println!("Windows 服务已安装: {service_name}（自动启动，LocalSystem）");
         println!("服务配置: {}", config_path.display());
         if generated_password {
-            println!("已生成一次性密码: {password}");
+            println!("已生成永久连接码: {password}");
         }
         match mz_win_core::service::start_service(&service_name) {
             Ok(()) => println!("Windows 服务已启动: {service_name}"),
@@ -368,8 +376,11 @@ async fn main() -> anyhow::Result<()> {
         std::env::remove_var(mz_win_core::service::SERVICE_PASSWORD_ENV);
         password = Some(env_password);
     }
-    options.password =
-        password.unwrap_or_else(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
+    options.password = match password {
+        Some(code) => code,
+        None => load_or_create_permanent_code(&default_permanent_code_path())
+            .context("准备永久连接码失败")?,
+    };
     if let Some(bind) = direct_bind {
         options.direct = Some(DirectHostTlsOptions {
             bind,
@@ -459,8 +470,12 @@ async fn main() -> anyhow::Result<()> {
             println!("安全提示：当前为明文 ws:// 局域网模式，仅限隔离/受信网络；真实网络请使用 --direct（WSS + 证书指纹固定校验）。");
         }
         println!("局域网信令: {}", info.lan_ws_url);
-        println!("设备码: {}", info.device_id);
-        println!("一次性密码: {}", info.password);
+        println!("设备码: {}（旧版客户端/高级模式）", info.device_id);
+        println!("永久连接码: {}（可重复使用）", info.password);
+        println!(
+            "临时连接码: {}（仅可使用一次，本次会话结束后失效；重启被控端生成新码）",
+            info.temporary_code
+        );
         println!("设备公钥 (Ed25519): {}", info.pubkey);
         println!(
             "连接确认: {}",
@@ -515,8 +530,13 @@ async fn main() -> anyhow::Result<()> {
         }
     } else {
         println!(
-            "Android 填写：主机地址 {}，设备码 {}，临时密码 {}",
-            info.lan_ws_url, info.device_id, info.password
+            "Android 填写：IP {}，连接码 {}（永久）或 {}（临时，一次性）",
+            info.lan_ws_url
+                .trim_start_matches("ws://")
+                .trim_start_matches("wss://")
+                .trim_end_matches("/ws"),
+            info.password,
+            info.temporary_code
         );
         println!("等待主控连接... 按 Ctrl+C 退出");
         tokio::signal::ctrl_c().await?;

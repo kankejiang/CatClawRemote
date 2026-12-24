@@ -6,7 +6,6 @@ use mz_core::identity::DeviceIdentity;
 use mz_core::pairing::PairingStore;
 use mz_lan::{HostConfig, HostHandle};
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -68,8 +67,18 @@ async fn main() -> Result<()> {
             other => bail!("未知参数: {other}（使用 --help 查看用法）"),
         }
     }
-    let password =
-        password.unwrap_or_else(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
+    let password = match password {
+        Some(code) => {
+            if !mz_core::connection_code::is_valid_connection_code(&code) {
+                bail!("永久连接码必须为 6 位数字");
+            }
+            code
+        }
+        None => mz_core::connection_code::load_or_create_permanent_code(
+            &mz_core::connection_code::default_permanent_code_path(),
+        )
+        .context("准备永久连接码失败")?,
+    };
     let identity = match identity_path {
         Some(path) => Some(Arc::new(
             DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?,
@@ -137,8 +146,12 @@ async fn main() -> Result<()> {
         println!("安全提示：当前为明文 ws:// 局域网模式，仅限隔离/受信网络；真实网络请使用 --direct（WSS + 证书指纹固定校验）。");
     }
     println!("局域网信令: {}", handle.info.lan_ws_url);
-    println!("设备码: {}", handle.info.device_id);
-    println!("一次性密码: {}", handle.info.password);
+    println!("设备码: {}（旧版客户端/高级模式）", handle.info.device_id);
+    println!("永久连接码: {}（可重复使用）", handle.info.password);
+    println!(
+        "临时连接码: {}（仅可使用一次，本次会话结束后失效）",
+        handle.info.temporary_code
+    );
     println!("设备公钥 (Ed25519): {}", handle.info.pubkey);
     println!(
         "防诈骗提示：仅在本人知情并同意时允许远程控制；公检法/客服不会要求您开启远程控制、共享屏幕或转账。"
@@ -146,13 +159,13 @@ async fn main() -> Result<()> {
     println!("等待主控端连接...");
     if let Some(fingerprint) = &handle.info.tls_fingerprint {
         println!(
-            "主控命令: mz-lan-connect --url {} --tls-fingerprint {} --device-id {} --password {}",
-            handle.info.lan_ws_url, fingerprint, handle.info.device_id, handle.info.password
+            "主控命令: mz-lan-connect --url {} --tls-fingerprint {} --code {}",
+            handle.info.lan_ws_url, fingerprint, handle.info.password
         );
     } else {
         println!(
-            "主控命令: cargo run -p mz-lan --bin mz-lan-connect -- --url {} --device-id {} --password {}",
-            handle.info.lan_ws_url, handle.info.device_id, handle.info.password
+            "主控命令: cargo run -p mz-lan --bin mz-lan-connect -- --url {} --code {}",
+            handle.info.lan_ws_url, handle.info.password
         );
     }
 

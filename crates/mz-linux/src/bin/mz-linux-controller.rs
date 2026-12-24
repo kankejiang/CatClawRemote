@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
         password: cli
             .password
             .clone()
-            .ok_or_else(|| anyhow!("缺少 --password"))?,
+            .ok_or_else(|| anyhow!("缺少 --code（连接码）"))?,
         controller_name: cli.name.clone(),
         video: cli.video,
         identity,
@@ -83,7 +83,6 @@ async fn main() -> Result<()> {
 fn parse_args() -> Result<Cli> {
     let mut cli = Cli {
         port: 8080,
-        device_id: "MZ-LINUX".to_string(),
         name: "Linux 主控端".to_string(),
         seconds: 5,
         video: true,
@@ -97,10 +96,10 @@ fn parse_args() -> Result<Cli> {
         };
         match arg.as_str() {
             "--url" => cli.url = Some(next("--url")?),
-            "--host" => cli.host = Some(next("--host")?),
+            "--host" | "--ip" => cli.host = Some(next("--host")?),
             "--port" => cli.port = next("--port")?.parse()?,
             "--device-id" => cli.device_id = next("--device-id")?,
-            "--password" => cli.password = Some(next("--password")?),
+            "--password" | "--code" => cli.password = Some(next("--code")?),
             "--name" => cli.name = next("--name")?,
             "--headless" => cli.headless = true,
             "--seconds" => cli.seconds = next("--seconds")?.parse()?,
@@ -110,9 +109,10 @@ fn parse_args() -> Result<Cli> {
             "--pairing" => cli.pairing_path = Some(PathBuf::from(next("--pairing")?)),
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-linux-controller --url ws://<IP>:<端口>/ws --device-id MZ-LINUX --password 123456 [--name 名称] [--no-video] [--identity 身份文件] [--pairing 配对记录文件]"
+                    "用法: mz-linux-controller --host <IP> [--port 8080] --code 123456 [--name 名称] [--no-video] [--identity 身份文件] [--pairing 配对记录文件]"
                 );
-                println!("      mz-linux-controller --host <IP> [--port 8080] --password 123456 --headless --seconds 5 [--save-frame frame.jpg] [--no-video]");
+                println!("      mz-linux-controller --url ws://<IP>:<端口>/ws --code 123456 [--device-id 可选设备码]");
+                println!("      mz-linux-controller --host <IP> [--port 8080] --code 123456 --headless --seconds 5 [--save-frame frame.jpg] [--no-video]");
                 println!(
                     "图形界面需要 X11/Xorg 会话（DISPLAY 可用）；主控端按键通过 X11 keysym 发送。"
                 );

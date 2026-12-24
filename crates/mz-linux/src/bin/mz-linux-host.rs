@@ -4,12 +4,14 @@
 //! （OpenH264 + TWCC/GCC 码率自适应），否则回退 JPEG over DataChannel；同时执行远端键鼠输入。
 
 use anyhow::{bail, Context, Result};
+use mz_core::connection_code::{
+    default_permanent_code_path, is_valid_connection_code, load_or_create_permanent_code,
+};
 use mz_core::identity::DeviceIdentity;
 use mz_core::pairing::PairingStore;
 use mz_ddns::{default_secret_store, run_loop, DdnsConfig, DdnsUpdater};
 use mz_linux::{LinuxHostHandle, LinuxHostOptions};
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -40,7 +42,13 @@ async fn main() -> Result<()> {
         match arg.as_str() {
             "--bind" => options.bind = next("--bind")?,
             "--device-id" => options.device_id = next("--device-id")?,
-            "--password" => password = Some(next("--password")?),
+            "--permanent-code" | "--password" => {
+                let value = next("--permanent-code")?;
+                if !is_valid_connection_code(&value) {
+                    bail!("永久连接码必须为 6 位数字");
+                }
+                password = Some(value);
+            }
             "--name" => options.name = next("--name")?,
             "--fps" => options.fps = next("--fps")?.parse()?,
             "--max-width" => options.max_width = next("--max-width")?.parse()?,
@@ -66,13 +74,15 @@ async fn main() -> Result<()> {
             "--auto-accept" => options.require_confirmation = false,
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--password 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--auto-accept]"
+                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--permanent-code 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--auto-accept]"
                 );
                 println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--file-dir 启用文件接收（64KB 分块 + SHA-256 校验 + 断点续传，收齐后原子重命名到该目录）。");
                 println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
                 println!("--privacy-screen 会话期间在本地 X11 屏幕显示全屏黑屏（主控端仍可看到黑色画面并正常操作，会话结束自动关闭）。");
                 println!("--direct 启用直连 WSS 网关（TLS 自签证书 + SHA-256 指纹固定，默认 0.0.0.0:8443）；主控端使用域名/IP 直连并核对终端显示的指纹。");
+                println!("--permanent-code 指定永久连接码（6 位数字，可重复使用；未指定时自动生成并保存到本机，重启保持不变）。");
+                println!("每台被控端同时显示永久连接码和临时连接码；临时连接码仅可使用一次，本次会话结束后失效，重启被控端生成新码。");
                 println!("--ddns-config 启用 DDNS 后台更新（Cloudflare / DuckDNS / RFC 2136；见 crates/mz-ddns/README.md）。");
                 println!("需要 X11/Xorg 会话（DISPLAY 可用）与 XTEST 扩展。");
                 println!("支持视频的主控端将收到 H.264 WebRTC 视频轨（OpenH264 + 码率自适应）；否则回退 JPEG。");
@@ -81,8 +91,11 @@ async fn main() -> Result<()> {
             other => bail!("未知参数: {other}（使用 --help 查看用法）"),
         }
     }
-    options.password =
-        password.unwrap_or_else(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
+    options.password = match password {
+        Some(code) => code,
+        None => load_or_create_permanent_code(&default_permanent_code_path())
+            .context("准备永久连接码失败")?,
+    };
     options.direct_bind = direct_bind;
     options.tls_cert_dir = tls_cert_dir;
     options.tls_extra_sans = tls_sans;
@@ -113,8 +126,12 @@ async fn main() -> Result<()> {
         }
     }
     println!("局域网信令: {}", info.lan_ws_url);
-    println!("设备码: {}", info.device_id);
-    println!("一次性密码: {}", info.password);
+    println!("设备码: {}（旧版客户端/高级模式）", info.device_id);
+    println!("永久连接码: {}（可重复使用）", info.password);
+    println!(
+        "临时连接码: {}（仅可使用一次，本次会话结束后失效；重启被控端生成新码）",
+        info.temporary_code
+    );
     println!("设备公钥 (Ed25519): {}", info.pubkey);
     println!(
         "连接确认: {}",
@@ -167,8 +184,15 @@ async fn main() -> Result<()> {
         ddns_task = Some((task, cancel_tx));
     }
     println!(
-        "主控命令: cargo run -p mz-linux --bin mz-linux-controller -- --url {} --device-id {} --password {}",
-        info.lan_ws_url, info.device_id, info.password
+        "主控命令: cargo run -p mz-linux --bin mz-linux-controller -- --host {} --port {} --code {}",
+        info.lan_ws_url
+            .trim_start_matches("ws://")
+            .trim_start_matches("wss://")
+            .split(':')
+            .next()
+            .unwrap_or("127.0.0.1"),
+        info.gateway_addr.port(),
+        info.password
     );
     println!("等待主控连接... 按 Ctrl+C 退出");
 
