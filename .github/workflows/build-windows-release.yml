@@ -1,0 +1,55 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows x64 发布包
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.4"
+          channel: stable
+          cache: true
+
+      - name: 构建 Windows 被控端 mz-host
+        run: cargo build --release -p mz-host
+
+      - name: 拉取 Flutter 依赖
+        working-directory: apps/desktop
+        run: flutter pub get
+
+      - name: 构建 Flutter Windows 桌面端
+        working-directory: apps/desktop
+        run: flutter build windows --release
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          $stage = "stage/CatClawRemote-0.1.0-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "apps/desktop/build/windows/x64/runner/Release/*" $stage -Recurse
+          Copy-Item "target/release/mz-host.exe" "$stage/mz-host.exe"
+          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "CatClawRemote-0.1.0-windows-x64.zip" -CompressionLevel Optimal
+          Get-FileHash "CatClawRemote-0.1.0-windows-x64.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" } | Set-Content "CatClawRemote-0.1.0-windows-x64.zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            CatClawRemote-0.1.0-windows-x64.zip
+            CatClawRemote-0.1.0-windows-x64.zip.sha256
+          if-no-files-found: error
