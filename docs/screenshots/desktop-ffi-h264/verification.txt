@@ -1,0 +1,52 @@
+PC 主控端 H.264 软件解码 → RGBA 帧 → Flutter RawImage 显示验证记录（T4.3 阶段二，2026-12-24）
+================================================
+
+一、交付资产
+- `crates/mz-ffi/Cargo.toml`：新增 `openh264 = "0.9.10"`（OpenH264 源码构建；BSD-2-Clause，与 `mz-linux` 同一版本与许可登记；Windows 无 nasm 时构建脚本回退纯 C++ 编译，亦可设 `OPENH264_NO_ASM=1`）。
+- `crates/mz-ffi/src/api.rs`：
+  * `init_app()` 能力列表 `h264-track-boundary` 更新为 `h264-decode-rgba`（能力：`datachannel`/`jpeg-fallback`/`h264-decode-rgba`/`input`/`event-stream`）。
+  * `video_track_loop`：创建 OpenH264 `Decoder`；收到完整 Annex-B 访问单元后经 `decode_access_unit` 解码为 RGBA（`DecodedYUV::write_rgba8`，尺寸取自 `YUVSource::dimensions`），以 `StoredFrame { format: "rgba", width, height, bytes: RGBA }` 写入最新帧缓冲区；`frame` 事件返回 `frame_format="rgba"`、真实宽高与 RGBA 字节数；按访问单元编码字节记录视频统计（`video=true`）；首帧解码前每 2 秒发送 RTCP PLI 请求关键帧；解码失败/等待关键帧记 debug 日志；`stats` 事件的 `video` 字段改为反映实际帧来源（不再恒为请求值）；`FfiFrame.format` 文档更新为 `jpeg` 或 `rgba`。
+  * 新增 Rust 单元测试 `decodes_h264_annexb_to_rgba`：用 OpenH264 `Encoder` 将 64×48 RGB 测试图编码为 Annex-B，再用 `decode_access_unit` 解码，断言宽高 64×48、RGBA 长度 `64*48*4`、所有像素 alpha=255 且存在红色分量 >100。
+- 重新生成绑定（修正稳定工具链下 cargo-expand 问题，设置 `RUSTC_BOOTSTRAP=1`）：
+  ```
+  $env:RUSTC_BOOTSTRAP='1'; $env:OPENH264_NO_ASM='1'
+  flutter_rust_bridge_codegen generate --rust-root crates/mz-ffi --rust-input crate::api --dart-output apps/desktop/lib/src/rust --dart-root apps/desktop --no-web --no-build-runner --no-deps-check --type-64bit-int
+  ```
+  生成绑定中 `FfiFrame` 文档/`initApp` 能力更新；`flutter_rust_bridge_codegen` 版本仍固定 2.13.0。
+- `apps/desktop/lib/state/app_state.dart`：
+  * 真实 FFI 直连请求改为 `enableVideo: true`（优先协商 H.264 视频轨；若被控端不支持视频轨仍可使用 JPEG 回退 DataChannel 帧，由事件/帧格式自动判断）。
+  * `_onNativeFrame`：`jpeg` 帧写入 `nativeFrameBytes` 并将诊断 codec 更新为 `JPEG 回退 (DataChannel)`；`rgba` 帧（Rust H.264 软件解码结果）写入 `nativeFrameBytes` 并将诊断 codec 更新为 `H.264 (FFI 软件解码)`；保留 `h264` 原始访问单元兼容分支（提示待解码，正常不再产生）。
+- `apps/desktop/lib/widgets/native_remote_view.dart`：
+  * 新增 `dart:ui` 引入与 RGBA 帧渲染路径：`_requestRgbaDecode` 在帧更新后通过 `WidgetsBinding.addPostFrameCallback` 调度 `ui.decodeImageFromPixels(bytes, width, height, PixelFormat.rgba8888, callback)`，成功且序号匹配后 `setState` 保存 `ui.Image` 并显示 `RawImage(fit: BoxFit.fill, filterQuality: low)`；过期/已释放帧调用 `image.dispose()`；`dispose()` 释放当前 `ui.Image`。
+  * `Image.memory`（JPEG 回退帧）与 `RawImage`（H.264 RGBA 帧）共用适应窗口/铺满布局、等待首帧、SAS 摘要、帧序号/分辨率徽标与键鼠采集；徽标格式相应显示 `Rust FFI · RGBA #seq · 宽×高 · 适应窗口/铺满窗口`。
+- `apps/desktop/test/native_session_test.dart`：更新直连请求断言 `enableVideo=true`；新增 `H.264 软件解码 RGBA 帧显示并更新诊断`（fake transport 发送 `connected(video=true)` 与 2×2 红色 RGBA `frame` 事件 → 断言 `nativeFrameFormat='rgba'`、诊断 codec `H.264 (FFI 软件解码)`、分辨率 `2×2`、徽标 `Rust FFI · RGBA #2 · 2×2 · 适应窗口`，`tester.runAsync` 后 `RawImage` 出现，随后断开回连接页）。
+
+二、验证（Windows，2026-12-24，cargo 1.100.1，VS dev shell，`CARGO_TARGET_DIR=...\cargo-target`）
+- Rust：
+  * `cargo clippy -p mz-ffi --all-targets -- -D warnings` → 通过（exit 0）；
+  * `cargo test -p mz-ffi`：
+    ```
+    test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+    ```
+    （`init_app_reports_protocol_and_capabilities` 含 `h264-decode-rgba`；新增 `decodes_h264_annexb_to_rgba`；`converts_and_validates_ffi_input_events`；`connects_to_local_host_streams_jpeg_and_forwards_input`）
+  * `cargo build -p mz-ffi` → 成功产出包含 OpenH264 软件解码的 `mz_ffi.dll`。
+- Flutter（设置 `MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）：
+  * `flutter analyze` → `No issues found!`（5.5s）；
+  * `flutter test --reporter expanded`：
+    ```
+    00:13 +21: All tests passed!
+    ```
+    共 21 项：7 项 `direct_endpoint_test.dart` + 3 项 `native_bridge_test.dart`（含真实 DLL 加载 `FFI_BRIDGE_OK ... name=猫爪远程 Rust FFI platform=windows`）+ 4 项 `native_session_test.dart`（新增 RGBA 帧显示测试）+ 7 项 `widget_test.dart` 回归。
+- Debian（10.0.0.108，同步源码后）：
+  ```
+  cargo test -p mz-ffi --quiet
+  running 4 tests ....
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured
+  ```
+- 依赖检查：`cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）；`cargo audit` → 扫描 **401** 个 crate 依赖，0 漏洞（`openh264` 已在依赖树中，无新增 crate；`THIRD_PARTY_LICENSES.md` 中 openh264 行更新为 `mz-linux`/`mz-ffi` 使用）。
+
+三、未执行项与说明
+- 本轮完成 **T4.3 阶段二：H.264 软件解码（OpenH264）→ RGBA 帧 → Flutter `RawImage` 显示**；真实 FFI 直连请求现协商 `enableVideo=true`（H.264 视频轨优先，不支持视频时回退 JPEG DataChannel）。
+- 仍未实现：共享内存 / 平台纹理（Windows D3D11VA 共享纹理、Linux DMA-BUF/软件纹理）与 Flutter 原生纹理组件（`Texture`/`FlutterDesktopTextureRegistrar`）；当前 RGBA 帧仍经 `read_latest_frame` FFI 字节拷贝 + `ui.decodeImageFromPixels` 软件转 `ui.Image` 显示，帧率/延迟/CPU 与 1080p/4K 大分辨率未做基准测试。
+- 真实 H.264 视频轨端到端（被控端 H.264 编码 → WebRTC 视频轨 → RTP 解包 → `video_track_loop` 解码 → FFI → Flutter）尚未在当前环境完整联调：Rust 侧以 OpenH264 编码→`decode_access_unit` 单元测试覆盖解码；真实本地 HostRuntime 会话测试覆盖 JPEG 回退帧/输入/关闭；Flutter 侧用 fake transport 注入 RGBA 帧覆盖 `RawImage` 显示；未执行真实主控端连接真实 Windows/Linux 被控端 H264 会话与性能测试。
+- 其余限制沿用 L16：设备码模式与未加载动态库仍为模拟；TOFU 仍仅内存；键盘未支持 IME/Unicode/CapsLock；鼠标仅绝对坐标；真实远端多显示器/OS 全屏待后续；Flutter runner 尚未自动构建打包 `mz_ffi`（Windows 无 nasm 时 OpenH264 自动回退纯 C++ 构建；codegen 在稳定工具链需设置 `RUSTC_BOOTSTRAP=1`）；`flutter build windows` 仍受本机 VS 工具链识别限制未验证；**平台纹理/共享内存与 Flutter 纹理组件仍为残余风险 L16**。

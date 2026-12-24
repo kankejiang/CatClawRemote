@@ -5,9 +5,21 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
+use std::fmt;
+
+pub mod audio;
+pub mod file;
+pub mod identity;
+pub mod image;
+pub mod pairing;
+pub mod resolver;
+pub mod stream;
 
 /// 当前信令协议版本。
 pub const PROTOCOL_VERSION: &str = "0.1";
+
+/// `Debug` / 日志输出中替代密码、凭证等敏感值的占位符。
+pub const REDACTED_SECRET: &str = "<redacted>";
 
 /// 统一错误码（对应协议文档 2.3）。
 pub mod error_codes {
@@ -35,6 +47,17 @@ pub enum Platform {
     Windows,
     Linux,
     Android,
+}
+
+impl Platform {
+    /// 小写协议/配对记录字符串。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Platform::Windows => "windows",
+            Platform::Linux => "linux",
+            Platform::Android => "android",
+        }
+    }
 }
 
 /// 信令信封（对应协议文档第 1 节）。
@@ -138,7 +161,7 @@ pub struct PeerInfo {
 }
 
 /// ICE 服务器配置（STUN/TURN）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IceServer {
     pub urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,14 +170,38 @@ pub struct IceServer {
     pub credential: Option<String>,
 }
 
+impl fmt::Debug for IceServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IceServer")
+            .field("urls", &self.urls)
+            .field("username", &self.username)
+            .field(
+                "credential",
+                &self.credential.as_deref().map(|_| REDACTED_SECRET),
+            )
+            .finish()
+    }
+}
+
 /// `host_register`（被控端 → 信令）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostRegisterPayload {
     pub device_id: String,
     pub name: String,
     pub one_time_password_hash: String,
     #[serde(default)]
     pub allow_unattended: bool,
+}
+
+impl fmt::Debug for HostRegisterPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostRegisterPayload")
+            .field("device_id", &self.device_id)
+            .field("name", &self.name)
+            .field("one_time_password_hash", &REDACTED_SECRET)
+            .field("allow_unattended", &self.allow_unattended)
+            .finish()
+    }
 }
 
 /// `host_registered`（信令 → 被控端）。
@@ -165,11 +212,21 @@ pub struct HostRegisteredPayload {
 }
 
 /// `connect_request`（主控 → 信令）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectRequestPayload {
     pub target_device_id: String,
     pub password: String,
     pub controller: ControllerInfo,
+}
+
+impl fmt::Debug for ConnectRequestPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectRequestPayload")
+            .field("target_device_id", &self.target_device_id)
+            .field("password", &REDACTED_SECRET)
+            .field("controller", &self.controller)
+            .finish()
+    }
 }
 
 /// `incoming_connection`（信令 → 被控端）。
@@ -248,12 +305,23 @@ pub struct SessionEndPayload {
 }
 
 /// `turn_credentials`（信令 → 客户端，T1.4 起使用）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnCredentialsPayload {
     pub urls: Vec<String>,
     pub username: String,
     pub credential: String,
     pub ttl_sec: u64,
+}
+
+impl fmt::Debug for TurnCredentialsPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TurnCredentialsPayload")
+            .field("urls", &self.urls)
+            .field("username", &self.username)
+            .field("credential", &REDACTED_SECRET)
+            .field("ttl_sec", &self.ttl_sec)
+            .finish()
+    }
 }
 
 /// `turn_refresh`（客户端 → 信令，刷新会话的 TURN 短期凭证）。
@@ -411,5 +479,51 @@ mod tests {
         assert_eq!(back, payload);
         let value: serde_json::Value = serde_json::to_value(&env).unwrap();
         assert!(value["payload"]["ice_servers"][0].get("username").is_none());
+    }
+
+    #[test]
+    fn sensitive_payload_debug_is_redacted() {
+        let request = ConnectRequestPayload {
+            target_device_id: "MZ-123".to_string(),
+            password: "123456".to_string(),
+            controller: ControllerInfo {
+                name: "手机".to_string(),
+                platform: Platform::Android,
+                pubkey: "PUB".to_string(),
+                device_id: None,
+            },
+        };
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("123456"));
+        assert!(debug.contains(REDACTED_SECRET));
+
+        let register = HostRegisterPayload {
+            device_id: "MZ-123".to_string(),
+            name: "主机".to_string(),
+            one_time_password_hash: "deadbeef".to_string(),
+            allow_unattended: false,
+        };
+        let debug = format!("{register:?}");
+        assert!(!debug.contains("deadbeef"));
+        assert!(debug.contains(REDACTED_SECRET));
+
+        let turn = TurnCredentialsPayload {
+            urls: vec!["turn:turn.example.test:3478".to_string()],
+            username: "1700000000:device".to_string(),
+            credential: "turn-secret".to_string(),
+            ttl_sec: 3600,
+        };
+        let debug = format!("{turn:?}");
+        assert!(!debug.contains("turn-secret"));
+        assert!(debug.contains(REDACTED_SECRET));
+
+        let ice = IceServer {
+            urls: vec!["turn:turn.example.test:3478".to_string()],
+            username: Some("user".to_string()),
+            credential: Some("ice-secret".to_string()),
+        };
+        let debug = format!("{ice:?}");
+        assert!(!debug.contains("ice-secret"));
+        assert!(debug.contains(REDACTED_SECRET));
     }
 }

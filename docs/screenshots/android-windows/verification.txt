@@ -1,0 +1,249 @@
+﻿猫爪远程 · Android 控制 Windows 实测记录（10.0.0.108 模拟器 → 10.0.0.110 Windows）
+
+1. 环境
+- Windows 被控端：mz-host.exe（GDI 截屏 + SendInput，webrtc-rs 0.21.5），屏幕 2300x1080，推流 1280x601 @ ~10 fps JPEG
+- 信令网关：ws://10.0.0.110:8080/ws，设备码 MZ-8F3K-2Q，一次性密码 123456
+- Android 主控端：com.maozhua.remote（OkHttp WebSocket + WebRTC Android SDK 125.6422.07），运行于 10.0.0.108 的 emulator-5554（Android 14 / x86_64）
+
+2. 连接日志（Android logcat -s MzRemote）
+连接信令网关: ws://10.0.0.110:8080/ws
+信令 WebSocket 已打开
+收到信令: hello_ack
+收到信令: session_started
+ICE 收集状态: COMPLETE
+发送 offer（SDP 709 字符）
+收到信令: answer
+PeerConnection 状态: CONNECTED
+ICE 状态: COMPLETED
+DataChannel 状态变化: OPEN
+远端屏幕尺寸: 2300x1080
+
+3. Windows 被控端日志节选
+2026-12-23T13:57:17.942486Z  INFO ws connected connection_id=67124ca9-feb7-4409-8015-ff7a34684141 connections=1
+2026-12-23T13:57:17.942827Z  INFO hello connection_id=67124ca9-feb7-4409-8015-ff7a34684141 role=Host platform=Windows name=Windows 工作站 mode=Some("direct")
+2026-12-23T13:57:17.943083Z  INFO 主机已注册到局域网网关，等待主控连接 device_id=MZ-8F3K-2Q
+2026-12-23T13:57:56.419195Z  INFO ws connected connection_id=1184697f-9593-4685-a231-07a8be7c31cf connections=2
+2026-12-23T13:57:56.425351Z  INFO hello connection_id=1184697f-9593-4685-a231-07a8be7c31cf role=Controller platform=Android name=Android 手机 mode=Some("direct")
+2026-12-23T13:57:56.677606Z  INFO 主控端已连接，等待 DataChannel 打开 session_id=a8132634-973b-499b-a22e-719ca8220d2d peer=Android 手机
+2026-12-23T13:57:56.677731Z  INFO 被控端 DataChannel 已打开，开始推送 Windows 屏幕画面
+2026-12-23T13:57:56.728966Z  INFO 已发送首帧 Windows 屏幕画面 seq=1 width=1280 height=601 bytes=120737 chunks=6
+2026-12-23T13:59:07.238555Z DEBUG 已应用远端输入事件 event=Key { keysym: 104, down: true }
+2026-12-23T13:59:07.240188Z DEBUG 已应用远端输入事件 event=Key { keysym: 104, down: false }
+2026-12-23T13:59:34.863292Z  INFO DataChannel 已关闭，会话结束
+2026-12-23T13:59:34.863669Z  INFO 会话结束，等待下一个主控端连接 session_id=a8132634-973b-499b-a22e-719ca8220d2d
+2026-12-23T13:59:37.334448Z  INFO ws connected connection_id=cc62982b-7066-4a65-8760-9d6b978fb078 connections=2
+2026-12-23T13:59:37.336043Z  INFO hello connection_id=cc62982b-7066-4a65-8760-9d6b978fb078 role=Controller platform=Android name=Android 手机 mode=Some("direct")
+
+4. 输入注入验证
+- Android 触控板滑动（input swipe 350 1600 800 1350 600）后，Windows 鼠标位置从 200,200 变为 2084,351；被控端日志记录 MouseMove 事件。
+- Android 直接触控点击 Windows 上的 WinForms 测试窗口并用虚拟键盘输入 hello：Windows 测试文本框内容文件 textbox.txt 内容为 [hello]。
+- 断开后 Android 回到首页，Windows 被控端日志出现“DataChannel 已关闭，会话结束”；再次点击连接成功建立第二个会话。
+- 截图：
+  android-controls-windows.png        连接成功后的真实 Windows 桌面（2300x1080 · 10 fps · 真实画面）
+  android-controls-windows-typed.png  通过 Android 虚拟键盘在 Windows 测试窗口中输入 hello
+
+
+
+5. 全屏触摸手势版复测（2026-12-23 22:13–22:16）
+- 连接后自动切横屏并进入沉浸式全屏：截图 2400x1080，系统状态栏/导航栏隐藏，远端 Windows 画面按比例铺满屏幕，底部为悬浮控制栏（左键/右键/Ctrl/Alt/Del/Win/Tab/Esc/键盘/断开）。
+- 单击：被控端日志收到 MouseMove + MouseButton{1,down:true/false}。
+- 双击：连续两次快速单击，被控端日志在同一坐标连续收到两组 MouseButton{1,down/up}（Windows 原生识别为左键双击）。
+- 长按拖动（adb input motionevent DOWN → 停 1s → MOVE → MOVE → UP）：GetAndroid 触发震动并发送 MouseButton{1,down:true}，随后连续 MouseMove(.239,.463)→(.304,.463)→(.370,.463)，最后 MouseButton{1,down:false}；无额外误触单击。
+- 右键：点击底栏“右键”按钮，被控端日志收到 MouseButton{button:3,down:true/false}。
+- 横屏虚拟键盘：点击底栏“键盘”打开居中虚拟键盘，输入 hello 后 Windows 测试窗口显示 hello（textbox.txt 内容为 [hello]）。
+- 断开：点击底栏“断开”后恢复竖屏 1080x2400 首页并显示系统栏。
+- 截图：
+  android-controls-windows-fullscreen.png        横屏全屏真实桌面 + 底部悬浮控制栏
+  android-controls-windows-fullscreen-typed.png  横屏全屏下通过虚拟键盘输入 hello
+  android-controls-windows-portrait-restored.png 断开后恢复竖屏首页
+
+6. 长按松手右键 / 长按滑动拖拽复测（2026-12-23 22:32）
+- 统一手势状态机：短按抬起=左键；长按阈值（viewConfiguration.longPressTimeoutMillis）内未抬起且未超 slop=普通短按；达到阈值先震动，不立即发键；之后松手未滑=右键，滑动超过 touch slop=左键按下并拖拽。
+- 单击：MouseMove + MouseButton{1,down/up}。
+- 双击：连续两组 MouseButton{1,down/up}。
+- 长按 1.2s 后直接松开：MouseMove(.239,.463) + MouseButton{button:3,down/up}，无左键事件。
+- 长按 1.2s 后仅移动 5px 再松开（小于 slop）：仍为 MouseButton{button:3,down/up}，不会误拖拽。
+- 长按 1.2s 后滑动：MouseMove(按下点 .261,.444) + MouseButton{1,down:true} + MouseMove(.326,.444) + MouseMove(.391,.444) + MouseButton{1,down:false}，无右键事件。
+- 长按前快速滑动：无鼠标事件（不误触单击/右键）。
+
+7. T5.3/T5.4/T5.5 体验与输入辅助（2026-12-23 22:39–22:46）
+- mz-core 协议新增 config / ping / pong；cargo test -p mz-core -p mz-win-core --release：17 + 6 个单测通过（含 config 缺省字段解析、host 收到 config 更新参数）。
+- Windows host 支持动态调参并记录日志：
+  * 高清：INFO 已应用主控端串流配置 fps=12 max_width=1600 quality=78；随后帧日志 width=1600 height=751 bytes≈173430
+  * 流畅：INFO 已应用主控端串流配置 fps=8 max_width=960 quality=50
+  * 自动：INFO 已应用主控端串流配置 fps=10 max_width=1280 quality=65
+- Android 会话 HUD 点击左上角画质条循环切换档位，toast 分别显示“画质：高清 · 1600 宽 · 12 fps”“画质：流畅 · 960 宽 · 8 fps”；修复 HUD 点击穿透远端画面的问题（独立覆盖层）。
+- 统计 HUD：左上角显示 10 fps · 7644 kbps · 3 ms；host 日志周期性回显 pong；高清时显示 12 fps · 16009 kbps · 1 ms。
+- 虚拟键盘：Fn 切换 F1–F12，host 日志收到 Key { keysym: 65470, down/up }（F1=0xffbe）；123 切换数字符号层，host 收到 Key { keysym: 49, down/up }。
+- 双指滚动：通过 event2 注入双指上滑（逻辑 y 750→350），host 收到连续 6 次 Wheel { dx: 0.0, dy: -1.0 }，无额外 MouseButton（不误触单击/右键）。
+- 截图：
+  android-controls-windows-hud.png                 新统计 HUD（fps/kbps/RTT）
+  android-controls-windows-quality-hd.png          高清档位切换提示与 HUD
+  android-controls-windows-keyboard-fn.png         虚拟键盘 F1–F12 层
+  android-controls-windows-keyboard-symbols.png    虚拟键盘数字符号层
+
+8. T3.5/T5.5 剪贴板同步、T5.3 捏合缩放、T5.6 断线重连（2026-12-23 22:57–23:06）
+- 单测：cargo test -p mz-core -p mz-win-core --release → mz-core 18 passed、mz-win-core 8 passed（新增 Clipboard 协议/截断、ping 回复、Windows 剪贴板跨进程读写）；Android testDebugUnitTest → AppStateTest 11 passed（新增缩放焦点保持/还原/平移边界/坐标映射），assembleDebug 成功。
+- 剪贴板 Windows → Android：
+  * PowerShell Set-Clipboard 'win-to-android-20261223'
+  * host 日志：INFO 已发送 Windows 剪贴板文本到主控端 chars=23
+  * Android 日志：I MzRemote: 已应用电脑剪贴板到手机 chars=23
+  * debug 读回：I MzRemoteDebug: clipboard=win-to-android-20261223
+- 剪贴板 Android → Windows：
+  * adb 广播写入 'android-to-win-猫爪-123'（21 字符）
+  * Android 日志：I MzRemote: 已发送手机剪贴板到电脑 chars=21
+  * host 日志：INFO 已应用主控端剪贴板文本到 Windows 剪贴板 chars=21
+  * Windows Get-Clipboard 读回：android-to-win-猫爪-123；host 剪贴板日志仅两条，无回声循环
+- 捏合缩放：event2 注入双指（逻辑 x=1000/1400 → 700/1700，10 步）；截图显示远端画面放大、HUD “缩放 2.5×”、toast “画面缩放 2.5×”；期间 host 无 Wheel/MouseButton 输入事件（不误触滚轮/点击）。
+- 断线重连：
+  * 杀掉 host：Android 日志“连接中断（信令连接失败：Connection reset），准备第 1/3 次重连”，会话页显示居中“连接中断，正在重连（1/3）…”覆盖层
+  * host 保持离线：第 1 次连接 8 秒超时后“准备第 2/3 次重连”；第 2 次 8 秒超时后“准备第 3/3 次重连”
+  * host 重启后：信令 WebSocket 已打开 → session_started → DataChannel OPEN → “重连成功 Windows 工作站”；随后继续收帧（seq 1,2,…，约 10 fps），并再次完成剪贴板同步（host 已发送 chars=18 / Android 已应用 chars=18）
+- 截图：
+  clipboard_win_to_android.png      Windows 剪贴板同步到 Android（系统剪贴板浮层显示 win-to-android-20261223）
+  clipboard_android_to_win.png      手机复制的内容同步到 Windows（toast“已发送手机剪贴板到电脑”）
+  pinch_zoom.png                    双指捏合缩放 2.5×（HUD 倍率 + toast）
+  reconnect_overlay.png             host 断开后的自动重连覆盖层（1/3）
+
+9. LP-7 H.264 视频轨端到端实测（2026-12-23 23:49–23:54）
+- 单测：cargo test -p mz-core -p mz-win-core --release → mz-core 18 passed、mz-win-core 11 passed（新增 NV12 转换/16 像素裁剪/Annex-B SPS+PPS+IDR 编码测试）；Android assembleDebug 与 testDebugUnitTest 通过。
+- 协商与首帧：
+  * host 日志：INFO offer 含视频媒体段，启用 H.264 视频发送轨
+  * host 日志：INFO H.264 视频轨已就绪 width=1280 height=592 fps=10 bitrate=2600000 ssrc=980245443 payload_type=104
+  * host 日志：INFO 已发送首帧 H.264 视频（含 SPS/PPS/IDR）width=1280 height=592 bytes=81775
+  * Android 日志：I MzRemote: WebRTC 视频解码器: VP8, VP9, ..., H264, ...
+  * Android 日志：I MzRemote: 收到远端 H.264 视频轨: a40a989d-...
+  * Android 日志：I MzRemote: H.264 视频首帧已渲染
+  * Android SurfaceViewRenderer/EglRenderer 渲染约 9–10 fps（Rendered: 40 per 4000ms, Dropped: 0）
+  * 截图 HUD：Windows 工作站 · 2300×1080 · 8 fps · 1212 kbps · 3 ms · H.264 视频（点此切画质），Windows 桌面完整显示
+- 编码延迟修复：MFT 默认配置首帧延迟 16 帧；设置 ICodecAPI AVLowLatencyMode=true、BPictureCount=0、CBR + MeanBitRate/BufferSize、MaxNumRefFrame=1、ForceKeyFrame 后第 0 帧即输出 IDR（IDR ~81 KB）。
+- 画质切换（点击 HUD 切高清）：
+  * host：INFO 已应用主控端串流配置 fps=12 max_width=1600 quality=78
+  * host：INFO 已按新串流配置重建 H.264 编码器 width=1600 height=736 fps=12 bitrate=3120000
+  * Android 继续解码显示，截图 HUD：11 fps · 1578 kbps · 35 ms · H.264 视频
+- H.264 模式下输入与剪贴板：
+  * 点击屏幕中心 → host：MouseMove { x: 0.5, y: 0.5 } + MouseButton { button: 1, down: true/false }
+  * 剪贴板 Windows→Android：I MzRemote: 已应用电脑剪贴板到手机 chars=14
+  * 剪贴板 Android→Windows：I MzRemote: 已发送手机剪贴板到电脑 chars=19；Windows Get-Clipboard 读回 h264-android-回到电脑-9
+- 断线重连（H.264 视频恢复）：
+  * 杀 host：准备第 1/3 次重连 → 8 秒超时后第 2/3 次重连
+  * host 重启后：Android 收到远端 H.264 视频轨 → 重连成功 Windows 工作站 → H.264 视频首帧已渲染
+  * 后续 getStats 帧数持续增长（约 11–12 fps，~1.6 Mbps），截图确认 Windows 桌面视频恢复
+- 说明：Android 端未注入 DefaultVideoEncoderFactory/DefaultVideoDecoderFactory 时 offer 的 m=video 只有 payload type 0（空编解码器）；解码工厂与 SurfaceViewRenderer 使用不同 EGL 上下文时解码帧 Y 均值 204 但渲染黑屏；共享同一 EglBase 后正常显示。
+- 截图：
+  android-controls-windows-h264.png              H.264 视频轨真实画面 + HUD（fps/kbps/RTT/H.264 视频）
+  android-controls-windows-h264-hd.png           高清档位（1600×736 / 12fps）H.264 画面
+  android-controls-windows-h264-reconnected.png  断线重连后 H.264 视频恢复
+
+10. T3.1 Windows.Graphics.Capture 捕获端到端实测（2026-12-24 00:10–00:12）
+- 环境：Windows 11 26100（10.0.0.110），screen 2300×1080；emulator-5554。
+- 单测：cargo test -p mz-core -p mz-win-core --release → mz-core 18 passed、mz-win-core 13 passed（新增 capture 测试：优先后端断言 backend()=="wgc" + 2300×1080 非空帧颜色 ≥8 种、抓帧 + JPEG 编码、GDI 回退后端抓帧）。
+- 后端与首帧：
+  * host 日志：INFO 屏幕捕获后端: Windows.Graphics.Capture width=2300 height=1080
+  * host 日志：INFO Windows 被控端就绪 ... screen="2300x1080" capture="wgc" fps=10 max_width=1280 quality=65
+  * host 日志：INFO H.264 视频轨已就绪 width=1280 height=592 fps=10 bitrate=2600000 ssrc=3584034154 payload_type=104
+  * host 日志：INFO 已发送首帧 H.264 视频（含 SPS/PPS/IDR）width=1280 height=592 bytes=81532
+  * Android 日志：I MzRemote: 远端屏幕尺寸: 2300x1080 / 已连接 Windows 工作站 / H.264 视频首帧已渲染
+  * 截图 HUD：Windows 工作站 · 2300×1080 · 9 fps · 1160 kbps · 1 ms · H.264 视频（点此切画质）
+- 输入：点击屏幕 → host：已应用远端输入事件 MouseMove { x: 0.52173912525177, y: 0.5 } + MouseButton { button: 1, down: true/false }
+- 画质切换：
+  * 高清：已应用主控端串流配置 fps=12 max_width=1600 quality=78；已按新串流配置重建 H.264 编码器 width=1600 height=736 fps=12 bitrate=3120000；HUD 约 12 fps · 1550 kbps
+  * 流畅：fps=8 max_width=960 quality=50；重建 960×448 / 8fps / 2.0Mbps
+  * 自动：fps=10 max_width=1280 quality=65；重建 1280×592 / 10fps / 2.6Mbps
+- 会话切换与剪贴板：
+  * 返回键：host DataChannel 已关闭，会话结束 → 会话结束，等待下一个主控端连接
+  * 再次连接：H.264 视频轨已就绪 → 已发送首帧 H.264 视频 bytes=81042，Android H.264 视频首帧已渲染
+  * 剪贴板 Set-Clipboard 'wgc-20261224'：host 已发送 Windows 剪贴板文本到主控端 chars=12；Android 已应用电脑剪贴板到手机 chars=12
+- 兼容性修复：Windows 11 26100 上 WGC 对象全部释放后 GraphicsCapture.dll 被卸载，残余系统回调执行导致退出阶段 0xc0000005（事件日志 GraphicsCapture.dll_unloaded）；初始化后 LoadLibraryW("GraphicsCapture.dll") 常驻进程修复，单测进程退出正常。
+- 截图：
+  android-controls-windows-wgc.png              WGC 捕获 + H.264 自动档位画面与 HUD
+  android-controls-windows-wgc-hd.png           WGC 高清档位 1600×736 / 12 fps
+  android-controls-windows-wgc-reconnected.png  断开重连后 WGC + H.264 画面恢复
+
+11. T3.2 硬件 MFT 优先/软编回退与 RTCP PLI/FIR 按需关键帧（2026-12-24 00:19）
+- 单测/集成测试：mz-core 18 passed、mz-win-core 15 passed（新增 h264::tests::request_key_frame_forces_idr：首帧 IDR → 连续帧出现非 IDR → 请求关键帧后下一帧 IDR；后续外接鼠标轮次又新增侧键映射单测）；mz-lan 2 lib tests + 2 lan_flow passed（新增 keyframe_observer_detects_pli_and_fir 与 answerer_receives_remote_pli_keyframe_request：真实 WebRTC 会话客户端 recvonly 视频 transceiver → 收到远端轨道 → TrackRemote::write_rtcp 发送 PLI → answerer take_keyframe_request() 置位）。
+- host 编码器选择（Windows 11 26100 虚拟机）：
+  * DEBUG 枚举 Media Foundation H.264 编码器 MFT pass="hardware" count=1
+  * WARN 候选 H.264 编码器 MFT 初始化失败，尝试下一个 pass="hardware" encoder="Intel® Quick Sync Video H.264 Encoder MFT" error="激活 H.264 编码器 MFT 失败: 无效指针 (0x80004003)"
+  * DEBUG 枚举 Media Foundation H.264 编码器 MFT pass="software" count=1
+  * INFO Media Foundation H.264 编码器已初始化 encoder="H264 Encoder MFT" pass="software" vendor="-" async_mft=false width=1280 height=592 fps=10 bitrate=2600000
+- 首帧/会话：INFO 已强制下一帧输出 IDR 关键帧 → INFO 已发送首帧 H.264 视频（含 SPS/PPS/IDR）width=1280 height=592 bytes=84934；Android I MzRemote: H.264 视频首帧已渲染；截图 HUD：Windows 工作站 · 2300×1080 · 9 fps · 1401 kbps · 2 ms · H.264 视频。
+- 说明：Android libwebrtc 首帧即收到 IDR 未主动发送 PLI（host 日志无 PLI 记录）；PLI/FIR → 强制 IDR 链路通过 mz-lan 真实 WebRTC 集成测试与 mz-win-core H264 单测验证。
+
+12. T5.4 Android 外接鼠标端到端实测（2026-12-24 00:59–01:00）
+- 环境：emulator-5554（Android 14 x86_64，横屏 2400×1080）↔ Windows host（1024×768 控制台会话，WGC 捕获）；单测：mz-win-core 15 passed（新增 maps_mouse_buttons_including_side_buttons）、Android testDebugUnitTest 12 passed（新增 handleSystemScroll_ignoredOutsideSession）、assembleDebug 成功。
+- 注入方式：模拟器内 uinput 创建虚拟鼠标 /dev/input/event13（BTN_LEFT/RIGHT/MIDDLE/SIDE/EXTRA、REL_X/Y/WHEEL/HWHEEL），sendevent 注入内核级鼠标事件，覆盖 Android InputReader → Compose → DataChannel → Windows SendInput 全链路。
+- 悬停移动：REL_X +40 → host：已应用远端输入事件 MouseMove { x: 0.5277777910232544, y: 0.5 }
+- 左键拖拽：BTN_LEFT 按下 + 移动(+60,-30) + 松开 → host：MouseMove { x: 0.5278, y: 0.5 } → MouseButton { button: 1, down: true } → MouseMove { x: 0.5694, y: 0.4722 } → MouseButton { button: 1, down: false }
+- 右键：BTN_RIGHT → host MouseButton { button: 3, down: true/false }；中键：BTN_MIDDLE → host MouseButton { button: 2, down: true/false }
+- 滚轮：REL_WHEEL ±2 → host Wheel { dx: 0.0, dy: 2.0 } / Wheel { dx: 0.0, dy: -2.0 }；REL_HWHEEL ±2 → host Wheel { dx: 2.0, dy: 0.0 } / Wheel { dx: -2.0, dy: 0.0 }
+- 触摸回归：adb shell input tap 1200 540 → host MouseMove { x: 0.5, y: 0.5 } + MouseButton { button: 1, down/up }
+- 实现说明：当前环境 Compose PointerEventType.Scroll 事件未送达 pointerInput（MzInit/MzActivity 日志已确认 Activity 收到 ACTION_SCROLL 且轴值 ±2.0）；改由 MainActivity.dispatchGenericMotionEvent 经 RemoteScrollBridge 转发到 AppState.handleSystemScroll，实测滚轮双向与横向均正确。
+- 平台限制：Android 14 将鼠标后退侧键（BTN_SIDE）用于系统返回，会触发会话页 BackHandler 退出远程会话；前进侧键（BTN_EXTRA）被 InputDispatcher 丢弃（Dropping event because the pointer is not down）。协议与 Windows（XBUTTON1/2）/Linux（X11 按钮 8/9）端已支持按键 4/5。
+- 截图：
+  android-controls-windows-mouse.png  外接鼠标悬停/拖拽/按键/滚轮测试后的会话画面与 HUD（1024×768 · 10 fps · H.264 视频）
+
+13. T1.7/T1.8/LP-4 主机侧直连 WSS（TLS + 证书指纹固定）实测（2026-12-24 01:11–01:16）
+- 单测/集成：mz-lan lib 5 passed（parses_ws_and_wss_urls、identity_is_persisted_and_fingerprint_is_stable、pinned_client_config_accepts_colon_separated_fingerprint 等）；tests/lan_flow.rs 3 passed（新增 direct_wss_gateway_registers_with_pinned_certificate：错误指纹拒绝 → 正确指纹完成 DataChannel ping/pong → 同目录重载指纹不变）。
+- mz-host --direct 启动：
+  * INFO 已添加 Windows 防火墙直连入站规则（TCP） port=8443 rule="CatClawRemote Direct WSS 8443"
+  * INFO 直连 WSS 网关已启动 url=wss://10.0.0.110:8443/ws fingerprint=fcdaca0a6335345ebbf4ed0b10a33508f89ebe5a82bcd4e2d2ac284d44fae229 cert_dir=C:\Users\Administrator\Downloads\mzremote\direct-tls-test
+  * DEBUG 信令 TCP/TLS 已连接，开始 WebSocket 握手 addr=127.0.0.1:8443 tls=true → INFO 主机已注册到局域网网关
+  * 证书目录 direct-cert.pem 700B / direct-key.pem 312B；同目录重启后指纹仍为 fcdaca0a...（持久化一致）
+- 错误指纹拒绝：mz-lan-connect --url wss://127.0.0.1:8443/ws --tls-fingerprint 0000... → 退出码 1，Error: TLS 握手或证书指纹校验失败: 127.0.0.1:8443 / Caused by: 证书指纹不匹配: 期望 0000...，实际 fcdaca0a...
+- 正确指纹直连会话（mz-lan-host --direct-bind 0.0.0.0:8444 --tls-cert-dir direct-tls-poc，指纹 165bd81e...）：
+  * mz-lan-connect --url wss://127.0.0.1:8444/ws --tls-fingerprint 165bd81eb90f7bcb34f0ccbd83aea3fa17f0dfd329dd35c7b8aa097452906421 --device-id MZ-DIRECT-POC --password 123456
+  * 输出：局域网连接成功: session=c77c0a33-a115-401f-b8c3-52e3baefe33d peer=猫爪局域网主机 DataChannel=OK（exit=0）
+  * 重启直接复用同证书目录后指纹仍为 165bd81e...
+- 跨主机局域网 TLS（Debian 10.0.0.108 → Windows 10.0.0.110:8443，Python ssl，SNI desktop.example.test）：
+  * protocol: TLSv1.3；sha256: fcdaca0a6335345ebbf4ed0b10a33508f89ebe5a82bcd4e2d2ac284d44fae229（与主机打印一致，Windows 防火墙自动规则生效）
+- 说明：mz-host --direct 与 mz-lan-connect 之间 TLS/信令/WebRTC/DataChannel 已建立（host：主控端已连接 → 被控端 DataChannel 已打开 → 已发送首帧 Windows 屏幕画面）；完整 host 使用 JSON ControlMessage::Ping，PoC CLI 发送纯文本 ping，故 CLI ping/pong 超时为控制协议差异。
+
+14. T5.7 Android 域名直连入口（WSS + 证书指纹确认 + TOFU）实测（2026-12-24 01:34–01:36）
+- 单测/构建：新增 DirectTlsTest 9 项（URL 解析、指纹规范化与分组、TOFU 三态决策、可替换 Dns 分离 A/AAAA、IP 字面量跳过 DNS、错误描述）；Android testDebugUnitTest 21 passed，assembleDebug 成功（APK 62.6 MB）。
+- 环境：mz-host --direct --device-id MZ-DIRECT-1 --password 123456 --tls-cert-dir ...\direct-tls-test --tls-san desktop.example.test（fingerprint=fcdaca0a6335345ebbf4ed0b10a33508f89ebe5a82bcd4e2d2ac284d44fae229）；模拟器为 userdebug，临时将 10.0.0.110 desktop.example.test 写入 /etc/hosts（bind mount 并将文件标记为 system_file，netd 可读取，ping 解析成功）。
+- 首次连接确认（pm clear 后）：
+  * 日志：开始直连探测: wss://desktop.example.test:8443/ws
+  * 日志：直连解析 desktop.example.test:8443: A=[10.0.0.110] AAAA=[]
+  * 日志：TLS 探测完成 desktop.example.test:8443 sha256=fcdaca0a...
+  * 日志：首次连接，等待用户确认证书指纹: desktop.example.test:8443
+  * UI 弹层：主机 desktop.example.test:8443 / 信令 wss://desktop.example.test:8443/ws / 解析 A 10.0.0.110 / 解析 AAAA 无 / 分组指纹 FC:DA:CA:0A:63:35:34:5E BB:F4:ED:0B:10:A3:35:08 F8:9E:BE:5A:82:BC:D4:E2 D2:AC:28:4D:44:FA:E2:29（与 host 打印指纹逐位一致），按钮 取消 / 信任并连接。
+- 信任并建立会话：
+  * 日志：已信任并保存证书指纹: desktop.example.test:8443 -> fcdaca0a...
+  * 日志：连接信令网关: wss://desktop.example.test:8443/ws（固定证书指纹）→ 信令 WebSocket 已打开 → session_started → DataChannel 状态变化: OPEN → 远端屏幕尺寸: 1024x768 → H.264 视频首帧已渲染
+  * 截图 HUD：Windows 工作站 · 1024×768 · 9–10 fps · ~1 Mbps · 2 ms · H.264 视频
+  * 输入：adb shell input tap 1200 540 → host 已应用远端输入事件 MouseMove { x: 0.5, y: 0.5 } + MouseButton { button: 1, down: true/false }
+- 二次连接 / 应用重启 TOFU 持久化：
+  * 断开回首页显示「解析结果 · A 10.0.0.110 · AAAA 无」；再次连接日志：证书指纹已信任（TOFU 命中）→ 固定证书指纹连接 → DataChannel OPEN → H.264 首帧（无确认弹窗）
+  * 强杀并重启应用（未清数据）后连接新证书主机：仍读到已保存期望指纹 fcdaca0a...，探测到实际 47f9cc09... 后直接拒绝（SharedPreferences 跨进程持久化）。
+- 证书指纹变化拒绝：
+  * 重连路径：会话中将主机切换到 direct-tls-mismatch（fingerprint=47f9cc0922972db190d5ad9c4ba606547d13457ee67481549d57dc0c23e5c2e0），Android 自动重连第 1/2/3 次均失败：SSLHandshakeException: 证书指纹不匹配: 期望 fcdaca0a...，实际 47f9cc09...（DirectTls$PinnedTrustManager.checkServerTrusted）；host 日志记录 3 次 直连 WSS 客户端 TLS 握手失败 ... CertificateUnknown，未建立会话；3 次后回首页提示重连失败。
+  * 手动连接路径：探测日志 sha256=47f9cc09... → W 证书指纹变化，拒绝连接: desktop.example.test:8443 期望=fcdaca0a... 实际=47f9cc09...；UI 弹层「证书指纹已变化，已拒绝连接」并列已保存（期望）与当前（实际）分组指纹，按钮 关闭 / 清除信任记录；点击清除日志 已清除证书信任记录: desktop.example.test:8443。
+- 截图：
+  android-direct-tls-confirm.png      首次连接确认主机证书指纹（域名、A/AAAA、分组 SHA-256 指纹）
+  android-direct-wss-session.png      WSS 直连 H.264 会话（1024×768 · ~1 Mbps · 2 ms）
+  android-direct-tls-mismatch.png     证书指纹变化被拒绝（期望/实际指纹与清除信任记录）
+
+15. LP-7 视频码率自适应（TWCC/GCC + RR/发送队列回退 + MF 动态码率）实测（2026-12-24 01:49–01:52）
+- 单测/构建：mz-lan 单测 7 passed（新增 feedback_observer_tracks_bandwidth_estimate_twcc_and_receiver_report；answerer_estimates_bandwidth_from_twcc_feedback 在真实 WebRTC 会话中收到 TWCC 反馈并给出 target_bps=1015511、twcc_feedback_packets=1）；mz-lan 集成测试 3 passed；mz-win-core 21 passed（新增 h264::set_bitrate_updates_target_and_keeps_encoding 与 bitrate 模块 5 项策略测试：GCC 跟随/上下限/5% 抖动忽略、RR 丢包回退与冷却恢复、发送阻塞降码率、GCC 过期回退 RR）；clippy mz-lan/mz-win-core/mz-host --all-targets --release -D warnings 通过；mz-host release 构建成功。
+- 环境：Windows 10.0.0.110 `mz-host --bind 0.0.0.0:8080 --device-id MZ-ABR-1 --password 123456 --fps 10 --max-width 1280 --quality 65`；emulator-5554 通过 `ws://10.0.0.110:8080/ws` 连接（默认自动画质档位：1280 宽 / 10 fps / 2.6 Mbps base）。
+- 会话建立与 TWCC 启用：
+  * host：INFO offer 含视频媒体段，启用 H.264 视频发送轨 initial_bitrate=2600000
+  * host：INFO H.264 视频轨已就绪 width=1024 height=768 fps=10 bitrate=2600000 ssrc=2773096379 payload_type=104
+  * host：INFO 已发送首帧 H.264 视频（含 SPS/PPS/IDR）width=1024 height=768 bytes=47794
+  * host：INFO 收到 TWCC/GCC 带宽估计，启用 H.264 码率自适应 target_bps=2640329 twcc_feedback_packets=2
+  * Android：I MzRemote: 已连接 Windows 工作站 / H.264 视频首帧已渲染
+- 注入 15% 下行 UDP 丢包（模拟器临时 root；`adb emu network speed` 对 WebRTC UDP 未见效，改由内核真实丢包）：
+  * iptables -I INPUT 1 -s 10.0.0.110 -p udp -m statistic --mode random --probability 0.15 -j DROP
+  * host DEBUG 收到接收端 RTCP RR 丢包统计（如 fraction_lost=77/32/39/53，total_lost 128→236，丢包率约 4.7%–24.6%）
+  * host 码率自适应调整 H.264 目标码率（全部 reason="gcc"、base_bitrate=2600000）：
+    2,600,000 → 1,093,385 → 980,806 → 912,511 → 733,703 → 641,548 → 570,092 → 440,673 → 356,161 → 300,000（下限）
+  * 每次调整后紧跟 INFO H.264 编码器目标码率已动态更新 previous_bitrate=… bitrate=…（Media Foundation 软件 MFT 动态 MeanBitRate 成功，未重建编码器、会话未中断）
+  * 截图 HUD：Windows 工作站 · 1024×768 · 0 fps · 258 kbps · 2 ms · H.264 视频（高丢包短暂卡顿，实际码率降至 300 kbps 目标附近）
+- 移除丢包规则（`iptables -D INPUT ...`）后同会话恢复：
+  * GCC 估计与编码器目标逐级回升：565,694 → 654,862 → 721,985 → 835,788 → 921,457 → 1,066,701 → 1,176,038 → 1,361,411 → 1,500,956 → 1,737,544 → 1,915,643 → 2,217,596 → 2,444,900 → 2,600,000（封顶 base）
+  * host 每级均记录 码率自适应调整 H.264 目标码率 reason="gcc" + H.264 编码器目标码率已动态更新；GCC target 达到 2,830,277 时被上限钳制到 2,600,000
+  * 恢复后截图 HUD：Windows 工作站 · 1024×768 · 9 fps · 726 kbps · 2 ms · H.264 视频（桌面内容静态，实际发送码率低于 2.6 Mbps 目标上限）
+- 截图：
+  android-adaptive-bitrate-low.png        15% 丢包下码率降至下限附近（HUD 258 kbps）
+  android-adaptive-bitrate-recovered.png  移除丢包后码率/画面恢复（HUD 9 fps · 726 kbps）

@@ -1,0 +1,12 @@
+target/
+**/target/
+.git/
+.github/
+.trae-html-share-packages/
+apps/
+docs/
+infra/
+.vscode/
+*.log
+Dockerfile
+docker-compose.yml

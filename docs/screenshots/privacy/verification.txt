@@ -1,0 +1,33 @@
+T3.6 Windows 隐私屏验证记录（2026-12-24）
+================================================
+
+一、实现摘要
+- `crates/mz-win-core/src/privacy.rs`：
+  * `WindowsPrivacyScreen::start()` 在独立线程（名称 `mz-privacy-screen`）注册窗口类（类名 `CatClawPrivacyScreen-<pid>-<seq>`），创建 `WS_POPUP | WS_VISIBLE`、扩展样式 `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 的窗口，背景画刷为 `BLACK_BRUSH`（全黑）。
+  * 覆盖主显示器：`MonitorFromPoint(POINT{0,0}, MONITOR_DEFAULTTOPRIMARY)` + `GetMonitorInfoW` 取得 `rcMonitor` 矩形；失败时回退 `GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN)`。
+  * 抓屏排除：`SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`（Windows 10 2004+），使 WGC/录屏看不到隐私屏窗口，主控端仍可看到真实桌面；调用失败记录 warn 并继续（降级）。
+  * 交互细节：`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`；`WM_SETCURSOR` 调用 `SetCursor(NULL)` 隐藏本地指针；`WM_CLOSE` → `DestroyWindow`；`WM_DESTROY` → `PostQuitMessage(0)`；窗口线程退出后 `UnregisterClassW`。
+  * `Drop`：向窗口 `PostMessageW(WM_CLOSE)` 并 `join` 窗口线程，确保会话结束/异常/任务取消时隐私屏关闭；日志 `隐私屏已关闭`。
+- 被控端集成：
+  * `WindowsHostOptions.privacy_screen: bool`（默认 `false`，`Debug` 输出该字段，`--privacy-screen` 设为 `true`）。
+  * `mz-win-core/src/host.rs::handle_session`：DataChannel `OnOpen` 时若 `options.privacy_screen` 且尚未开启，调用 `WindowsPrivacyScreen::start()`；成功记录 `隐私屏已开启：本地显示器遮盖，抓屏已排除`，失败记录 `开启隐私屏失败，继续无隐私屏会话`；会话结束时局部变量 Drop 自动关闭。
+  * `mz-host` 帮助新增 `[--privacy-screen]` 及说明 `--privacy-screen 远端会话期间在主显示器显示隐私屏（本地黑屏、抓屏排除），会话结束自动关闭。`
+  * `mz-win-core` 导出 `WindowsPrivacyScreen` 供后续 FFI/测试使用。
+
+二、Windows 测试与构建（release，cargo 1.100.1）
+- 单测 `privacy::tests::starts_and_stops_excluded_fullscreen_overlay`：
+  * `WindowsPrivacyScreen::start()` 成功（当前 RDP 会话断开、无交互桌面仍可创建窗口）。
+  * `IsWindow(hwnd) != 0`、`IsWindowVisible(hwnd) != 0`。
+  * `GetWindowDisplayAffinity(hwnd, &affinity)` 返回非 0 且 `affinity == WDA_EXCLUDEFROMCAPTURE (17)`。
+  * `drop(screen)` 后等待 80ms，`IsWindow(hwnd) == 0`，确认窗口已销毁且窗口线程退出（Drop join 成功）。
+  * 运行结果：`test privacy::tests::starts_and_stops_excluded_fullscreen_overlay ... ok`。
+- `cargo test -p mz-win-core --release -- --test-threads=1 --skip capture::tests --skip mouse_move_updates_cursor_position` → **14 passed, 0 failed**（新增隐私屏 1 项；被跳过的 4 项为原有无交互桌面 GUI 截屏/鼠标位置测试，属环境限制）。
+- `cargo clippy -p mz-win-core -p mz-host --all-targets --release -- -D warnings` → `Finished release profile`，exit 0。
+- `cargo build -p mz-host --release` → 成功；`mz-host.exe --help` 输出包含：
+  * 用法行中的 `[--privacy-screen]`
+  * `--privacy-screen 远端会话期间在主显示器显示隐私屏（本地黑屏、抓屏排除），会话结束自动关闭。`
+
+三、未验证项与环境说明
+- 当前 Windows 环境为断开连接的 RDP 会话（session 1 Disconnected），无法使用 BitBlt/WGC 抓取屏幕做“本地黑屏 vs 远程画面”对比截图；本次通过窗口存在性、可见性、`WDA_EXCLUDEFROMCAPTURE` 亲和性与 Drop 后销毁进行验证。
+- 在物理显示器/连接中的 RDP 会话上，实际观感与 WGC 捕获结果（隐私屏窗口不应出现在 WGC 画面中）仍需人工复核；若驱动/系统不支持 `WDA_EXCLUDEFROMCAPTURE`，日志会出现 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 失败` 告警，此时远端画面可能看到黑屏，需用户关闭 `--privacy-screen` 或升级系统。
+- 仅 Windows 实现（WBS T3.6 属 Windows 被控端）；Linux 隐私屏（DPMS/遮罩）与多显示器 T3.4 扩展待后续任务。

@@ -1,0 +1,46 @@
+PC 主控端真实会话自动重连（T4.5/T5.6）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- `apps/desktop/lib/state/app_state.dart`：
+  * 新增 `AppState.maxReconnectAttempts = 3`、`reconnecting`、`reconnectAttempt`、`reconnectDelay`（构造可注入，默认 2 秒）、`_reconnectTimer` 与 `_lastConnectRequest`（保存本次 FFI 连接参数用于重放；`FfiConnectRequest` 的 `Debug` 已对密码脱敏；仅保存在内存，主动断开/最终失败/应用退出/重新发起连接时清除，不写入磁盘与日志）。
+  * `_launchNativeSession` 通过 `_openNativeConnection` 建立连接并记录请求；`_openNativeConnection` 供首次连接与重连共用。
+  * `_onNativeClosed`：会话进行中意外断开（`wasSession` 且 `autoReconnect` 开启且有可重放请求）时记录本次会话历史、保留会话页并调用 `_beginReconnect()` 进入重连状态（`reconnecting=true`、`reconnectAttempt=1`、Toast `连接中断，正在重连（1/3）…`）；`reconnectDelay` 后 `_attemptReconnect()` 重放同一请求。
+  * 重连尝试失败（`error` + `closed`）时保留重连界面，`_scheduleReconnect` 在未达上限时递增 `reconnectAttempt`（Toast `正在重连（n/3）…`）并再次延迟尝试；达到 3 次后 `_failReconnect` 清理重连状态/请求/地址、返回连接页并显示 `自动重连失败：<原因>`（`connectError` + Toast）。
+  * 重连成功收到 `connected` 时清除重连状态与计数、保留会话页布局状态（不重置显示器/全屏）、重算诊断并 Toast `已重新连接 <对端> · SAS <6 位>`；`connecting` 事件在重连期间只更新状态文案，不弹出初次连接的四步握手遮罩；`error` 事件在重连期间不切回连接页。
+  * `disconnect()`（手动断开/取消重连）、`_failReconnect`、`dispose()` 与初始连接失败路径均取消重连定时器并清除 `_lastConnectRequest`；`autoReconnect` 设置项（设置页「连接与体验」）关闭时意外断开保持原有行为（记录历史并返回连接页）。
+- `apps/desktop/lib/pages/session_page.dart`：
+  * 会话页在 `nativeSessionActive=false && reconnecting=true` 时显示 `_ReconnectingView`（深色背景 + `CircularProgressIndicator` + `连接中断，正在重连（n/3）…` + 最近错误/`正在重新建立加密会话，点击「断开」可取消重连`），不再回退模拟桌面；顶部状态条在重连期间显示 `正在重连`；底部工具栏保留「断开」用于取消。
+- 测试（`apps/desktop/test/native_session_test.dart`）：
+  * 新增「真实会话意外断开后自动重连，失败达到上限后退出会话」：验证意外断开后会话页显示重连（1/3）、历史已记录、延迟后重放同一连接请求（`connectCount` 递增）、重连成功 Toast `已重新连接 测试主机` 并清零计数、再次断开后 3 次失败依次显示（2/3）、（3/3）后返回连接页并显示 `自动重连失败`，之后不再发起连接。
+  * 新增「关闭自动重连或重连期间手动断开时不发起重连」：`autoReconnect=false` 时意外断开直接回连接页且不重连；重连等待期间点击「断开」取消定时器，不再发起连接。
+  * 原「真实 FFI 会话异常断开后记录历史并回到连接页」用例显式设置 `autoReconnect=false` 后保留原断言并更名「关闭自动重连时异常断开记录历史并回到连接页」。
+
+二、验证（Windows，2026-12-24）
+- `flutter analyze` → `No issues found!`。
+- `flutter test --reporter expanded`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **40 passed**（11 direct + 4 native_bridge 含 `FFI_BRIDGE_OK` + 17 native_session + 8 widget）。
+- Rust 本轮无变更（沿用 `cargo test -p mz-ffi` 7 passed、clippy 通过、`mz_ffi.dll` 已构建）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- `flutter build linux --debug` 成功（自动打包 `bundle/lib/libmz_ffi.so`）。
+- 环境：远端桌面 `Xvfb :97`（1280x720，`xclock`/`xeyes`/`xlogo`）；被控端 `mz-linux-host --bind 0.0.0.0:18084 --device-id MZ-RECONN-LX --password 123456 --identity /tmp/t438_host.key --pairing /tmp/t438_host_pairing.json --fps 10 --max-width 1280 --quality 65 --auto-accept`；主控端 `Xvfb :99`（1600x900）运行 `mz_desktop`，设置页信令地址改为 `ws://127.0.0.1:18084/ws`，设备码 `MZ-RECONN-LX` / `123456` 连接成功（截图 `linux-reconnect-connected.png`，远端桌面与平台纹理正常）。
+- 场景一（宿主重启后自动重连成功）：
+  * 终止 `mz-linux-host` 并在 0.2 秒后以相同参数/身份/配对文件重启新宿主；
+  * 约 17 秒后 WebRTC 检测到连接丢失，应用收到 `closed(connection_lost)` 进入重连界面（轮询截图内容区亮度由 `0.3465` 降至 `0.0404`，保存 `linux-reconnect-reconnecting.png`：顶部 `MZ-RECONN-LX · 正在重连`、中部 `连接中断，正在重连（1/3）…` 卡片、底部 Toast `连接中断，正在重连（1/3）…`）；应用日志出现 `MZ_PLATFORM_TEXTURE unregister id=104058420105792`；
+  * 2 秒延迟后第 1 次重连尝试连接新宿主成功（截图内容区亮度回升至 `0.3465`，保存 `linux-reconnect-reconnected.png`）：顶部恢复 `Rust FFI`，画面徽标 `Rust FFI · RGBA 纹理 #3 · 1280×720 · 适应窗口`，底部 Toast `已重新连接 Linux 工作站 · SAS 462214`，远端桌面时钟更新为新时间；
+  * 被控端日志（`/tmp/t438_host.log`）记录两次独立主控连接与 H.264 视频轨就绪：
+    ```
+    00:14:39.093Z 收到主控连接请求 session_id=04d65f65-d020-46fc-9459-7fefa02dc3e8 controller=猫爪远程 PC 主控 password_ok=true
+    00:14:39.205Z Linux H.264 视频轨已就绪（OpenH264） width=1280 height=720 fps=10 bitrate=2600000
+    00:15:17.473Z 收到主控连接请求 session_id=26b0b3e1-5d5e-4fe9-a90a-2e1d9093d94f controller=猫爪远程 PC 主控 password_ok=true
+    00:15:17.592Z Linux H.264 视频轨已就绪（OpenH264） width=1280 height=720 fps=10 bitrate=2600000
+    ```
+- 场景二（信令不可达 3 次重连失败后退出）：
+  * 终止宿主后重启失败（新宿主进程因未设置 `DISPLAY=:97` 启动即退出，信令端口不可达）；
+  * 应用检测到连接丢失后进入重连界面（`linux-reconnect-reconnecting.png` 同款界面，保存于首次运行），第 1 次重连失败提示（2/3）、第 2 次失败提示（3/3），第 3 次失败后返回连接页并显示红色错误 `自动重连失败：连接失败` 与 Toast（截图 `linux-reconnect-failed.png`）；应用进程保持存活。
+- 归档截图：`linux-reconnect-connected.png`、`linux-reconnect-reconnecting.png`、`linux-reconnect-reconnected.png`、`linux-reconnect-failed.png`。
+
+四、未执行项与说明
+- 自动重连仅适用于真实 Rust FFI 会话（未加载动态库的模拟握手不重连）；固定 2 秒间隔、最多 3 次，无指数退避、无 ICE restart（每次重连创建新的 FFI 会话/WebRTC 连接）；重连期间若用户再次点击其他连接不会并发（`disconnect`/新连接会取消定时器）；重连请求含内存中的密码，仅在会话生命周期内保留并在断开/失败/退出时清除。
+- 意外断开检测依赖 WebRTC/DataChannel 连接状态超时（本次本地杀宿主实测约 17 秒），非即时；`wss://` 信令服务器真实部署联调、跨网络切换（Wi-Fi/蜂窝）与长时间重连稳定性未验证；Windows 客户端与 Windows 被控端未在本轮重连 E2E 中实跑（行为与平台无关，由 Flutter 测试覆盖）。
+- 手动断开取消重连、`autoReconnect=false` 不重连由 Flutter widget 测试覆盖，未单独在 Debian 做手工点击验证；重连后文件传输记录、全屏/相对指针状态按现有逻辑保留或清空（文件记录仅原会话有效，重连后需重新发送）。

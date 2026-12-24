@@ -5,12 +5,15 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+use mz_core::identity::DeviceIdentity;
+use mz_core::pairing::PairingStore;
 use mz_linux::{
-    decode_jpeg, key_to_keysym, ControllerConnection, InputEvent, LinuxControllerOptions,
+    key_to_keysym, ControllerConnection, ControllerStats, InputEvent, LinuxControllerOptions,
     ReceivedFrame,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -26,6 +29,9 @@ struct Cli {
     headless: bool,
     seconds: u64,
     save_frame: Option<PathBuf>,
+    video: bool,
+    identity_path: Option<PathBuf>,
+    pairing_path: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -44,6 +50,16 @@ async fn main() -> Result<()> {
         (None, Some(host)) => format_ws_url(host, cli.port),
         (None, None) => bail!("需要 --url ws://<IP>:<端口>/ws 或 --host <IP>"),
     };
+    let identity = match &cli.identity_path {
+        Some(path) => Some(Arc::new(
+            DeviceIdentity::load_or_create(path).context("加载或创建主控端设备身份失败")?,
+        )),
+        None => None,
+    };
+    let pairing = match &cli.pairing_path {
+        Some(path) => Some(PairingStore::open(path).context("加载主控端配对记录失败")?),
+        None => None,
+    };
     let options = LinuxControllerOptions {
         ws_url,
         device_id: cli.device_id.clone(),
@@ -52,6 +68,9 @@ async fn main() -> Result<()> {
             .clone()
             .ok_or_else(|| anyhow!("缺少 --password"))?,
         controller_name: cli.name.clone(),
+        video: cli.video,
+        identity,
+        pairing,
     };
 
     if cli.headless {
@@ -67,6 +86,7 @@ fn parse_args() -> Result<Cli> {
         device_id: "MZ-LINUX".to_string(),
         name: "Linux 主控端".to_string(),
         seconds: 5,
+        video: true,
         ..Default::default()
     };
     let mut args = std::env::args().skip(1);
@@ -85,14 +105,18 @@ fn parse_args() -> Result<Cli> {
             "--headless" => cli.headless = true,
             "--seconds" => cli.seconds = next("--seconds")?.parse()?,
             "--save-frame" => cli.save_frame = Some(PathBuf::from(next("--save-frame")?)),
+            "--no-video" => cli.video = false,
+            "--identity" => cli.identity_path = Some(PathBuf::from(next("--identity")?)),
+            "--pairing" => cli.pairing_path = Some(PathBuf::from(next("--pairing")?)),
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-linux-controller --url ws://<IP>:<端口>/ws --device-id MZ-LINUX --password 123456 [--name 名称]"
+                    "用法: mz-linux-controller --url ws://<IP>:<端口>/ws --device-id MZ-LINUX --password 123456 [--name 名称] [--no-video] [--identity 身份文件] [--pairing 配对记录文件]"
                 );
-                println!("      mz-linux-controller --host <IP> [--port 8080] --password 123456 --headless --seconds 5 [--save-frame frame.jpg]");
+                println!("      mz-linux-controller --host <IP> [--port 8080] --password 123456 --headless --seconds 5 [--save-frame frame.jpg] [--no-video]");
                 println!(
                     "图形界面需要 X11/Xorg 会话（DISPLAY 可用）；主控端按键通过 X11 keysym 发送。"
                 );
+                println!("默认 offer 携带 recvonly 视频段，优先接收 H.264 视频轨（OpenH264 解码）并回退 JPEG；--no-video 仅用 JPEG DataChannel。");
                 std::process::exit(0);
             }
             other => bail!("未知参数: {other}（使用 --help 查看用法）"),
@@ -120,6 +144,7 @@ async fn run_headless(
         connection.peer_name, connection.session_id
     );
     let mut frames = connection.frames();
+    let mut stats_rx = connection.stats();
     let _ = frames.borrow_and_update();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds.max(1));
     let mut frame_count: u32 = 0;
@@ -139,25 +164,39 @@ async fn run_headless(
                         last_seq = Some(frame.seq);
                         frame_count += 1;
                         if frame_count == 1 {
-                            let image = decode_jpeg(&frame.jpeg)
-                                .context("首帧 JPEG 解码失败")?;
+                            let source = if frame.is_video() { "H.264 视频轨" } else { "JPEG DataChannel" };
+                            let image = frame.to_rgb().context("首帧解码失败")?;
                             println!(
-                                "首帧 seq={} 编码尺寸={}x{} 解码尺寸={}x{} JPEG={} 字节",
+                                "首帧 seq={} 来源={} 解码尺寸={}x{} 载荷={} 字节",
                                 frame.seq,
-                                frame.width,
-                                frame.height,
+                                source,
                                 image.width,
                                 image.height,
-                                frame.jpeg.len()
+                                frame.encoded_size()
                             );
                         }
                         last_frame = Some(frame);
                     }
                 }
             }
+            changed = stats_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let _ = stats_rx.borrow_and_update();
+            }
         }
     }
 
+    let stats = *stats_rx.borrow();
+    println!(
+        "HUD 统计: 模式={} fps≈{:.1} kbps≈{} rtt≈{}ms 总帧数={}",
+        if stats.video { "H.264" } else { "JPEG" },
+        stats.fps,
+        stats.kbps,
+        stats.rtt_ms,
+        stats.frames
+    );
     connection.close().await;
     if frame_count == 0 {
         bail!("在 {seconds} 秒内未收到任何画面帧");
@@ -165,8 +204,8 @@ async fn run_headless(
     println!("headless 验证完成: 共收到 {frame_count} 帧");
     if let Some(path) = save_frame {
         let frame = last_frame.ok_or_else(|| anyhow!("没有可保存的帧"))?;
-        std::fs::write(path, frame.jpeg.as_slice())
-            .with_context(|| format!("保存帧失败: {}", path.display()))?;
+        let jpeg = frame.encode_jpeg(85)?;
+        std::fs::write(path, jpeg).context("保存帧失败")?;
         println!("已保存最后一帧: {}", path.display());
     }
     Ok(())
@@ -198,13 +237,24 @@ async fn run_gui(options: LinuxControllerOptions) -> Result<()> {
         connection.peer_name, connection.session_id
     );
     let mut frames = connection.frames();
+    let mut stats_rx = connection.stats();
     let first = wait_first_frame(&mut frames, Duration::from_secs(15)).await?;
     let first_seq = first.seq;
-    let first_jpeg = first.jpeg.clone();
-    let first_image = tokio::task::spawn_blocking(move || decode_jpeg(&first_jpeg)).await??;
+    let first_is_video = first.is_video();
+    let first_source = if first_is_video { "H.264 视频轨" } else { "JPEG DataChannel" };
+    let first_image =
+        tokio::task::spawn_blocking(move || first.to_rgb()).await??;
+    println!(
+        "首帧已解码: 来源={} {}x{}",
+        first_source, first_image.width, first_image.height
+    );
     let mut remote_dims = (first_image.width as usize, first_image.height as usize);
     let mut remote_buf = rgb_to_u32(&first_image.data);
     let mut current_seq = first_seq;
+    let mut current_stats = ControllerStats {
+        video: first_is_video,
+        ..ControllerStats::default()
+    };
 
     let title = format!("猫爪远程 · Linux 主控端 [{}]", connection.peer_name);
     let mut window = Window::new(
@@ -246,18 +296,21 @@ async fn run_gui(options: LinuxControllerOptions) -> Result<()> {
                 last_frame_at = tokio::time::Instant::now();
                 if frame.seq != current_seq {
                     let seq = frame.seq;
-                    let jpeg = frame.jpeg.clone();
-                    match tokio::task::spawn_blocking(move || decode_jpeg(&jpeg)).await {
+                    let frame_clone = frame.clone();
+                    match tokio::task::spawn_blocking(move || frame_clone.to_rgb()).await {
                         Ok(Ok(image)) => {
                             remote_dims = (image.width as usize, image.height as usize);
                             remote_buf = rgb_to_u32(&image.data);
                             current_seq = seq;
                         }
-                        Ok(Err(err)) => tracing::warn!(%err, seq, "解码 JPEG 帧失败"),
-                        Err(err) => tracing::warn!(%err, "JPEG 解码任务异常"),
+                        Ok(Err(err)) => tracing::warn!(%err, seq, "解码远端帧失败"),
+                        Err(err) => tracing::warn!(%err, "远端帧解码任务异常"),
                     }
                 }
             }
+        }
+        if stats_rx.has_changed().unwrap_or(false) {
+            current_stats = *stats_rx.borrow_and_update();
         }
 
         let win_dims = window.get_size();
@@ -269,6 +322,7 @@ async fn run_gui(options: LinuxControllerOptions) -> Result<()> {
             display_buf.resize(display_dims.0 * display_dims.1, 0);
         }
         blit_scaled(&remote_buf, remote_dims, &mut display_buf, display_dims);
+        draw_hud(&mut display_buf, display_dims, current_stats);
         window
             .update_with_buffer(&display_buf, display_dims.0, display_dims.1)
             .context("刷新窗口失败")?;
@@ -359,6 +413,91 @@ fn rgb_to_u32(data: &[u8]) -> Vec<u32> {
         .iter()
         .map(|px| ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32)
         .collect()
+}
+
+/// 在显示缓冲左上角绘制 HUD 文本（`H264 10FPS 726KBPS 2MS`）。
+fn draw_hud(buf: &mut [u32], dims: (usize, usize), stats: ControllerStats) {
+    let (dw, dh) = dims;
+    if dw < 16 || dh < 16 {
+        return;
+    }
+    let text = format!(
+        "{} {:.0}FPS {}KBPS {}MS",
+        if stats.video { "H264" } else { "JPEG" },
+        stats.fps,
+        stats.kbps,
+        stats.rtt_ms
+    );
+    let scale = 2usize;
+    let char_w = 6 * scale;
+    let padding = 5usize;
+    let bar_w = (text.chars().count() * char_w + padding * 2).min(dw);
+    let bar_h = (7 * scale + padding * 2).min(dh);
+    for y in 0..bar_h {
+        for x in 0..bar_w {
+            let idx = y * dw + x;
+            let p = buf[idx];
+            let (r, g, b) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+            let nr = (r * 30) / 100;
+            let ng = (g * 30) / 100;
+            let nb = (b * 30) / 100;
+            buf[idx] = (nr << 16) | (ng << 8) | nb;
+        }
+    }
+    let mut pen_x = padding;
+    let pen_y = padding;
+    for ch in text.chars() {
+        if let Some(rows) = glyph5x7(ch) {
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (1 << (4 - col)) != 0 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                let x = pen_x + col * scale + sx;
+                                let y = pen_y + row * scale + sy;
+                                if x < bar_w && y < bar_h {
+                                    buf[y * dw + x] = 0x00F2F6FF;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pen_x += char_w;
+        if pen_x >= bar_w {
+            break;
+        }
+    }
+}
+
+/// 5×7 点阵字体（仅包含 HUD 所需大写字母与数字）。
+fn glyph5x7(ch: char) -> Option<[u8; 7]> {
+    let rows = match ch {
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        ' ' => [0; 7],
+        _ => return None,
+    };
+    Some(rows)
 }
 
 fn blit_scaled(src: &[u32], src_dims: (usize, usize), dst: &mut [u32], dst_dims: (usize, usize)) {

@@ -1,0 +1,45 @@
+PC 前端接入真实 FFI 会话（T4.3 阶段一）+ Flutter 键鼠采集→FFI 注入（T4.4）验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `apps/desktop/lib/state/app_state.dart`（修改）：
+  * `AppState` 新增可选 `NativeBridge? nativeBridge`（`nativeAvailable` getter）；`main()` 启动时仅在 `locateNativeLibrary()` 找到动态库时尝试 `NativeBridge.load()`，失败/未找到则回退模拟模式。
+  * 域名/IP 直连在拥有 `nativeBridge` 时走真实 Rust FFI 会话：`tryDirectConnect(rawAddress, deviceId, password)` 校验地址/设备码/密码后解析 A/AAAA 与探测证书指纹；TOFU 命中直接、首次确认弹窗确认「信任并连接」后，调用 `_startNativeDirectSession` 构造 `FfiConnectRequest { wsUrl: endpoint.url, deviceId, password, controllerName: "猫爪远程 PC 主控", enableVideo: false, enableAudio: false, tlsFingerprint: fingerprint }` 并启动 `NativeSessionConnection`（密码仅在内存中保留至确认弹窗完成，取消/错误/断开即清除）。
+  * 事件映射：`connecting` → 复用连接遮罩步骤；`connected` → 关闭遮罩、进入会话、记录 `nativeSasCode`/`nativePeerTrusted`、初始化真实诊断（路径/候选/IP 族/编解码：JPEG 回退 (DataChannel) 或 H.264 (FFI)）并开始会话计时；`info` → 状态提示；`frame` → 通过 `readLatestFrame()` 读取最新帧，JPEG 写入 `nativeFrameBytes` 并以帧宽高更新诊断分辨率，`h264` 不直接显示原始码流而是提示「收到 H.264 视频帧（解码/纹理渲染待后续）」；`stats` → 更新 RTT/码率/fps/丢包；`error` → 退出遮罩并在连接页显示错误与 Toast；`closed` → 清理帧/会话状态，若已建立会话则记录历史、退回连接页并提示断开原因。
+  * `disconnect()`/`dispose()` 取消事件订阅并通过 `NativeSessionConnection.close()` 发送关闭，清理帧与直连待确认状态；模拟模式 `startConnect` 保持原四步握手（未加载动态库/设备码模式仍为模拟）。
+  * T4.4 输入 API：`sendNativePointerMove(x, y)`（归一化 0–1）、`sendNativeMouseButton(button, down)`（1 左/2 中/3 右）、`sendNativeWheel(dx, dy)`、`sendNativeKey(keysym, down)`，均经 `NativeSessionConnection.sendInput` → FFI `send_input` → 控制 DataChannel。
+- `apps/desktop/lib/pages/devices_page.dart`（修改）：直连模式新增「被控端设备码」输入框（默认预填当前设备码，用于真实直连 `target_device_id`），直连表单为 3 个字段（主机地址、被控端设备码、临时密码）。
+- `apps/desktop/lib/widgets/native_remote_view.dart`（新建）：
+  * `NativeRemoteView`：真实 FFI 会话画面组件——JPEG 帧通过 `Image.memory`（`gaplessPlayback: true`、低滤波质量）按 `fitMode`（适应窗口保持比例居中留黑边 / 铺满窗口）显示；无帧时显示「已连接，等待首帧…」/状态提示与 SAS 摘要；右上角徽标 `Rust FFI · JPEG #seq · 宽×高 · 适应窗口/铺满窗口`；H.264 提示条。
+  * T4.4 键鼠采集：`Listener` 采集悬停/移动/按下/抬起/滚轮，按实际内容区域换算归一化坐标发送鼠标移动、左/中/右键、滚轮；`Focus` 采集键盘 `KeyDownEvent`/`KeyUpEvent` 并通过 `keysymForKeyboardEvent` 映射为 X11 keysym（ASCII 可打印字符（大写字母归一为小写 keysym 配显式 Shift 事件）、Escape/Tab/Enter/Backspace/Delete/Insert/Home/End/PageUp/PageDown/方向键/Shift/Ctrl/Alt/Meta/F1–F12；与 Windows 被控端 `keysym_to_vk` 约定对应）。
+- `apps/desktop/lib/pages/session_page.dart`（修改）：`nativeSessionActive` 时以 `NativeRemoteView` 替代 `RemoteDesktopMock`；顶部状态条设备地址在原生会话显示直连解析首选 IP，其余沿用诊断/显示器/全屏/适配工具栏。
+- `apps/desktop/lib/main.dart`（修改）：`main()` 异步尝试加载 `NativeBridge`（动态库存在才加载，失败回退模拟）并注入 `AppState`。
+- `apps/desktop/test/native_session_test.dart`（新建）：3 项 widget 测试（真实 FFI 直连会话事件/帧/统计/鼠标/键盘/断开；连接错误返回连接页；异常断开记录历史）。
+- `apps/desktop/test/widget_test.dart`（修改）：T4.7 直连表单测试适配 3 字段（主机地址、被控端设备码、临时密码）。
+
+二、验证（Windows，2026-12-24，apps/desktop，Flutter SDK `C:\flutter`）
+- `MZ_FFI_LIB_PATH=C:\Users\Administrator\Downloads\mzremote\cargo-target\debug\mz_ffi.dll`：
+  * `flutter analyze`：
+    ```
+    Analyzing desktop...
+    No issues found! (ran in 5.9s)
+    ```
+  * `flutter test --reporter expanded`：
+    ```
+    00:03 +20: All tests passed!
+    ```
+    共 20 项：7 项 `direct_endpoint_test.dart`（T4.7）+ 3 项 `native_bridge_test.dart`（T4.2，含真实 `mz_ffi.dll` 加载冒烟 `FFI_BRIDGE_OK ...`）+ 3 项 `native_session_test.dart`（本轮）+ 7 项 `widget_test.dart`（T4.5–T4.7 回归）。
+  * 新增测试覆盖：
+    - `真实 FFI 直连会话：事件、画面帧、统计、鼠标/键盘输入与断开`：注入 fake `NativeSessionTransport` 的 `AppState(nativeBridge: ...)`；直连表单填地址/设备码 `MZ-FFI-1`/密码并确认指纹 → 断言 `FfiConnectRequest` 的 `wsUrl/deviceId/password/tlsFingerprint/enableVideo=false/enableAudio=false`；发送 `connected` 事件（SAS `654321`）→ 进入会话、顶部显示 `MZ-FFI-1 · 10.0.0.110`、等待首帧；设置 JPEG 帧并发送 `frame` 事件 → 状态 `nativeFrameSeq=1`、`Image` 显示、诊断分辨率 `640×360`、徽标 `Rust FFI · JPEG #1 · 640×360 · 适应窗口`；发送 `stats` 事件 → 顶部 `18 ms`、`640×360 · 8 fps`、`codec=JPEG 回退 (DataChannel)`、`bitrateKbps=3200`；点击画面中心 → 发送 `mouse_move` 与 `mouse_button(1, down=true/false)`；键盘 `A`/`Escape` 按下抬起 → 发送 4 个 `key` 事件（0x0061/0xff1b）；`sendNativeWheel(0,1)` 与右键 down 进入输入流；点击「断开」→ fake `closeSession('native-1')` 被调用并回到连接页、清理帧状态。
+    - `真实 FFI 连接错误与异常断开返回连接页并提示`：发送 `error` + `closed` 事件 → 连接遮罩消失、返回连接页、内联显示「用户名或密码错误」。
+    - `真实 FFI 会话异常断开后记录历史并回到连接页`：连接后发送 `closed(connection_lost)` → 返回连接页、历史首条 `MZ-FFI-1` 状态「已结束」、Toast「会话已断开：connection_lost」。
+- 回归：T4.2 Rust `cargo test -p mz-ffi` 仍为 3 passed（Windows 与 Debian；本轮未改 Rust 代码）；依赖检查无变化（`cargo deny` 通过、`cargo audit` 401 依赖 0 漏洞）。
+
+三、未执行项与说明
+- 本轮完成 **T4.3 阶段一（真实 FFI 会话接入 + JPEG 回退帧软件显示）** 与 **T4.4（Flutter 键鼠采集 → FFI → Rust 注入）**：
+  * PC 前端在动态库可用且使用「域名/IP 直连」时连接真实被控端（`enableVideo=false`，被控端走 JPEG over DataChannel 回退）；设备码模式与未加载动态库时仍走原有模拟握手。
+  * `FfiFrame` 仍是 `read_latest_frame` 拷贝最新帧字节 + 帧序号缓冲区句柄，**未实现 H.264 解码、共享内存/平台纹理（Windows D3D11VA 共享纹理、Linux 软件纹理）与 Flutter 纹理组件**；`enableVideo=true` 时 Rust 仅提供 H.264 Annex-B 原始访问单元，前端提示待后续，未显示画面。
+  * JPEG 显示使用 Flutter `Image.memory` 软件解码（非平台纹理），帧数据经 FFI 拷贝，未做帧率/延迟/大分辨率性能基准；Dart 侧真实会话端到端仅用 fake transport 测试，真实 Rust 会话路径在 `mz-ffi` 集成测试中覆盖（真实 `mz_ffi.dll` 加载冒烟通过）。
+  * 键盘映射覆盖 ASCII 可打印字符与常用特殊键，**未支持** IME/中文输入、Unicode、CapsLock 状态同步、小键盘完整映射、系统级快捷键与 Ctrl+Alt+Del（Windows 安全注意序列无法被应用捕获/注入，UAC/锁屏见 T3.8 L13）；鼠标仅绝对坐标模式，未实现相对指针/多指手势/拖拽锁；真实远端多显示器枚举与 OS 级窗口全屏仍为前端演示/待 FFI 窗口控制。
+  * TOFU 信任记录仍仅保存在 Flutter 进程内存（未持久化）；Flutter runner 尚未自动构建/打包 `mz_ffi`（需 `cargo build -p mz-ffi` + 动态库放可执行文件同目录或 `MZ_FFI_LIB_PATH`）；`flutter build windows` 仍受本机 VS 工具链识别限制未验证。
+- 残余风险见 `docs/security-review.md` L16。

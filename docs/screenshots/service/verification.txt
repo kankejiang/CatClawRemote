@@ -1,0 +1,108 @@
+T3.8 Windows Service（SYSTEM）+ 会话内 Agent 验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `crates/mz-win-core/Cargo.toml`：`windows-sys 0.61.2` 新增 features `Win32_Security`、`Win32_Security_Cryptography`、`Win32_System_Environment`、`Win32_System_RemoteDesktop`、`Win32_System_Services`、`Win32_System_Threading`（同一 0.61.2 crate，无新增第三方依赖）。
+- `crates/mz-win-core/src/service.rs`（新建）：
+  * 常量与路径：`DEFAULT_SERVICE_NAME = "CatClawRemoteHost"`、`DEFAULT_SERVICE_DISPLAY_NAME`、`SERVICE_DESCRIPTION`、`SERVICE_PASSWORD_ENV = "MZ_HOST_PASSWORD"`；`default_service_config_path()`（`%ProgramData%\CatClawRemote\service.json`）、`default_service_log_path()`（`%ProgramData%\CatClawRemote\logs\service.log`）、`default_agent_log_path()`（`%LOCALAPPDATA%\CatClawRemote\logs\agent.log`）。
+  * `ServiceConfig { agent_args, password_dpapi }`：`new(agent_args, password)` 校验密码非空/无 NUL、拒绝 `--service`/`--agent`/`--install-service`/`--uninstall-service`/`--service-status`/`--service-name`/`--service-config`/`--password` 等控制参数；使用 DPAPI `CryptProtectData`（`CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN`）加密密码；`password()` 解密；`save/load` 临时文件 + 原子替换；`Debug` 将 `password_dpapi` 脱敏为 `<redacted>`；`restrict_service_config_permissions(path)` 调用 `icacls /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F`（仅 SYSTEM 与 Administrators 完全控制）。
+  * 命令行助手：`quote_windows_arg`（按 Windows 命令行解析规则引用空格/制表符/引号/反斜杠）、`build_agent_command_line`（`"<exe>" --agent <args...>`）、`build_service_image_path`（`"<exe>" --service --service-name ... --service-config ...`）；`inject_env_var_block`（向 `CreateEnvironmentBlock` 环境块注入/替换 `MZ_HOST_PASSWORD`，去重并按大小写不敏感排序、校验 NUL）。
+  * SCM 管理：`install_service`（`OpenSCManagerW(SC_MANAGER_ALL_ACCESS)` → `CreateServiceW`：`SERVICE_WIN32_OWN_PROCESS`、`SERVICE_AUTO_START`、`SERVICE_ERROR_NORMAL`、LocalSystem；`ChangeServiceConfig2W(SERVICE_CONFIG_DESCRIPTION)`；服务已存在返回明确错误）、`uninstall_service`（`OpenServiceW(SERVICE_STOP|SERVICE_QUERY_STATUS|DELETE)` → `ControlService(STOP)` → 等待 STOPPED → `DeleteService` → 等待服务项消失）、`start_service`（`StartServiceW`，已运行视为成功，等待 RUNNING 15 秒，失败显示退出码）、`service_status`（`QueryServiceStatusEx(SC_STATUS_PROCESS_INFO)` 返回 `ServiceStatus { state, exit_code, service_exit_code, pid }` 与 `state_label`）。
+  * WTS 会话：`enumerate_wts_sessions()`（`WTSEnumerateSessionsW` + `WTSFreeMemory`，提取 SessionId/工作站名/State）、`active_console_session_id()`、`select_agent_sessions(sessions, active_console)`（选择 `WTSActive` 会话及活动控制台的 `WTSConnected` 预登录会话；排除会话 0；活动控制台优先；按 ID 排序去重）；`current_target_sessions()`。
+  * Agent 启动：`desired_identity(session_id)`（`WTSQueryUserToken` 成功 → `User`，失败 → `SystemFallback`）；`User` 路径复制用户令牌（`DuplicateTokenEx`，`SecurityImpersonation`/`TokenPrimary`）并在 `winsta0\default` 桌面启动；`SystemFallback`（登录界面/无用户令牌）复制服务 SYSTEM 令牌、`SetTokenInformation(TokenSessionId=目标会话)` 并在 `winsta0\Winlogon` 桌面启动；`CreateEnvironmentBlock` + 注入密码环境变量；`CreateProcessAsUserW`（`CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW`）；启动前尝试启用 `SeTcbPrivilege`/`SeAssignPrimaryTokenPrivilege`/`SeIncreaseQuotaPrivilege`；关闭线程句柄并持有进程句柄。
+  * 监督器：`SupervisorState::step` 每 250ms 枚举目标会话：会话不再活跃或登录身份变化（User↔SystemFallback）时终止并重建 Agent；`WaitForSingleObject(handle, 0) == WAIT_OBJECT_0` 检测退出并读取 `GetExitCodeProcess`；退出或启动失败按 `2s → 4s → 8s → 16s → 30s` 指数退避（稳定运行 ≥30s 重置失败计数）；`shutdown` 在服务停止时 `TerminateProcess` + 等待 3 秒并关闭全部句柄。
+  * 服务控制：`run_service_dispatcher(service_name, config_path)` → `StartServiceCtrlDispatcherW`（直接终端运行返回 1063 友好提示）；`service_main` 注册 `RegisterServiceCtrlHandlerExW`、报告 `START_PENDING` → 加载配置/解密密码 → `RUNNING`（接受 STOP|SHUTDOWN）→ 运行监督器 → `STOPPED`（异常时 `ERROR_SERVICE_SPECIFIC_ERROR`/1）；控制处理器响应 STOP/SHUTDOWN（置原子停止标志并报告 `STOP_PENDING`）与 INTERROGATE；日志记录服务进入运行、监督器启动、Agent 启动（session/pid/identity/desktop）、退出与退避、服务停止终止 Agent。
+- `crates/mz-win-core/src/lib.rs`：导出 `pub mod service` 及公共项，模块文档补充服务化说明。
+- `crates/mz-host/Cargo.toml`：显式依赖已有 `tracing = "0.1.45"`（供服务/Agent 文件日志与运行日志）。
+- `crates/mz-host/src/main.rs`：
+  * 参数新增 `--install-service`、`--uninstall-service`、`--service-status`、`--service`、`--agent`、`--service-name`（默认 `CatClawRemoteHost`）、`--service-config`；解析时同步收集普通主机参数到 `agent_args` 并剔除 `--password`；控制参数互斥与 `--agent` 组合校验。
+  * `--install-service`：要求显式 `--auto-accept`（服务后台无终端确认）；可自动生成 6 位一次性密码并打印；写入 `ServiceConfig`、限制配置 ACL、`install_service`、`start_service`；失败时提示 `--uninstall-service` 与服务日志路径。
+  * `--uninstall-service` / `--service-status`：输出中文状态/PID/退出码。
+  * `--service`：`init_file_logging(%ProgramData%\CatClawRemote\logs\service.log)` 后调用 `run_service_dispatcher`，在枚举显示器之前分支（Session 0 无交互桌面也可启动）。
+  * `--agent`：`init_file_logging(%LOCALAPPDATA%\CatClawRemote\logs\agent.log)`；未传 `--password` 时从 `MZ_HOST_PASSWORD` 读取并立即 `remove_var`；抑制控制台 `println`（无控制台窗口不会因无效 stdout panic）；启动后记录设备码/信令地址/直连/文件/音频状态；无控制台 Ctrl+C 注册失败时 `pending` 等待服务终止。
+  * 日志初始化拆分为 `init_console_logging`（普通模式）与 `init_file_logging`（服务/Agent 追加文件、无 ANSI、`RUST_LOG` 默认 info）；`--help` 帮助新增服务/Agent 参数与用法。
+
+二、单元测试与静态检查（Windows，2026-12-24，cargo 1.100.1，dev profile）
+- `cargo test -p mz-win-core --lib service::`：
+  ```
+  test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out
+  ```
+  覆盖：`service_config_roundtrip_and_debug_redacts_password`（DPAPI 机器作用域加密/解密、保存/加载、配置文件无明文密码、Debug 脱敏）、`service_config_rejects_control_args_and_empty_password`、`quotes_windows_arguments_per_command_line_rules`、`builds_agent_command_line_and_service_image_path`、`injects_password_into_environment_block`（注入/替换/双 NUL/非法输入）、`selects_active_and_console_connected_sessions`（排除服务会话 0、活动控制台优先、仅活跃/控制台预登录选择）、`backoff_duration_grows_and_caps`、`maps_service_states_to_labels`、`enumerates_wts_sessions_and_active_console`。
+- `cargo test -p mz-win-core --lib -- --skip capture::tests --skip mouse_move_updates_cursor_position`：
+  ```
+  test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out
+  ```
+- 完整 `cargo test -p mz-win-core --lib`：35 passed / 4 failed；失败项仍为断开 RDP 会话下无交互桌面导致的环境限制（`capture::tests` 3 项 BitBlt 截屏失败、`input::tests::mouse_move_updates_cursor_position` GetCursorPos 失败）。
+- 回归：`cargo test -p mz-core --lib` → 55 passed；`cargo test -p mz-lan` → lib 22 + `audio_flow` 2 + `file_transfer_flow` 2 + `lan_flow` 9 passed。
+- `cargo clippy -p mz-core -p mz-lan -p mz-win-core -p mz-host --all-targets -- -D warnings` → 通过（exit 0）。
+- `cargo build -p mz-host` → 成功（exit 0）。
+
+三、CLI 参数校验与错误路径（2026-12-24）
+- `mz-host.exe --help` 包含 `[--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]` 与对应中文说明。
+- `mz-host.exe --install-service --password 123456 --service-config <临时路径>`（未加 `--auto-accept`）→ 退出码 1，输出 `Error: Windows 服务在后台运行且无终端交互确认界面，请显式添加 --auto-accept（仅受信环境）`。
+- `mz-host.exe --service-status --service-name CatClawRemoteHostDefinitelyMissing` → 退出码 1，输出 `Error: Windows 服务 CatClawRemoteHostDefinitelyMissing 不存在`。
+- `mz-host.exe --service` 直接终端运行 → 退出码 1，输出 `Error: 无法连接 Windows 服务控制管理器（请用 --install-service 安装并通过 SCM 启动，不能直接在终端运行 --service）: 服务进程无法连接到服务控制器上。 (os error 1063)`。
+
+四、SCM 安装/自动启动/Agent 启动/停止/卸载实测（Windows 10.0.0.110，管理员高完整性会话）
+测试使用临时服务名与临时配置，并在每轮 `finally` 中停止/删除服务与清理临时目录；未安装遗留服务。
+
+1) 主流程（服务名 `CatClawRemoteHostSmoke`，端口 `127.0.0.1:18085`，`--device-id MZ-SVC-SMOKE --password 123456 --auto-accept`）
+- `mz-host.exe --install-service ...` 输出：
+  ```
+  Windows 服务已安装: CatClawRemoteHostSmoke（自动启动，LocalSystem）
+  服务配置: C:\Users\ADMINI~1\AppData\Local\Temp\1\mz-service-smoke\service.json
+  Windows 服务已启动: CatClawRemoteHostSmoke
+  ```
+- `--service-status` 输出：`状态=RUNNING PID=22288 退出码=0x00000000 服务退出码=0`。
+- 服务配置文件为 JSON：`agent_args` 含 `--bind 127.0.0.1:18085 --device-id MZ-SVC-SMOKE --name 服务测试主机 --auto-accept --identity ... --pairing ...`（**不含 `--password`**）；`password_dpapi` 为 DPAPI 机器作用域密文（无明文 `123456`）；安装时 `icacls` 限制 ACL 成功。
+- `%ProgramData%\CatClawRemote\logs\service.log`：
+  ```
+  INFO Windows 服务已进入运行状态 config=...\mz-service-smoke\service.json
+  INFO Windows 服务监督器已启动 exe=...\debug\mz-host.exe agent_args_count=11
+  INFO 已启动会话 Agent session_id=2 pid=19852 identity=SystemFallback desktop="winsta0\\Winlogon"
+  ```
+- `Get-CimInstance Win32_Process`：服务进程 SessionId=0（LocalSystem），Agent 进程 SessionId=2，命令行 `mz-host.exe --agent --bind 127.0.0.1:18085 ...`（无 `--password`）。
+- Agent 日志（SYSTEM 配置目录 `C:\Windows\System32\config\systemprofile\AppData\Local\CatClawRemote\logs\agent.log`）：
+  ```
+  WARN Windows.Graphics.Capture 初始化失败，回退 GDI 截屏 ... 1024x768 ...
+  INFO 屏幕捕获后端: GDI BitBlt ... width=1024 height=768
+  INFO 主机已注册到局域网网关，等待主控连接 device_id=MZ-SVC-SMOKE ...
+  INFO Windows 服务 Agent 已启动（由服务监督器管理） device_id=MZ-SVC-SMOKE lan_ws_url=ws://10.0.0.110:18085/ws ...
+  INFO Windows 被控端就绪 ... screen="1024x768" ... capture="gdi" ...
+  ```
+- `Get-NetTCPConnection -LocalPort 18085`：`127.0.0.1:18085 LISTEN` 与 `ESTABLISHED` 归属 Agent PID 19852。
+- `mz-host.exe --uninstall-service --service-name CatClawRemoteHostSmoke` 输出 `Windows 服务已停止并删除: CatClawRemoteHostSmoke`；服务日志追加 `INFO 服务停止，终止会话 Agent session_id=2 pid=19852`、`INFO Windows 服务监督器已停止`；随后 `sc query` 返回 1060（服务不存在），无残留 `mz-host.exe` 进程、18085 端口释放、临时目录已清理。
+
+2) Agent 失败退避与恢复（服务名 `CatClawRemoteHostSmoke2`，端口 `127.0.0.1:18086` 先由临时 `TcpListener` 占用，5 秒后释放）
+- 服务日志：
+  ```
+  22:10:30.639 INFO 已启动会话 Agent session_id=2 pid=348 identity=SystemFallback desktop="winsta0\\Winlogon"
+  22:10:30.904 WARN 会话 Agent 已退出，将按退避重启 session_id=2 pid=348 exit_code=1 stable=false backoff_secs=2
+  22:10:32.952 INFO 已启动会话 Agent session_id=2 pid=9284 identity=SystemFallback desktop="winsta0\\Winlogon"
+  22:10:33.208 WARN 会话 Agent 已退出，将按退避重启 session_id=2 pid=9284 exit_code=1 stable=false backoff_secs=4
+  22:10:37.286 INFO 已启动会话 Agent session_id=2 pid=17008 identity=SystemFallback desktop="winsta0\\Winlogon"
+  ```
+- 释放占用后第 3 次启动成功：服务仍 `RUNNING PID=24256`，Agent PID 17008（SessionId=2）监听/建立 `127.0.0.1:18086`；随后 `--uninstall-service` 正常停止并删除。
+
+3) 重新构建后的最终冒烟（服务名 `CatClawRemoteHostSmokeFinal`，端口 `127.0.0.1:18087`，`--device-id MZ-SVC-FINAL`）
+- 安装/启动/查询：`状态=RUNNING PID=21428`；服务日志：
+  ```
+  INFO Windows 服务已进入运行状态 config=...\mz-service-smoke-final\service.json
+  INFO Windows 服务监督器已启动 exe=...\debug\mz-host.exe agent_args_count=11
+  INFO 已启动会话 Agent session_id=2 pid=24224 identity=SystemFallback desktop="winsta0\\Winlogon"
+  ```
+- Agent 日志：`Windows 服务 Agent 已启动 ... device_id=MZ-SVC-FINAL lan_ws_url=ws://10.0.0.110:18087/ws`、`Windows 被控端就绪 ... capture="gdi"`；进程列表显示 Agent PID 24224 SessionId=2；`--uninstall-service` 清理完成。
+
+五、许可与漏洞检查（2026-12-24）
+- 未新增第三方 crate（`windows-sys` 仅增加 feature；`mz-host` 显式依赖已在依赖树中的 `tracing 0.1.45`）。
+- `cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）。
+- `cargo audit` → 扫描 **375** 个 crate 依赖，0 漏洞（exit 0）。
+
+六、Debian 回归（2026-12-24，10.0.0.108）
+- 同步源码后 `cargo check -p mz-win-core` 通过（非 Windows 下 `service` 模块不编译，仅有既有 `mz-lan` 未使用依赖告警）；`cargo test -p mz-core --lib` → 55 passed；`cargo test -p mz-lan` → lib 22 + `audio_flow` 2 + `file_transfer_flow` 2 + `lan_flow` 9 passed。
+
+七、限制与未验证项
+- 当前环境「活动控制台会话」为已连接但无用户登录的登录界面会话（Session 2，`tty` 控制台 1024×768），因此实测覆盖的是 `SystemFallback` 路径（复制 SYSTEM 令牌 + 设置 `TokenSessionId` + `winsta0\Winlogon` 桌面）：服务成功在 Session 2 启动 Agent、以 GDI 捕获 1024×768 并完成信令注册与端口监听；但**未从主控端实际连接并验证登录界面画面/输入**，也**未验证**已登录用户会话的 `User` 路径（`WTSQueryUserToken` + `winsta0\default`）——该路径按标准 API 实现并编译通过，需在存在已登录交互用户会话的机器上实测。
+- UAC 安全桌面（consent.exe）与已登录用户锁屏桌面（桌面切换为 Winlogon 但 `WTSQueryUserToken` 仍可用）尚未实现自动桌面切换/uiAccess 签名 Agent 或专项注入，因此「锁屏/UAC 远程输入」未闭环；见 `docs/security-review.md` L13。
+- 服务停止时使用 `TerminateProcess` 终止 Agent（非优雅会话结束）；未配置 SCM 服务失败自动重启策略（`sc failure`）；服务配置/日志在 `--uninstall-service` 后保留；日志无轮转；服务默认使用 `--install-service` 时捕获的参数，若使用默认 `%LOCALAPPDATA%` 路径，已登录用户 Agent 与 SYSTEM 登录界面 Agent 的身份/配对/证书目录可能不同，服务部署应显式传入 `--identity`、`--pairing`、`--tls-cert-dir` 等共享路径（冒烟测试已显式传入临时身份/配对路径）。
+- 运行时日志不包含密码；服务配置含 DPAPI 机器作用域密文并限制为 SYSTEM/Administrators 完全控制；同机管理员仍可解密；见 `docs/security-review.md` §5.13。

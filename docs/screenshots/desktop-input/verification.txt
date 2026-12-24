@@ -1,0 +1,43 @@
+PC 主控端键鼠输入完善（T4.4）：扩展功能键、小键盘、Unicode 字符、相对指针与快捷键说明验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- Flutter 主控端（`apps/desktop/lib/widgets/native_remote_view.dart`）：
+  * `_x11SpecialKeys` 扩展：F13–F24（0xffca–0xffd5）、CapsLock（0xffe5）、NumLock（0xff7f）、ScrollLock（0xff14）、PrintScreen（0xff61）、Pause（0xff13）、ContextMenu（0xff67）、数字小键盘 0–9（0xffb0–0xffb9）与 `+ - * / .`（0xffab/0xffad/0xffaa/0xffaf/0xffae），保留既有方向键/编辑键/修饰键/F1–F12。
+  * `keysymForKeyboardEvent` 支持 Unicode 字符：单码点非 ASCII 字符发送 X11 Unicode keysym（`0x01000000 + 码点`，含代理对 emoji 的码点）；ASCII 保持大写字母归一为小写 keysym + 显式 Shift 的既有行为；多码点组合字符忽略。
+  * 相对指针模式：`Listener` 在 `state.relativePointer` 为真时按 `event.delta / 内容区域尺寸` 调用 `sendNativePointerMoveRelative` 累加远端归一化坐标（不再按绝对点击位置跳转），指针按下/抬起不再触发绝对定位；绝对模式保持不变。
+- 主控端状态与界面（`app_state.dart`、`pages/session_page.dart`、`widgets/overlays.dart`）：
+  * `AppState.relativePointer`（会话级开关，重置/断开/新会话时清零）+ `toggleRelativePointer()`（开启时远端指针重置到 0.5/0.5 并在真实会话发送一次 mouse_move）+ `sendNativePointerMoveRelative(dx, dy)`（累加并钳位 0–1）。
+  * 会话底部工具栏新增「相对指针/绝对指针」切换按钮（带提示）与「快捷键」按钮；`showShortcutHelpDialog` 弹窗列出鼠标/键盘/功能键/锁定与小键盘/安全注意（Ctrl+Alt+Del 无法捕获注入、锁屏/UAC 见 T3.8）/尚未支持（IME 组合输入、多指手势、剪贴板文本同步、文件入口）。
+- Windows 被控端输入注入（`crates/mz-win-core/src/input.rs`）：
+  * `keysym_to_vk` 新增 CapsLock（VK_CAPITAL）、NumLock（VK_NUMLOCK）、ScrollLock（VK_SCROLL）、PrintScreen（VK_SNAPSHOT）、Pause（VK_PAUSE）、ContextMenu（VK_APPS）、小键盘 0–9 与 + - * / .、F13–F24（VK_F13–VK_F24）。
+  * X11 Unicode keysym（`0x01000000–0x0110FFFF`）走 `SendInput` `KEYEVENTF_UNICODE`：`unicode_units_from_keysym` 将码点编码为 UTF-16 码元（支持代理对），按下时逐码元发送 down/up，释放事件忽略；纯函数单测覆盖 BMP、代理对、控制字符与越界值。
+- Linux 被控端输入注入（`crates/mz-linux/src/x11.rs`）：
+  * 连接时扫描键盘映射记录最高位全零空闲 keycode；`apply_input` 对 Unicode keysym 或当前 keymap 未覆盖的 keysym（如 F13–F24）在按下时调用 `inject_keysym_via_spare`：`change_keyboard_mapping` 临时映射该 keycode（保留至下一次不同 keysym，避免客户端按事件 keycode 解析到 NoSymbol），经 XTEST 注入 press/release；`X11Screen::drop` 恢复空闲 keycode 映射；`unicode_codepoint` 解析/校验 Unicode keysym。
+  * 新增纯函数单测 `parses_unicode_keysyms` 与 Xvfb 集成测试 `injects_unicode_keysym_when_display_available`（无 DISPLAY 时跳过；创建焦点窗口断言收到 XTEST KeyPress）。
+- 测试（`apps/desktop/test/native_session_test.dart`）：新增 3 项——扩展键盘映射（CapsLock/NumLock/PrintScreen/小键盘/F13/F24/大小写/Unicode 你/emoji）、相对指针模式（工具栏切换、重置 0.5/0.5 发送、增量累加、钳位 1.0、切回绝对）、快捷键说明弹窗（打开、内容含 Ctrl+Alt+Del/CapsLock/F1–F24、关闭）。
+
+二、验证（Windows，2026-12-24）
+- `cargo test -p mz-win-core input::tests` → **5 passed**（含新增 `maps_extended_keysyms_and_unicode_units`：CapsLock/NumLock/ScrollLock/Print/Pause/Menu/小键盘 0–9 与运算符/F13/F24、Unicode 你→0x4F60、emoji U+1F600→代理对 0xD83D/0xDE00、控制字符与越界拒绝）；`cargo clippy -p mz-win-core --all-targets -- -D warnings` → 通过。
+- `flutter analyze` → `No issues found!`；`flutter test --reporter expanded` → **36 passed**（11 direct + 4 native_bridge + 13 native_session + 8 widget；含真实 `mz_ffi.dll` 加载冒烟 `FFI_BRIDGE_OK`）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- Rust：`DISPLAY=:96 cargo test -p mz-linux --lib` → **7 passed**（含 `x11::tests::injects_unicode_keysym_when_display_available` 在 Xvfb :96 上真实注入 Unicode keysym 到焦点窗口）；`flutter build linux --debug` 成功；`cargo build -p mz-linux --bin mz-linux-host` 成功。
+- 端到端：`mz-linux-host --bind 0.0.0.0:18082 --device-id MZ-KEY-LX --password 123456 ... --auto-accept`，Flutter 应用设置页配置 `ws://127.0.0.1:18082/ws` 后以设备码模式连接（`:97` 远端桌面含 xclock/xeyes/xlogo/xev，`:99` 主控应用），平台纹理正常显示远程画面（截图 `linux-input-session.png`）。
+- 命中 xev 窗口的键盘注入（`DISPLAY=:99 xdotool` 发送）：
+  ```
+  state 0x0,  keycode 66 (keysym 0xffe5, Caps_Lock)
+  state 0x2,  keycode 66 (keysym 0xffe5, Caps_Lock)   # CapsLock 已切换（后续 a → A）
+  state 0x12, keycode 77 (keysym 0xff7f, Num_Lock)
+  state 0x12, keycode 87 (keysym 0xffb1, KP_1)
+  state 0x12, keycode 248 (keysym 0xffca, F13)        # 空闲 keycode 248 临时映射
+  state 0x12, keycode 38 (keysym 0x41, A)             # CapsLock 生效
+  ```
+  被控端日志 `已应用远端输入事件 event="key"` 连续记录；xev 窗口命中前鼠标移动/点击经平台纹理视图正常转发。
+- 相对指针模式：点击工具栏「相对指针」后弹出 Toast「相对指针已开启：移动鼠标按位移增量控制远端」（截图 `linux-input-relative-pointer.png`，按钮变为「绝对指针」）；远端指针初始重置到画面中心 `x:640 y:360`，控制端 `xdotool mousemove_relative -- 20 10` 后远端指针累计移动 `x:640→x:659 y:360→y:369`（按内容区域换算约 +19/+9 像素，首次移动被 X11 合并），再点「绝对指针」恢复绝对定位。
+- 快捷键弹窗：点击工具栏「快捷键」显示弹窗（截图 `linux-input-shortcuts.png`），包含鼠标/键盘/功能键/锁定与小键盘/安全注意/尚未支持 6 行说明，点击「关闭」返回会话；断开后应用日志 `MZ_PLATFORM_TEXTURE unregister`、被控端记录 `会话结束，等待下一个主控端连接`。
+
+四、未执行项与说明
+- 本轮完成 T4.4 输入完善：CapsLock/NumLock/小键盘/F13–F24 等扩展键位映射、Unicode 字符输入（Windows SendInput Unicode / Linux XTEST 空闲键位临时映射）、相对指针模式与快捷键说明弹窗，并在 Linux 真实端到端与 Windows 单测/语法层验证；Windows 端 Unicode/扩展键位 Inject 仅通过纯函数单测与 clippy（未在实际 Windows 桌面按键注入验证）。
+- 仍未做：IME 中文组合输入（候选词上屏需隐藏 TextInput/平台 IME 集成，当前仅支持 Flutter 交付的单码点字符）、多指手势/触控板捏合、剪贴板文本同步、`wss://` 信令真实联调与自动重连、Windows 平台纹理实机验证/D3D11VA 共享纹理、Linux 零拷贝纹理与真实被控端性能基准等。
+- 文档同步：`README.md`、`apps/desktop/README.md`、`crates/mz-linux/README.md`、`docs/privacy.md`、`docs/security-review.md`（§5.21、L16、检查表）、`docs/architecture.md`（§4.5）、`docs/development-plan.md`（§10.36、FD-5）。

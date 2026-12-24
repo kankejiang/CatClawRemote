@@ -1,0 +1,27 @@
+[package]
+name = "mz-ddns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+hickory-proto = { version = "0.26.4", features = ["dnssec-ring"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "query", "http2", "charset", "system-proxy"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "ring"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "signal"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
+
+[dev-dependencies]
+mz-core = { version = "0.1.0", path = "../mz-core" }

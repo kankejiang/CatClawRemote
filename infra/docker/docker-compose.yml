@@ -1,0 +1,43 @@
+# 猫爪远程信令服务 Docker Compose 示例
+# 用法（在仓库根目录）：
+#   docker compose -f infra/docker/docker-compose.yml up -d --build
+# 只把 127.0.0.1:8080 映射到宿主机，由宿主机上的 cloudflared 或同机反向代理暴露为 wss://。
+# 不要把 8080 直接暴露到公网；音视频不经过该服务。
+
+services:
+  signaling:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+    image: mz-signaling:0.1.0
+    restart: unless-stopped
+    environment:
+      SIGNAL_BIND: 0.0.0.0:8080
+      RUST_LOG: info
+      SIGNAL_HOST_PASSWORD_TTL_SECS: "300"
+      SIGNAL_RATE_LIMIT_PER_MIN: "120"
+      SIGNAL_STUN_URLS: "stun:stun.cloudflare.com:3478"
+      # 可选 TURN（coturn use-auth-secret 或 Cloudflare Realtime TURN）：
+      # TURN_URLS: "turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp"
+      # TURN_SHARED_SECRET: "change-me"
+      # TURN_TTL_SECS: "600"
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,84 @@
+LX-9 Linux H.264 视频轨实测（2026-12-24 02:13–02:14，Debian 10.0.0.108）
+
+环境：
+- 源桌面：Xvfb :97 1280x720x24，xsetroot #17304f + xclock -digital + xeyes + xlogo
+- 主控 GUI：Xvfb :98 1280x720x24
+- 被控端：mz-linux-host --bind 0.0.0.0:18080 --device-id MZ-LX9 --password 123456 --fps 10 --max-width 1280 --quality 65
+- 日志级别：host RUST_LOG=info,mz_lan=info,mz_linux=debug；controller RUST_LOG=info,mz_lan=info,mz_linux=info
+- 构建/单测：cargo build -p mz-linux --release 成功；cargo test -p mz-linux --release 4 passed（h264 编解码/动态码率/关键帧/尺寸对齐 2 项 + keymap 2 项；OpenH264 0.9.10 源码构建，BSD-2-Clause）
+
+1. H.264 主路径（headless，6 秒）
+命令：mz-linux-controller --url ws://127.0.0.1:18080/ws --device-id MZ-LX9 --password 123456 --headless --seconds 6 --save-frame /tmp/lx9_h264_frame.jpg
+
+host 日志：
+  INFO offer 含视频媒体段，启用 H.264 视频发送轨 session_id=... initial_bitrate=2600000
+  INFO Linux H.264 视频轨已就绪（OpenH264） width=1280 height=720 fps=10 bitrate=2600000 ssrc=1364051261 payload_type=102
+  INFO 被控端 DataChannel 已打开，使用 H.264 视频轨推送 Linux 屏幕画面
+  INFO 已发送首帧 Linux H.264 视频（含 SPS/PPS/IDR） width=1280 height=720 bytes=12590
+  INFO 收到主控端 RTCP PLI/FIR 关键帧请求
+  INFO 收到 TWCC/GCC 带宽估计，启用 Linux H.264 码率自适应 target_bps=2640329 twcc_feedback_packets=1
+
+controller 日志：
+  INFO 收到 session_started，开始 WebRTC 协商 session_id=... peer=Linux 工作站
+  INFO 主控端 DataChannel 已打开
+  INFO 被控端屏幕尺寸 width=1280 height=720
+  INFO 收到远端媒体轨
+  INFO 收到被控端视频轨，开始 H.264 解码
+  首帧 seq=1 来源=H.264 视频轨 解码尺寸=1280x720 载荷=12590 字节
+  HUD 统计: 模式=H.264 fps≈10.0 kbps≈3 rtt≈0ms 总帧数=50
+  headless 验证完成: 共收到 60 帧
+  已保存最后一帧: /tmp/lx9_h264_frame.jpg
+
+验证：
+- 保存帧 linux-h264-decoded-frame.jpg（OpenH264 解码为 RGB 后按质量 85 重编码的 JPEG）与 linux-x11-source.png 画面一致（xclock/xeyes/xlogo）。
+- 6 秒 60 帧 = 10 fps（达到 --fps 10）；首帧 12,590 B 含 SPS/PPS/IDR；X11 静态测试图内容下 P 帧仅 39 B，因此完整窗口平均约 3 kbps；移动鼠标后约 104 kbps。
+
+2. JPEG 回退路径（--no-video，3 秒）
+命令：mz-linux-controller --url ws://127.0.0.1:18080/ws --device-id MZ-LX9 --password 123456 --no-video --headless --seconds 3 --save-frame /tmp/lx9_jpeg_frame.jpg
+
+host 日志：
+  INFO 被控端 DataChannel 已打开，开始推送 JPEG 屏幕画面
+
+controller 日志：
+  首帧 seq=1 来源=JPEG DataChannel 解码尺寸=1280x720 载荷=32697 字节
+  HUD 统计: 模式=JPEG fps≈10.0 kbps≈2615 rtt≈0ms 总帧数=20
+  headless 验证完成: 共收到 30 帧
+  已保存最后一帧: /tmp/lx9_jpeg_frame.jpg
+
+3. 主控端 GUI + HUD + 输入注入（Xvfb :98）
+命令：DISPLAY=:98 mz-linux-controller --url ws://127.0.0.1:18080/ws --device-id MZ-LX9 --password 123456
+
+controller 日志：
+  INFO 收到远端媒体轨
+  INFO 收到被控端视频轨，开始 H.264 解码
+  首帧已解码: 来源=H.264 视频轨 1280x720
+  窗口已打开：移动/点击鼠标或按键即可控制被控端；关闭窗口结束会话。
+
+host DEBUG 日志（xdotool 在 :98 移动鼠标并按住左/右键 250ms）：
+  DEBUG 已应用远端输入事件 event=MouseMove { x: 0.5003909304143862, y: 0.5006954102920723 }
+  DEBUG 已应用远端输入事件 event=MouseMove { x: 0.39093041438623927, y: 0.4172461752433936 }
+  DEBUG 已应用远端输入事件 event=MouseButton { button: 1, down: true }
+  DEBUG 已应用远端输入事件 event=MouseButton { button: 1, down: false }
+  DEBUG 已应用远端输入事件 event=MouseButton { button: 3, down: true }
+  DEBUG 已应用远端输入事件 event=MouseButton { button: 3, down: false }
+
+截图：linux-controller-hud.png
+- 主控窗口显示 OpenH264 解码后的 1280×720 Linux X11 测试桌面；
+- 左上角 5×7 点阵 HUD：H264 10FPS 104KBPS 0MS（移动源桌面鼠标使 xeyes 变化，码率约 104 kbps）。
+
+备注：
+- OpenH264 在 ScreenContentRealTime 模式下自动关闭 AdaptiveQuant/BackgroundDetection 并打印两条 Warning，属于预期行为。
+- minifb 主控窗口按帧轮询鼠标按键状态，自动化点击需按住 ≥150ms 才稳定采集（真人点击不受影响）。
+- 测试结束后已停止 mz-linux-host/mz-linux-controller 并清理 Xvfb :97/:98。
+
+4. T2.7 双栈域名解析与 Happy Eyeballs v2 实测（2026-12-24 02:30:59，Debian 10.0.0.108）
+- mock DNS（127.0.0.1:53；备份并临时将 /etc/resolv.conf 指向 127.0.0.1）返回 desktop.example.test A=10.0.0.108 TTL=60、AAAA=2001:db8::1 TTL=60（文档保留地址，不可达）。
+- controller 命令：mz-linux-controller --url ws://desktop.example.test:18080/ws --device-id MZ-DNS --password 123456 --headless --seconds 3
+- mock DNS 日志（A 与 AAAA 同毫秒并发查询）：
+  1798050659.468 desktop.example.test type=1
+  1798050659.468 desktop.example.test type=28
+- controller DEBUG 日志：信令主机 DNS 解析完成 host=desktop.example.test ipv4=[10.0.0.108] ipv6=[2001:db8::1]
+- host 日志：2026-12-23T18:30:59.719019Z INFO ws connected（距 DNS 查询 251ms：IPv6 不可达尝试挂起期间，Happy Eyeballs 250ms 间隔后启动 IPv4 并连接成功）
+- 后续建立 H.264 会话：首帧 来源=H.264 视频轨 解码尺寸=1280x720 载荷=4509 字节；HUD 统计 模式=H.264 fps≈10.0 kbps≈1 rtt≈1ms；headless 验证完成 共收到 30 帧；保存帧 /tmp/lx-domain-frame.jpg（20,713 B）
+- 测试脚本 trap 已恢复原 /etc/resolv.conf 并清理 mock DNS / host / controller / Xvfb。
+- 相关单测：mz-core resolver 8 passed（mock UDP DNS A+AAAA 并发、TTL 缓存命中/过期、force_refresh 清缓存、AAAA-only 过滤 fe80::/10、DoH 解析器构造、Happy Eyeballs 交替排序/250ms 错峰/失败立即重试/真实 TCP 连接）；Windows 与 Debian 均通过，clippy -D warnings 通过。

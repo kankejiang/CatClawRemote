@@ -1,0 +1,61 @@
+文件传输面板（T4.8/L11）与 Linux 被控端文件接收验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- Rust FFI 文件发送（`crates/mz-ffi/src/api.rs`）：
+  * `init_app()` 能力新增 `file-transfer`（`datachannel/jpeg-fallback/h264-decode-rgba/platform-texture/file-transfer/input/event-stream`）。
+  * `run_session` 新增文件发送命令通道（`mpsc::UnboundedSender<FileSendCommand>` + `oneshot` 回执），`SessionEntry` 增加 `file_tx`；命令到达且会话已连接时调用 `mz_lan::send_file(&channel, &file_channel, path, file_id, FILE_SEND_TIMEOUT=120s)`（复用 64KB 分块、SHA-256 校验、断点续传与 `FileResult` 确认），返回 `FfiFileSendResult { file_id, name, size, sha256, resumed_from, chunks_sent }`；未连接/空路径/未知会话返回明确错误。
+  * 新增公开 API `send_file(session_id, path, file_id?)`（FRB 生成 Dart `sendFile({required sessionId, required path, String? fileId})`，`file_id` 为空自动生成 UUID）。
+  * 集成测试 `sends_file_to_local_host_over_ffi_session`：真实本地 `HostRuntime` + `accept_session_with_media` + `FileReceiver`（临时接收目录），经 FFI `connect_session` + `send_file` 发送 `FILE_CHUNK_SIZE*2+4321` 字节文件，断言 `chunks_sent=3`、接收文件字节与源一致、SHA-256 一致，并断言空路径与缺失会话报错。
+- Flutter 主控端（`apps/desktop`）：
+  * `state/native_bridge.dart`：`NativeSessionTransport.sendFile` / `FrbNativeTransport.sendFile` / `NativeSessionConnection.sendFile(path, {fileId})`（无会话或已关闭抛 `StateError`）。
+  * `state/app_state.dart`：新增 `FileTransferEntry { id, path, name, status(sending/done/failed), size, sha256, chunksSent, resumedFrom, message }`；`AppState.fileTransfers`（仅内存、会话级列表）、`sendingFile` 并发保护、`formatFileSize`（B/KB/MB/GB）、`sendFileToHost(rawPath)`（空路径 Toast、非真实会话拒绝、插入 sending 记录、调用 FFI `sendFile`、成功更新为 done 并 Toast `文件已发送：名称（大小）`、异常标记 failed 并 Toast、finally 复位 `sendingFile`）；新会话/设备码连接/断开时清空记录。
+  * `widgets/file_transfer_dialog.dart`（新建）：`showFileTransferDialog(context, state)` 弹窗，含「本地文件路径」输入框（`MzTextField`，提示 `/tmp/report.pdf` 或 `C:\Users\me\report.pdf`）、「发送文件/正在发送…」按钮、说明文案（经加密 DataChannel 发送到被控端，64KB 分块 + SHA-256 校验 + 断点续传；仅支持路径输入，图形文件选择器与接收端文件回传待后续）、本次记录列表（发送中/已完成/失败图标与状态、大小 · 分块数 · SHA-256 前 8 位、断点续传起点）与「关闭」按钮。
+  * `pages/session_page.dart`：底部工具栏「文件」按钮由 Toast 占位改为打开文件传输弹窗；`showShortcutHelpDialog` 的「尚未支持」列表移除文件传输条目（10.36 中标注的文件入口已落地，仍保留 IME/多指手势/剪贴板）。
+- Linux 被控端文件接收（`crates/mz-linux`）：
+  * `src/host.rs`：`LinuxHostOptions` 新增 `file_transfer_dir: Option<PathBuf>`；`HostReply` 新增 `file_control: Option<ControlMessage>`；`handle_control_message` 将 `FileOffer/FileAccept/FileReject/FileComplete/FileResult` 归入文件处理；会话内创建 `FileReceiver::new(FileReceiveConfig::new(dir))`，从媒体会话取 `file` DataChannel 并在 select 循环处理二进制分块（`on_chunk` 回发回复）；主控制消息分支交由 `on_control` 回发回复；未启用 `--file-dir` 时对 `FileOffer` 回复 `FileReject { reason: "file_transfer_disabled" }`；启动日志 `文件接收已启用（64KB 分块 + SHA-256 校验 + 断点续传） dir=...`。
+  * `src/bin/mz-linux-host.rs`：新增 `--file-dir <目录>` 参数，帮助文案与用法同步更新。
+- 测试：
+  * `crates/mz-ffi`：新增 `sends_file_to_local_host_over_ffi_session`，`init_app` 测试断言新增 `file-transfer`。
+  * `apps/desktop/test/native_bridge_test.dart`：`_FakeTransport` 新增 `sendFile` 记录参数；首测断言转发 `connection.sendFile('/tmp/report.pdf', fileId: 'f-1')`；关闭后 `connection.sendFile` 抛 `StateError`；真实 DLL 冒烟断言能力含 `file-transfer`。
+  * `apps/desktop/test/native_session_test.dart`：`_FakeNativeTransport` 新增 `filePaths/fileError/fileResult/fileGate` 与 `sendFile`；新增 2 项 widget 测试——「文件传输面板：发送文件完成并展示记录」（挂起显示正在发送，完成后展示 `report.pdf`、`已完成`、`4.0 KB · 2 个分块 · SHA-256 bbbbbbbb…`）与「文件传输面板：空路径提示与发送失败记录」。
+
+二、验证（Windows，2026-12-24）
+- `cargo test -p mz-ffi` → **7 passed**（含新增 `sends_file_to_local_host_over_ffi_session`：真实本地主机经 FFI 会话发送 135 KB 文件，接收端 `FileReceiver` 落盘并通过 SHA-256 校验，`chunks_sent=3`；空路径/未知会话报错）。
+- `cargo clippy -p mz-ffi --all-targets -- -D warnings` → 通过；`cargo build -p mz-ffi` 重建 `mz_ffi.dll`（供给 Flutter 真实加载冒烟）。
+- FRB 绑定重新生成（`flutter_rust_bridge_codegen 2.13.0`，`--type-64bit-int`）：`crates/mz-ffi/src/frb_generated.rs`、`apps/desktop/lib/src/rust/api.dart`（含 `FfiFileSendResult` 与 `Future<FfiFileSendResult> sendFile(...)`）等同步。
+- `flutter analyze` → `No issues found!`；`flutter test --reporter expanded`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **38 passed**（11 direct + 4 native_bridge 含 `FFI_BRIDGE_OK` + 15 native_session + 8 widget）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- Rust：`cargo test -p mz-ffi` → **7 passed**（与 Windows 相同，含真实本地主机文件发送集成测试）；`cargo build -p mz-linux --bin mz-linux-host` 与 `flutter build linux --debug` 成功（CMake 自动构建并打包 `bundle/lib/libmz_ffi.so`，包含新增 `send_file` 符号）。
+- 端到端环境：
+  * 远端桌面 `Xvfb :97`（1280x720，`xclock`/`xeyes`/`xlogo` 占位）；
+  * 被控端：`mz-linux-host --bind 0.0.0.0:18083 --device-id MZ-FILE-LX --password 123456 --identity /tmp/t437_host.key --pairing /tmp/t437_host_pairing.json --fps 10 --max-width 1280 --quality 65 --file-dir /tmp/t437_recv --auto-accept`；
+  * 主控端：`Xvfb :99`（1600x900）运行 `apps/desktop/build/linux/x64/debug/bundle/mz_desktop`，设置页信令地址改为 `ws://127.0.0.1:18083/ws`，设备码页输入 `MZ-FILE-LX` / `123456` 连接成功（平台纹理正常显示远端桌面，截图 `linux-file-transfer-session.png`）。
+- 测试文件：`/tmp/t437_send.txt`，100041 字节，内容含中文首行与随机 base64 数据；SHA-256：
+  `172a853e8e0ebf24b1b2700d1f1a9f554e44825a7618f563e5db6fd3aafbb1ee`。
+- 操作与结果：
+  * 点击工具栏「文件」按钮（工具栏裁剪 `linux-file-transfer-toolbar.png`，按钮位于画质与相对指针之间），弹出「文件传输」弹窗（路径输入框 + 发送文件按钮 + 空记录提示）；
+  * 输入 `/tmp/t437_send.txt`（截图 `linux-file-transfer-input.png`，输入框显示路径，按钮可用）；
+  * 点击「发送文件」后约 1.5 秒完成（截图 `linux-file-transfer-done.png`）：弹窗记录显示 `t437_send.txt`、绿色 `已完成`、`97.7 KB · 2 个分块 · SHA-256 172a853e…`，底部 Toast `文件已发送：t437_send.txt（97.7 KB）`；
+  * 被控端 `/tmp/t437_recv/t437_send.txt` 存在（100041 字节，无残留 `.part` 临时文件），`sha256sum` 与源文件一致：
+    `172a853e8e0ebf24b1b2700d1f1a9f554e44825a7618f563e5db6fd3aafbb1ee  /tmp/t437_send.txt`
+    `172a853e8e0ebf24b1b2700d1f1a9f554e44825a7618f563e5db6fd3aafbb1ee  /tmp/t437_recv/t437_send.txt`
+  * 被控端日志（`/tmp/t437_host.log`）：
+    ```
+    收到主控连接请求 session_id=9ac652b7-81be-4682-b033-11a7963941bf controller=猫爪远程 PC 主控 password_ok=true
+    Linux H.264 视频轨已就绪（OpenH264） width=1280 height=720 fps=10 bitrate=2600000 ssrc=499447169 payload_type=102
+    文件接收已启用（64KB 分块 + SHA-256 校验 + 断点续传） dir=/tmp/t437_recv
+    文件 DataChannel 已就绪，开始处理文件分块
+    已发送文件传输控制回复 kind="file_accept"
+    已发送文件传输控制回复 kind="file_result"
+    已发送文件传输控制回复 kind="file_result"   # 分块收齐自动返回结果 + 发送方 FileComplete 显式确认的幂等重发
+    ```
+  * 点击「关闭」返回会话，再点击「断开」：被控端日志出现 `ws disconnected`、`DataChannel 已关闭，会话结束`、`会话结束，等待下一个主控端连接`，应用进程保持存活（截图 `linux-file-transfer-after-disconnect.png` 显示返回连接页前的会话画面，实际已断开并释放纹理）。
+- 归档截图：`linux-file-transfer-session.png`、`linux-file-transfer-toolbar.png`、`linux-file-transfer-input.png`、`linux-file-transfer-done.png`、`linux-file-transfer-after-disconnect.png`。
+
+四、未执行项与说明
+- 仅实现「主控端选择本地文件路径 → 经加密 `file` DataChannel 发送到被控端接收目录」方向；被控端到主控端的文件回传、拖拽发送、发送进度百分比/取消/暂停界面与**图形文件选择器**（当前仅路径输入框）未实现。
+- Windows 被控端沿用 T3.9 的 `--file-dir` 接收实现（未在本轮重新跑 Windows 被控端 E2E）；Windows `flutter build windows` 仍受 VS 组件/CMake 缺失限制未实跑（FFI/发送逻辑经 Rust 集成测试与 Flutter 测试覆盖，与平台无关）。
+- Android 主控端文件面板与接收端未接入；文件传输仅支持单文件顺序传输、单并发（`sendingFile` 互斥）；断点续传由 Rust `FileReceiver`/`send_file` 复用（FFI 集成测试与 `mz-lan` 单测覆盖，E2E 本轮未单独验证中断续传）。
+- 文件内容、路径与发送记录仅保存在内存（记录在断开/新会话时清空），接收目录文件名/大小/哈希由被控端用户配置；安全与隐私分析见 `docs/security-review.md` §5.22 与 `docs/privacy.md`。

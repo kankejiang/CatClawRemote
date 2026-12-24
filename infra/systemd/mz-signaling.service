@@ -1,0 +1,39 @@
+[Unit]
+Description=CatClawRemote signaling server (mz-signaling)
+Documentation=https://github.com/CatClawRemote/CatClawRemote
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 默认仅监听回环；如使用 Docker 或反向代理请按 /etc/mz-signaling.env 调整 SIGNAL_BIND。
+Environment=SIGNAL_BIND=127.0.0.1:8080
+Environment=RUST_LOG=info
+Environment=SIGNAL_HOST_PASSWORD_TTL_SECS=300
+Environment=SIGNAL_RATE_LIMIT_PER_MIN=120
+Environment=SIGNAL_STUN_URLS=stun:stun.cloudflare.com:3478
+# 可选：以 root 读取的 0600 环境文件配置 TURN_SHARED_SECRET 等敏感变量
+EnvironmentFile=-/etc/mz-signaling.env
+ExecStart=/usr/local/bin/mz-signaling
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+KillSignal=SIGTERM
+
+# 权限与隔离（无需创建系统用户，由 systemd 动态分配）
+DynamicUser=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

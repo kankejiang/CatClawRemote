@@ -1,8 +1,10 @@
 # cargo-deny 配置：只允许宽松许可证，禁止 GPL/AGPL 进入 MIT 仓库。
-# 使用：cargo deny check
+# 使用：cargo deny check licenses advisories bans
 
 [licenses]
 confidence-threshold = 0.93
+# 允许列表保留少量当前未命中的宽松许可（MIT-0 等），避免升级依赖时反复告警。
+unused-allowed-license = "allow"
 allow = [
     "MIT",
     "MIT-0",
@@ -13,6 +15,12 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
+    # jpeg-encoder 0.7.1 为 (MIT OR Apache-2.0) AND IJG；IJG 为 BSD 风格宽松许可，
+    # 分发时需保留致谢声明（见 THIRD_PARTY_LICENSES.md「IJG 许可致谢」）。
+    "IJG",
+    # webpki-root-certs 1.0.12（经 rustls-platform-verifier 用于 hickory DoH）采用
+    # CDLA-Permissive-2.0：仅覆盖 Mozilla CA 根证书数据，属宽松数据许可，无 copyleft 义务。
+    "CDLA-Permissive-2.0",
 ]
 
 [advisories]

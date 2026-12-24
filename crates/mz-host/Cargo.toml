@@ -5,5 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow = "1"
+mz-acme = { version = "0.1.0", path = "../mz-acme" }
 mz-core.workspace = true
+mz-ddns = { version = "0.1.0", path = "../mz-ddns" }
 mz-win-core.workspace = true
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+uuid = { version = "1.30.0", features = ["v4"] }

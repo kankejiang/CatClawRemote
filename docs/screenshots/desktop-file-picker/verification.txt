@@ -1,0 +1,47 @@
+PC 主控端文件传输图形文件选择器（T4.8/L11）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- Dart/Flutter 选择器抽象（`apps/desktop/lib/state/native_file_picker.dart`，新增）：
+  * `NativeFilePicker`：`Future<String?> pickFile({String title})`；
+  * `MethodChannelNativeFilePicker`（可注入 `channel`，默认 `MethodChannel('catclaw/file_dialog')`）：调用 `pickFile` 方法并传 `{ 'title': title }`，返回路径字符串；返回空/空白/非字符串时归一化为 `null`。
+- `apps/desktop/lib/state/app_state.dart`：
+  * `AppState` 构造新增可注入 `filePicker`（默认 `MethodChannelNativeFilePicker`）；
+  * 新增 `Future<String?> pickLocalFile()`：调用选择器；捕获 `MissingPluginException` → Toast `当前平台不支持图形文件选择器，请手动输入路径` 并返回 `null`；捕获 `PlatformException` → Toast `打开文件选择器失败：<message>` 并返回 `null`；成功返回路径或 `null`（取消）。
+- `apps/desktop/lib/widgets/file_transfer_dialog.dart`：
+  * 本地文件路径行改为 `Row(Expanded(MzTextField(...)), SizedBox(8), MzButton(label: '选择文件', icon: Icons.folder_open_outlined, onPressed: _pickFile))`；
+  * `_pickFile()` 调用 `state.pickLocalFile()`，返回非空路径时回填 `_pathController` 并保持原值（取消/不可用/异常不修改输入框）。
+- Linux runner（`apps/desktop/linux/runner/`）：
+  * 新增 `mz_file_dialog.h`（声明 `void mz_file_dialog_register(FlPluginRegistry* registry);`，带 `extern "C"` 保护，供 C++ `my_application.cc` 链接）与 `mz_file_dialog.c`：注册 `catclaw/file_dialog` 方法通道，处理 `pickFile` 参数标题（默认 `选择要发送的文件`），使用 GTK `gtk_file_chooser_dialog_new`（`GTK_FILE_CHOOSER_ACTION_OPEN`、按钮「取消/打开」）与 `gtk_dialog_run`，`transient_for` 绑定当前可见顶层窗口（无则尝试 `gtk_window_new` 隐藏父窗口）；
+  * 用户确认后取 `gtk_file_chooser_get_filename` 返回绝对路径字符串，取消/关闭或非 GTK 对话框返回 `null`；`my_application.cc` 调用 `mz_file_dialog_register`；`linux/runner/CMakeLists.txt` 加入 `mz_file_dialog.c`。
+- Windows runner（`apps/desktop/windows/runner/`）：
+  * 新增 `mz_file_dialog.h`（`void RegisterMzFileDialog(flutter::FlutterEngine* engine);`）与 `mz_file_dialog.cpp`：先 `#include <windows.h>` 再 `<commdlg.h>`；注册 `catclaw/file_dialog` 方法通道，使用 `GetOpenFileNameW`（`OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER`）与 UTF-8↔UTF-16 转换，用户取消/错误返回 `null`；`FlutterWindow::OnCreate` 调用 `RegisterMzFileDialog(flutter_controller_->engine())`；
+  * `windows/runner/CMakeLists.txt` 加入 `mz_file_dialog.cpp` 并链接 `comdlg32.lib`。
+- 测试（`apps/desktop/test/native_session_test.dart`）：
+  * 新增 `_FakeFilePicker`（`result`/`missingPlugin`/`calls`，可抛 `MissingPluginException`）与 widget 测试「文件传输面板：图形文件选择器回填路径、取消保持原值并处理不可用」：手动输入 `/tmp/manual.pdf` → 取消（返回 `null`）保持原值 → 选择返回 `/tmp/picked from dialog.pdf` 回填 → `missingPlugin=true` 保持原值并 Toast `当前平台不支持图形文件选择器，请手动输入路径` → 回填后发送成功且 `transport.filePaths == ['/tmp/picked from dialog.pdf']`。
+- 无新增协议消息、Rust 代码或第三方依赖；选择器只返回所选路径字符串，不读取文件内容/目录内容、不写日志或磁盘。
+
+二、验证（Windows，2026-12-24）
+- `flutter analyze` → `No issues found!`。
+- `flutter test --reporter compact`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **44 passed**（11 direct + 4 native_bridge + 21 native_session + 8 widget；新增文件选择器测试）。
+- Windows runner `mz_file_dialog.cpp` MSVC 语法检查通过（`cl /nologo /c /W4 /WX /wd4100 /EHsc /std:c++17 /DUNICODE /D_UNICODE /DNOMINMAX /D_HAS_EXCEPTIONS=0` + Flutter Windows C++ wrapper 头文件路径，exit 0）。
+- Rust 本轮无改动，沿用上一阶段回归：`mz-lan` 24 项、`file_transfer_flow` 2 项、`mz-ffi` 9 项、`mz-win-core` 40 项与 clippy 通过。
+- Windows 应用实机 E2E 未执行（`flutter build windows` 环境工具链限制）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- `flutter build linux --debug` 成功（GTK 文件对话框桥已链接进 runner；构建期曾因 `my_application.cc` C++ 链接 C 符号缺少 `extern "C"` 失败，补充保护后通过）。
+- 环境：远端桌面 `Xvfb :97`；被控端 `mz-linux-host --bind 0.0.0.0:18088 --device-id MZ-PICK-LX --password 123456 --identity /tmp/t442_host.key --pairing /tmp/t442_host_pairing.json --fps 10 --max-width 1280 --quality 65 --file-dir /tmp/t442_recv --auto-accept`；主控端 `Xvfb :99`（1600x900）运行 `mz_desktop`，经设置页信令地址与设备码连接成功，工具栏「文件」打开文件传输弹窗。
+- 测试文件：`/tmp/t442_picked.txt`（49 字节，内容 `猫爪远程图形文件选择器 E2E 2026-12-24`，SHA-256 `1c2cbed929a83f4bb61fcf590f262230de95b8dc645e595921b3624e7c38f3b5`）。
+- 流程与结果：
+  * 点击弹窗「选择文件」按钮 → 弹出 GTK 原生文件选择对话框（窗口标题 `选择要发送的文件`、左侧位置列表与「取消/打开」按钮，截图 `linux-file-picker-dialog.png`）；
+  * `xdotool` 聚焦对话框（窗口 id 2098823）→ `Ctrl+L` 打开位置输入栏 → 输入 `/tmp/t442_picked.txt`（截图 `linux-file-picker-typed.png`）→ 回车；
+  * 对话框关闭，Flutter 文件传输弹窗路径输入框回填 `/tmp/t442_picked.txt`（截图 `linux-file-picker-selected.png`）；
+  * 点击「发送文件」→ 发送记录显示 `本次记录 (1)`、`t442_picked.txt`、`已完成`、`49 B · 1 个分块 · SHA-256 1c2cbed9…`，底部 Toast `文件已发送：t442_picked.txt (49 B)`（截图 `linux-file-picker-completed.png`）；弹窗说明文案已更新为「接收被控端文件待后续」（不含已完成的图形文件选择器）；
+  * 接收端 `/tmp/t442_recv/t442_picked.txt` 存在，`sha256sum` 与源一致（`1c2cbed929a83f4bb61fcf590f262230de95b8dc645e595921b3624e7c38f3b5`），`cat` 内容一致。
+- 归档截图：`linux-file-picker-dialog.png`、`linux-file-picker-typed.png`、`linux-file-picker-selected.png`、`linux-file-picker-completed.png`。
+
+四、未执行项与说明
+- 文件选择器仅返回用户所选路径字符串；文件读取与发送仍完全由既有 Rust FFI `send_file` + 加密 `file` DataChannel 完成。
+- 取消对话框保持原路径由 Flutter widget 测试覆盖；真实 E2E 仅覆盖选择路径并发送。
+- Linux 对话框依赖 Flutter Linux Desktop 已使用的 GTK3，无 `DISPLAY`/无头环境无法弹出时由 `PlatformException` 分支 Toast 提示并保留手动输入；Windows 对话框为 `GetOpenFileNameW` 经典对话框，未执行 `flutter build windows` 实机验证；Windows 应用 E2E 未重跑。
+- 未实现：被控端到主控端文件回传、逐文件确认弹窗与磁盘空间预检、Android 文件面板（见 `docs/security-review.md` L11/L16）。

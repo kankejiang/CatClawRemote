@@ -1,0 +1,36 @@
+PC 主控端文件传输接收端磁盘空间预检（T4.8/L11）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- 可用空间查询（`crates/mz-core/src/file.rs`）：新增 `available_space(path: &Path) -> io::Result<u64>`：
+  * Unix：`libc::statvfs`（`f_bavail * f_frsize`，`f_frsize == 0` 时退回 `f_bsize`；路径转 `CString`，失败返回 `last_os_error`）；
+  * Windows：`GetDiskFreeSpaceExW`（`#[link(name = "kernel32")]` + `#[link_name]`，UTF-16 转换，返回 `lpFreeBytesAvailableToCaller`）；
+  * 其他平台返回 `Unsupported`；仅只读查询，不创建/修改文件；
+  * `crates/mz-core/Cargo.toml` 新增 `[target.'cfg(unix)'.dependencies] libc = "0.2"`（`libc` 已在依赖树与 Cargo.lock 中，无新增第三方 crate）。
+- 接收端预检（`crates/mz-lan/src/file_transfer.rs`）：
+  * `FileReceiveConfig` 新增 `min_free_bytes: u64`（默认 0，保留余量）与 `with_min_free_bytes(u64)`；
+  * `FileReceiver::handle_offer` 在 `prepare_partial` 之后、打开/写入分片之前计算 `needed = size - offset`（已有断点分片计入 offset），查询输出目录所在文件系统可用空间：`free.saturating_sub(min_free_bytes) < needed` 时 `tracing::warn!` 记录 `file_id/needed/available/min_free`（不含文件名与路径内容）并返回 `ControlMessage::FileReject { id, reason: "insufficient_space" }`，不创建分片/目标文件、不进入活动接收状态；空间查询失败仅 debug 日志并跳过预检（fail-open）；
+  * 发送端 `send_file_inner` 收到 `FileReject` 经 `describe_file_reject` 映射：`insufficient_space` → `接收端磁盘空间不足（insufficient_space）`，其余仍为 `接收端拒绝文件传输: <reason>`；FFI `send_file` 返回 `发送文件失败: 接收端磁盘空间不足（insufficient_space）`，Flutter 失败记录与 Toast 直接展示。
+- 测试：
+  * `mz-core` 新增 `available_space_reports_temp_dir_capacity_and_rejects_missing_path`（临时目录可用空间 > 0、不存在路径返回错误）；
+  * `mz-lan` 新增 `receiver_rejects_when_free_space_below_required`（`with_min_free_bytes(u64::MAX)` 确定性触发拒绝，断言 `FileReject{reason:"insufficient_space"}`、非活动、接收目录为空无分片）与 `describes_insufficient_space_reject_reason`；
+  * `mz-ffi` 新增 `rejects_file_when_receiver_free_space_insufficient_over_ffi_session`（真实本地 `HostRuntime` + `FileReceiver::new(...with_min_free_bytes(u64::MAX))`，`send_file` 返回含 `磁盘空间不足` 与 `insufficient_space` 的错误，接收目录为空且接收器非活动）；
+  * Flutter 主控端（`apps/desktop/test/native_session_test.dart`）新增 widget 测试「文件传输面板：接收端磁盘空间不足提示失败原因」（fake transport 抛出 `发送文件失败: 接收端磁盘空间不足（insufficient_space）` → 记录 `失败`、显示 `磁盘空间不足` 与 `insufficient_space`）。
+- 协议与依赖：复用既有 `FileReject`（新增约定原因 `insufficient_space`），无新增协议消息、无 FFI/FRB 签名变更。
+
+二、验证（Windows，2026-12-24）
+- `cargo test -p mz-core --lib` → **56 passed**（新增 `available_space` 测试）；`cargo test -p mz-lan --lib` → **26 passed**（新增 2 项）；`cargo test -p mz-lan --test file_transfer_flow` → **2 passed**；`cargo test -p mz-ffi` → **10 passed**（含新增真实会话空间不足拒绝集成测试）。
+- `cargo clippy -p mz-core -p mz-lan -p mz-ffi -p mz-win-core --all-targets -- -D warnings` → 通过；`cargo build -p mz-ffi` 重建 `mz_ffi.dll`。
+- `flutter analyze` → `No issues found!`；`flutter test --reporter compact`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **45 passed**（11 direct + 4 native_bridge + 22 native_session + 8 widget）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- `cargo build -p mz-linux --bin mz-linux-host` 与 `flutter build linux --debug` 成功（含 `mz_ffi` 动态库重建）。
+- 环境：远端 `Xvfb :97`；在 `/tmp/t443_small` 挂载 4.0 MiB tmpfs（`df -h` 显示 `4.0M 可用`）；被控端 `mz-linux-host --bind 0.0.0.0:18089 --device-id MZ-SPACE-LX --password 123456 --identity /tmp/t443_host.key --pairing /tmp/t443_host_pairing.json --fps 10 --max-width 1280 --quality 65 --file-dir /tmp/t443_small --auto-accept`；主控端 `Xvfb :99`（1600x900）运行 `mz_desktop` 经设置页信令地址 `ws://127.0.0.1:18089/ws` 与设备码连接成功（host 日志 `password_ok=true`、`文件接收已启用`）。
+- 空间不足拒绝：`/tmp/t443_big.bin`（8 MiB，SHA-256 `2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74`）→ 弹窗记录 `t443_big.bin` 状态 `失败`、详情 `发送文件失败: 接收端磁盘空间不足（insufficient_space）`（截图 `linux-file-space-rejected.png`）；host 日志 `WARN 接收端磁盘空间不足，拒绝 file_offer file_id=f-1798075014928909 needed=8388608 available=4194304 min_free=0` 与 `file_reject`；`/tmp/t443_small` 保持为空（仅 `.`/`..`，无分片或目标文件）。
+- 正常路径未误拒：`/tmp/t443_small_ok.txt`（46 字节，内容 `猫爪远程磁盘空间预检 E2E 2026-12-24`，SHA-256 `d1f109db4b7c6b80c0522bb364928310c2feee93838386e9984fec8e11113d6f`）→ 记录 `已完成`、`46 B · 1 个分块 · SHA-256 d1f109db…`、Toast `文件已发送：t443_small_ok.txt（46 B）`，同屏同时保留上一条失败记录（截图 `linux-file-space-completed.png`）；接收端 `/tmp/t443_small/t443_small_ok.txt` 存在、SHA-256 与源一致、内容一致；host 日志 `file_accept` 与 `file_result`。
+- 归档截图：`linux-file-space-rejected.png`、`linux-file-space-completed.png`。
+
+四、未执行项与说明
+- 空间预检为接收端 best-effort：查询失败（不支持平台/权限异常）仅 debug 日志并继续；检查后因其他进程写入导致空间变化仍由写入 `io_error` 兜底；已有断点分片按 offset 计入待接收字节数，但不预扣其它文件占用。
+- `min_free_bytes` 默认 0（仅要求待接收字节数不超可用空间），host CLI 尚未暴露保余量配置项；未实现逐文件确认、同目录待接收总量预估与被控端到主控端文件回传。
+- Windows 应用实机 E2E 未执行（Windows 侧通过单元/集成测试与 clippy 验证）；日志仅新增 `file_id` 与字节数，不含文件名/本地路径。

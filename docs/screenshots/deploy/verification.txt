@@ -1,0 +1,49 @@
+T1.6 部署文档（cloudflared + systemd/Docker + 健康检查）验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `infra/cloudflare/README.md`：部署总指南（Tunnel 边界、systemd、Docker/Compose、健康检查/监控、环境变量、安全、验证与故障排查）。
+- `infra/systemd/mz-signaling.service`：信令服务 unit（DynamicUser、只读系统、无新权限、AF_INET/AF_INET6、SIGTERM 优雅退出）。
+- `infra/systemd/cloudflared-mz.service`：Cloudflare Tunnel unit（cloudflared 用户、/etc/cloudflared/mz 配置与凭据、只读保护）。
+- `infra/docker/Dockerfile`：多阶段构建（rust:1-bookworm → debian:bookworm-slim），非 root UID 10001，内置 HEALTHCHECK `/healthz`。
+- `infra/docker/docker-compose.yml`：仅映射 127.0.0.1:8080:8080，只读根文件系统/tmpfs、cap_drop ALL、no-new-privileges、日志轮转、可选 TURN 环境变量。
+- `infra/scripts/healthcheck.sh`：调用 `/healthz` 并校验 `"status":"ok"`，失败返回 1。
+- `.dockerignore`：排除 target/.git/apps/docs 等，缩小 Docker 构建上下文。
+
+二、Windows 冒烟验证（2026-12-24）
+- `cargo build -p mz-signaling --release` → `Finished release profile`（exit 0）。
+- 启动 `mz-signaling.exe`（`SIGNAL_BIND=127.0.0.1:18080`，`RUST_LOG=info`）：
+  * `curl -sS -i http://127.0.0.1:18080/healthz`：
+    ```
+    HTTP/1.1 200 OK
+    content-type: application/json
+    {"active_sessions":0,"connections":0,"online_devices":0,"protocol":"0.1","server_time":1798059993849,"service":"mz-signaling","started_at_ms":1798059993053,"status":"ok","version":"0.1.0"}
+    ```
+  * WebSocket 升级（`Connection: Upgrade` / `Upgrade: websocket` / `Sec-WebSocket-Version: 13` / `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==`）：
+    ```
+    HTTP/1.1 101 Switching Protocols
+    connection: upgrade
+    upgrade: websocket
+    ```
+    （`curl --max-time 2` 返回 28 为预期超时断开，服务端正常记录 ws connected / disconnected）。
+
+三、Debian 冒烟验证（2026-12-24，10.0.0.108）
+- `cargo build -p mz-signaling --release` → `Finished release profile`（exit 0）。
+- 启动 `./target/release/mz-signaling`（`SIGNAL_BIND=127.0.0.1:18081`，`RUST_LOG=info`）：
+  * `curl -sS -i http://127.0.0.1:18081/healthz` → `HTTP/1.1 200 OK` 与健康 JSON（`status:"ok"`，`protocol:"0.1"`，`version:"0.1.0"`，connections/online_devices/active_sessions 均为 0）。
+  * `sh infra/scripts/healthcheck.sh http://127.0.0.1:18081/healthz` → 输出健康 JSON，exit 0。
+  * `/ws` 升级 → `HTTP/1.1 101 Switching Protocols`（含 `sec-websocket-accept`）。
+  * `kill -TERM $PID; wait $PID` → `GRACEFUL_EXIT=0`；日志：
+    ```
+    INFO mz_signaling: mz-signaling listening (ws path: /ws) addr=127.0.0.1:18081 protocol="0.1"
+    INFO mz_signaling: ws connected connection_id=... connections=1
+    INFO mz_signaling: ws disconnected connection_id=...
+    INFO mz_signaling: shutting down
+    ```
+- `systemd-analyze verify infra/systemd/mz-signaling.service` → 语法校验通过（exit 0；测试机提示 `/usr/local/bin/mz-signaling` 不存在与文件世界可写权限，属测试环境拷贝提示）。
+- `systemd-analyze verify infra/systemd/cloudflared-mz.service` → 语法校验通过（exit 0；测试机提示 `/usr/bin/cloudflared` 不存在与文件世界可写权限）。
+
+四、未执行项与说明
+- 当前 Windows 与 Debian 均未安装 Docker/Podman，未实际执行 `docker compose -f infra/docker/docker-compose.yml up -d --build` 构建镜像与运行 HEALTHCHECK；Dockerfile/Compose 已完成语法与构建上下文人工复核，建议在部署主机首次构建时确认基础镜像拉取与 `cargo build --locked --release -p mz-signaling` 成功。
+- 真实 Cloudflare Named Tunnel 的公网 `wss://signal.example.com/ws` 联调仍依赖 T0.4 的域名与 Cloudflare 账号，当前环境无域名/账号，沿用示例配置与本地 `/ws` 升级验证。
+- 自建 coturn/TURN 凭证未在本次部署验证中启用；README 已给出 `TURN_URLS`/`TURN_SHARED_SECRET` 等环境变量与安全检查指引。

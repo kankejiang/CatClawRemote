@@ -1,0 +1,35 @@
+文件传输逐文件确认（被控端终端确认，T4.8/L11/L16）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- 共用提示（`crates/mz-lan/src/host.rs`，`lib.rs` 导出）：
+  * 新增 `parse_file_confirmation(line) -> bool`：`y`/`yes`（大小写不敏感、去首尾空白）接受，其余（含空行/EOF）拒绝；
+  * 新增 `prompt_file_confirmation(name, size) -> bool`：打印 `主控端请求发送文件：<名称>（<大小> 字节）`、防诈骗提醒与 `允许接收并保存该文件到本机文件接收目录？输入 y 接受，其他输入拒绝 [y/N]: `，`spawn_blocking` 读取标准输入一行，打印 `已接受文件接收请求：<名称>（<字节> 字节）` / `已拒绝文件接收请求：<名称>`；调用方先经 `validate_file_offer` 校验，避免未校验远端文件名注入终端。
+- 发送端原因映射（`crates/mz-lan/src/file_transfer.rs`）：`describe_file_reject` 新增 `user_rejected` → `接收端用户拒绝接收文件（user_rejected）`，其余原因格式不变。
+- Linux 被控端（`crates/mz-linux/src/host.rs`、`bin/mz-linux-host.rs`）：
+  * `LinuxHostOptions.file_confirm: bool`（默认 `true`，`Debug` 输出）；
+  * `handle_session` 文件控制分支：当 `file_confirm` 开启、当前无活动接收、且 `FileOffer` 通过 `validate_file_offer` 时调用 `prompt_file_confirmation(name, size).await`；拒绝时记录 `用户拒绝接收远端文件` 并回复 `ControlMessage::FileReject { id, reason: "user_rejected" }`，不调用 `FileReceiver::on_control`（不创建分片/目标文件）；
+  * `mz-linux-host` 新增 `--file-confirm` 与 `--help` 说明；默认与连接确认一致（人工确认时开启，`--auto-accept` 时关闭，可用 `--file-confirm` 在 `--auto-accept` 下强制开启）；启用 `--file-dir` 时启动横幅打印 `文件接收确认: 逐文件终端确认（输入 y 接收，其他拒绝）` / `自动接收（--file-confirm 可开启逐文件确认）`。
+- Windows 被控端（`crates/mz-win-core/src/host.rs`、`crates/mz-host/src/main.rs`）：
+  * `WindowsHostOptions.file_confirm: bool`（默认 `true`，`Debug` 输出）与会话循环相同的逐文件确认/拒绝逻辑（复用 `mz_lan::prompt_file_confirmation`）；
+  * `mz-host` 新增 `--file-confirm`、`--help` 说明与启动横幅 `文件接收确认:`；默认与 `require_confirmation` 一致；服务/Agent 模式无终端，显式 `--file-confirm` 且带任何服务管理参数或 `--agent` 时直接报错 `Windows 服务/Agent 模式无终端交互界面，不能使用 --file-confirm（请使用 --auto-accept）`（exit 1）；服务安装强制 `--auto-accept` 时默认自动接收。
+- 协议与依赖：复用既有 `FileReject`（新增原因 `user_rejected`），无新增协议消息、无 FFI/FRB 签名变更、无新增第三方依赖。
+
+二、验证（Windows，2026-12-24）
+- `cargo test -p mz-lan --lib` → **27 passed**（新增 `parses_file_confirmation_answers` 与 `user_rejected` 原因映射断言）。
+- `cargo test -p mz-win-core --lib` → **40 passed**；`cargo test -p mz-ffi` → **10 passed**。
+- `cargo clippy -p mz-lan -p mz-ffi -p mz-win-core -p mz-host --all-targets -- -D warnings` → 通过；`cargo build -p mz-ffi -p mz-host` 成功（重建 `mz_ffi.dll`）。
+- `mz-host --help` 输出含 `--file-confirm` 与说明；`mz-host --install-service --auto-accept --file-confirm` 返回 `Windows 服务/Agent 模式无终端交互界面，不能使用 --file-confirm（请使用 --auto-accept）`（exit 1）；`mz-host --help` 用法行含 `[--file-confirm]`。
+- Flutter 本轮未改：`flutter test --reporter compact`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **45 passed**。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb + PTY 真实端到端）
+- 构建：`cargo build -p mz-linux --bin mz-linux-host` 与 `flutter build linux --debug` 成功（含 `libmz_ffi.so` 重建）。
+- 环境：被控端 `Xvfb :97`（1280x720）；`mz-linux-host --bind 0.0.0.0:18091 --device-id MZ-CONFIRM-LX --password 123456 --identity /tmp/t445_host.key --pairing /tmp/t445_host_pairing.json --fps 10 --max-width 1280 --quality 65 --file-dir /tmp/t445_recv --auto-accept --file-confirm` 经 Python `pty` 伪终端运行（脚本按提示自动应答：请求文件名含 `t445_deny` 回复 `n`，其余回复 `y`），启动横幅 `文件接收确认: 逐文件终端确认（输入 y 接收，其他拒绝）`；主控端 `Xvfb :99`（1600x900）运行 `mz_desktop` 经设置页 `ws://127.0.0.1:18091/ws` 与设备码连接成功。
+- 拒绝场景：发送 `/tmp/t445_deny.txt`（51 字节，SHA-256 `3f58e27b395332d526dd98efc5dc17cf4f7c8b75232e9857eb912912dbdf21f5`）→ 被控端终端打印 `主控端请求发送文件：t445_deny.txt（51 字节）` 与 `[y/N]: `，应答 `n` 后打印 `已拒绝文件接收请求：t445_deny.txt`，host 日志 `INFO 用户拒绝接收远端文件 kind="file_offer"`；主控端记录 `t445_deny.txt` 状态 `失败`、详情 `发送文件失败: 接收端用户拒绝接收文件（user_rejected）`、底部 Toast `文件发送失败：发送文件失败: 接收端用户拒绝接收文件（user_rejected）`（截图 `linux-file-confirm-rejected.png`）；`/tmp/t445_recv` 为空（无分片/目标文件）。
+- 允许场景：发送 `/tmp/t445_allow.txt`（51 字节，内容 `猫爪远程逐文件确认允许场景 2026-12-24`，SHA-256 `d91b01c196a001af0ce605c80c39216646f3f2d9ed9624b00b79f794d2c46a70`）→ 被控端打印请求并回答 `y` 后输出 `已接受文件接收请求：t445_allow.txt（51 字节）`；主控端记录 `已完成`、`51 B · 1 个分块 · SHA-256 d91b01c1…`、Toast `文件已发送：t445_allow.txt（51 B）`（截图 `linux-file-confirm-completed.png`，同屏保留上一条拒绝记录）；接收端 `/tmp/t445_recv/t445_allow.txt` 存在、SHA-256 与源一致、内容一致。
+- 归档截图：`linux-file-confirm-rejected.png`、`linux-file-confirm-completed.png`。
+
+四、未执行项与说明
+- 默认策略：`file_confirm` 默认 `true` 且默认跟随连接确认开关（`--auto-accept` 时默认关闭）；显式 `--file-confirm` 可单独启用；Windows 服务/Agent 模式禁止 `--file-confirm`。
+- 确认通过 `spawn_blocking` 同步读取终端一行，等待确认期间会话循环暂停（画面与其他控制消息暂不处理），EOF/空行视为拒绝；仅对 `validate_file_offer` 通过的 offer 弹提示（防终端注入），仅当前无活动接收时提示（并发 offer 仍由 `FileReceiver` 返回 `busy`）。
+- 仅终端形态被控端确认；GUI/Flutter 被控端确认弹窗、被控端到主控端文件回传、Android 文件面板仍待后续；Windows 应用 E2E 未重跑（Windows 侧通过测试/clippy/`mz-host --help` 与服务模式拒绝验证）。

@@ -20,7 +20,8 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
-    response::IntoResponse,
+    http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
@@ -50,6 +51,17 @@ use uuid::Uuid;
 pub mod turn;
 use turn::TurnConfig;
 
+/// 默认最大并发 WebSocket 连接数。
+const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+/// 默认单条 WebSocket 消息上限（256 KiB，远大于 SDP 等控制消息）。
+const DEFAULT_WS_MAX_MESSAGE_BYTES: usize = 256 * 1024;
+/// 默认单个 WebSocket 帧上限（128 KiB）。
+const DEFAULT_WS_MAX_FRAME_BYTES: usize = 128 * 1024;
+/// 密码失败计数条目超过该时长未再失败则清理（30 分钟）。
+const PASSWORD_FAILURE_WINDOW_MS: u64 = 30 * 60 * 1000;
+/// 密码失败计数表条目上限（防止大量伪造设备码导致内存增长）。
+const PASSWORD_FAILURE_MAX_ENTRIES: usize = 4096;
+
 /// 应用状态：连接表、在线设备表、会话表与计数器。
 #[derive(Clone)]
 pub struct AppState {
@@ -58,6 +70,9 @@ pub struct AppState {
     started_at_ms: u64,
     host_password_ttl_secs: u64,
     rate_limit_per_min: u32,
+    max_connections: usize,
+    ws_max_message_bytes: usize,
+    ws_max_frame_bytes: usize,
     stun_urls: Option<Vec<String>>,
     turn: Option<TurnConfig>,
 }
@@ -67,6 +82,15 @@ struct ServerState {
     conns: HashMap<String, ConnCtx>,
     devices: HashMap<String, DeviceEntry>,
     sessions: HashMap<String, SessionEntry>,
+    /// 按目标设备码统计的跨连接密码失败与退避（内存态，不持久化、不含密码/内容）。
+    password_failures: HashMap<String, PasswordFailureEntry>,
+}
+
+#[derive(Default, Clone)]
+struct PasswordFailureEntry {
+    attempts: u32,
+    blocked_until_ms: u64,
+    last_failure_ms: u64,
 }
 
 #[derive(Clone)]
@@ -121,15 +145,47 @@ impl AppState {
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|value| *value > 0)
             .unwrap_or(120);
+        let max_connections = std::env::var("SIGNAL_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(DEFAULT_MAX_CONNECTIONS);
+        let ws_max_message_bytes = std::env::var("SIGNAL_WS_MAX_MESSAGE_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value >= 1024)
+            .unwrap_or(DEFAULT_WS_MAX_MESSAGE_BYTES);
+        let ws_max_frame_bytes = std::env::var("SIGNAL_WS_MAX_FRAME_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value >= 512)
+            .unwrap_or(DEFAULT_WS_MAX_FRAME_BYTES)
+            .min(ws_max_message_bytes);
         Self {
             inner: Arc::new(Mutex::new(ServerState::default())),
             connections: Arc::new(AtomicUsize::new(0)),
             started_at_ms: now_ms(),
             host_password_ttl_secs: ttl_secs.max(1),
             rate_limit_per_min,
+            max_connections,
+            ws_max_message_bytes,
+            ws_max_frame_bytes,
             stun_urls: None,
             turn: TurnConfig::from_env(),
         }
+    }
+
+    /// 覆盖最大并发 WebSocket 连接数（超出返回 503 server_busy；测试用）。
+    pub fn with_max_connections(mut self, max_connections: usize) -> Self {
+        self.max_connections = max_connections.max(1);
+        self
+    }
+
+    /// 覆盖 WebSocket 单条消息/单个帧大小上限（测试用）。
+    pub fn with_ws_limits(mut self, max_message_bytes: usize, max_frame_bytes: usize) -> Self {
+        self.ws_max_message_bytes = max_message_bytes.max(1024);
+        self.ws_max_frame_bytes = max_frame_bytes.max(512).min(self.ws_max_message_bytes);
+        self
     }
 
     /// 覆盖 TURN 配置（测试或自定义配置用）。
@@ -225,6 +281,22 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 清理过期密码失败条目并限制表大小，避免大量伪造设备码造成内存增长。
+fn prune_password_failures(st: &mut ServerState, now: u64) {
+    st.password_failures
+        .retain(|_, entry| now.saturating_sub(entry.last_failure_ms) < PASSWORD_FAILURE_WINDOW_MS);
+    if st.password_failures.len() >= PASSWORD_FAILURE_MAX_ENTRIES {
+        if let Some(oldest) = st
+            .password_failures
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_failure_ms)
+            .map(|(key, _)| key.clone())
+        {
+            st.password_failures.remove(&oldest);
+        }
+    }
+}
+
 /// 构造完整路由（供 main 与集成测试共用）。
 pub fn app(state: AppState) -> Router {
     Router::new()
@@ -252,8 +324,45 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     }))
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    // 原子预占连接名额，避免并发升级绕过上限；升级失败/连接结束时由 guard 释放。
+    let mut current = state.connections.load(Ordering::Relaxed);
+    let guard = loop {
+        if current >= state.max_connections {
+            warn!(
+                connections = current,
+                max_connections = state.max_connections,
+                "ws connection rejected: server busy"
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "status": "error",
+                    "error": "server_busy",
+                    "connections": current,
+                    "max_connections": state.max_connections,
+                })),
+            )
+                .into_response();
+        }
+        match state.connections.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => {
+                break ConnectionGuard {
+                    connections: state.connections.clone(),
+                }
+            }
+            Err(actual) => current = actual,
+        }
+    };
+    ws.max_message_size(state.ws_max_message_bytes)
+        .max_frame_size(state.ws_max_frame_bytes)
+        .on_upgrade(move |socket| handle_socket(socket, state, guard))
+        .into_response()
 }
 
 struct ConnectionGuard {
@@ -266,11 +375,8 @@ impl Drop for ConnectionGuard {
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
-    let connections = state.connections.fetch_add(1, Ordering::Relaxed) + 1;
-    let _guard = ConnectionGuard {
-        connections: state.connections.clone(),
-    };
+async fn handle_socket(socket: WebSocket, state: AppState, _guard: ConnectionGuard) {
+    let connections = state.connections.load(Ordering::Relaxed);
     let connection_id = Uuid::new_v4().to_string();
     info!(%connection_id, connections, "ws connected");
 
@@ -709,16 +815,50 @@ fn handle_connect_request(
         return Ok(());
     }
 
-    if !verify_one_time_password(
+    let password_ok = verify_one_time_password(
         &payload.target_device_id,
         &payload.password,
         &device.password_hash,
-    ) {
+    );
+    if !password_ok {
+        let failure_key = payload.target_device_id.clone();
+        let global_blocked_until = st
+            .password_failures
+            .get(&failure_key)
+            .map(|entry| entry.blocked_until_ms)
+            .unwrap_or(0);
+        if global_blocked_until > now {
+            // 跨连接退避窗口内：错误密码直接返回 rate_limited，不再提供新的猜测次数。
+            if let Some(ctx) = st.conns.get_mut(conn_id) {
+                ctx.password_blocked_until_ms =
+                    ctx.password_blocked_until_ms.max(global_blocked_until);
+            }
+            send_typed(
+                &controller_tx,
+                "connect_failed",
+                &ConnectFailedPayload {
+                    reason: "rate_limited".to_string(),
+                },
+            );
+            return Ok(());
+        }
+        prune_password_failures(&mut st, now);
+        let delay = {
+            let entry = st.password_failures.entry(failure_key).or_default();
+            entry.attempts = entry.attempts.saturating_add(1);
+            entry.last_failure_ms = now;
+            if entry.attempts >= 5 {
+                let extra = entry.attempts.saturating_sub(5).min(4);
+                let delay = 30_000u64.saturating_mul(1u64 << extra).min(300_000);
+                entry.blocked_until_ms = now.saturating_add(delay);
+                delay
+            } else {
+                0
+            }
+        };
         if let Some(ctx) = st.conns.get_mut(conn_id) {
             ctx.failed_password_attempts = ctx.failed_password_attempts.saturating_add(1);
-            if ctx.failed_password_attempts >= 5 {
-                let extra = ctx.failed_password_attempts.saturating_sub(5).min(4);
-                let delay = 30_000u64.saturating_mul(1u64 << extra).min(300_000);
+            if delay > 0 {
                 ctx.password_blocked_until_ms = now.saturating_add(delay);
             }
         }
@@ -732,10 +872,13 @@ fn handle_connect_request(
         return Ok(());
     }
 
+    // 正确密码可恢复：清除当前连接与该设备的跨连接失败计数（避免合法用户被他人错误尝试长期锁住）。
     if let Some(ctx) = st.conns.get_mut(conn_id) {
         ctx.failed_password_attempts = 0;
         ctx.password_blocked_until_ms = 0;
     }
+    st.password_failures
+        .remove(&payload.target_device_id);
 
     let session_id = Uuid::new_v4().to_string();
     let session = SessionEntry {

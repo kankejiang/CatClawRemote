@@ -1,0 +1,48 @@
+PC 主控端与 Linux 被控端剪贴板文本双向同步（T3.5/T4.4）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- Rust FFI（`crates/mz-ffi/src/api.rs`）：
+  * `FfiSessionEvent` 新增 `clipboard: String` 字段（仅 `kind == "clipboard"` 时非空，不写入日志）；`init_app` 能力新增 `clipboard`。
+  * 会话控制消息循环处理 `ControlMessage::Clipboard { text }` → 以 `truncate_clipboard` 截断并发出 `clipboard` 事件（空文本忽略、不记录内容）。
+  * `SessionEntry` 新增 `clipboard_tx`、会话通道集中为 `SessionChannels`（`input`/`file`/`clipboard`/`shutdown`，避免参数过多）；会话循环在控制 DataChannel 打开时把文本以 `ControlMessage::Clipboard` 发出，发送失败仅 warn（不输出内容）。
+  * 新增公开 API `send_clipboard(session_id, text)`（FRB 生成 Dart `sendClipboard({required sessionId, required text})`）：要求会话存在且控制 DataChannel 已打开，文本经 `truncate_clipboard` 校验非空（空文本返回错误），仅内存经控制通道发送。
+  * 新增真实本地 `HostRuntime` 集成测试 `exchanges_clipboard_text_with_local_host_over_ffi_session`：主机通道打开后发送 `来自被控端的剪贴板文本`，FFI 事件流断言收到 `kind=clipboard` 与内容；FFI 调用 `send_clipboard` 发送 `来自主控端的剪贴板文本`，主机循环收到并断言；同时断言未知会话与空文本报错。
+- Flutter 主控端（`apps/desktop`）：
+  * `state/native_bridge.dart`：`NativeSessionTransport.sendClipboard`、`FrbNativeTransport.sendClipboard`、`NativeSessionConnection.sendClipboard(text)`（无会话/已关闭抛 `StateError`）。
+  * `state/app_state.dart`：新增 `readClipboard`/`writeClipboard` 可注入函数（默认使用 Flutter `Clipboard.getData`/`Clipboard.setData`，仅用于本地系统剪贴板）与会话级剪贴板同步状态（`_clipboardTimer`、`_clipboardBaselineReady`、`_clipboardReadInFlight`、`_lastLocalClipboard`、`_lastRemoteClipboard`）。
+    - 会话 `connected`（含自动重连成功）时启动 700ms 轮询并读取当前本地剪贴板作为基线（连接前已有内容不主动发送到被控端）。
+    - 本地剪贴板变化且 `clipboard` 设置开启、文本非空、与上次本地/远端文本不同时调用 `connection.sendClipboard(text)`；关闭同步时仅更新本地追踪不发送。
+    - 收到 `clipboard` 事件时，`clipboard` 设置开启且文本与本地不同时写入本地剪贴板并更新追踪值避免回声；关闭同步时忽略远程文本（不写本地）；内容不写日志/不落盘。
+    - `toggleClipboardSync()`：切换 `clipboard` 开关并 Toast `剪贴板同步已开启/已关闭`；会话断开/重连断开/主动断开/重新连接/应用退出时停止轮询并清空剪贴板追踪状态。
+  * `pages/session_page.dart`：底部工具栏「剪贴板」按钮由静态 Toast 改为调用 `state.toggleClipboardSync()`。
+- Linux 被控端（`crates/mz-linux`）：
+  * 新增 `src/clipboard.rs`（`X11Clipboard`）：后台工作线程持有独立 X11 连接与隐藏窗口，作为 `CLIPBOARD` 选区所有者响应外部应用的 `SelectionRequest`（支持 `TARGETS`、`UTF8_STRING`、`TEXT`、`STRING`）；使用第二条只读连接轮询当前选区所有者，外部应用取得选区后以 `UTF8_STRING` 请求并读取文本（200ms 超时、忽略 `INCR`/非 8-bit 数据、去尾部 NUL），仅在文本变化时通过 `tokio::sync::mpsc` 发回会话；主控写入的文本仅在内存持有并成为选区内容，去回声；`Drop` 释放选区所有权并销毁窗口。
+  * `src/host.rs`：`HostReply` 新增 `remote_clipboard`；`handle_control_message` 将 `ControlMessage::Clipboard` 归入回复（非空文本经 `truncate_clipboard`）；会话启动时初始化 `X11Clipboard`（失败仅 warn 禁用同步），主控消息应用文本到 X11 剪贴板，本机剪贴板变化经 `dc.send_text(ControlMessage::Clipboard)` 发送给主控端；日志仅记录 `chars` 数量，不打印内容；`lib.rs` 导出 `X11Clipboard`。
+  * 新增 Xvfb 集成测试 `clipboard::tests::writes_and_reads_x11_clipboard_when_display_available`：借助 `xclip` 验证外部写入被工作线程检测到，以及 `X11Clipboard::set_text` 后可被 `xclip -o` 读回。
+- 测试：
+  * `crates/mz-ffi`：`init_app` 测试断言能力含 `clipboard`，新增 `exchanges_clipboard_text_with_local_host_over_ffi_session`。
+  * `crates/mz-linux`：新增上述 X11 剪贴板测试。
+  * `apps/desktop/test/native_bridge_test.dart`：`_FakeTransport` 新增 `sendClipboard` 记录；首测断言转发 `connection.sendClipboard('本地剪贴板文本')`；关闭后抛 `StateError`；真实 DLL 冒烟断言能力含 `clipboard`；`_event` 补齐 `clipboard` 字段。
+  * `apps/desktop/test/native_session_test.dart`：`_FakeNativeTransport` 新增 `clipboards` 与 `sendClipboard`；新增 widget 测试「剪贴板同步：本地变化发送到主机、远端文本写入本地且关闭开关后忽略」（基线不发送、本地变化发送、远端事件写入本地且不回送、关闭开关后忽略远端与本地变化、重新开启后恢复发送）。
+
+二、验证（Windows，2026-12-24）
+- FRB 绑定重新生成（`flutter_rust_bridge_codegen 2.13.0`，`--type-64bit-int`）：`crates/mz-ffi/src/frb_generated.rs`、`apps/desktop/lib/src/rust/api.dart`（含 `sendClipboard` 与 `FfiSessionEvent.clipboard`）等同步。
+- `cargo test -p mz-ffi` → **8 passed**（含新增 `exchanges_clipboard_text_with_local_host_over_ffi_session`）；`cargo clippy -p mz-ffi --all-targets -- -D warnings` → 通过；`cargo build -p mz-ffi` 重建 `mz_ffi.dll`。
+- `flutter analyze` → `No issues found!`；`flutter test --reporter expanded`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **41 passed**（11 direct + 4 native_bridge 含 `FFI_BRIDGE_OK` 与 `clipboard` 能力 + 18 native_session + 8 widget）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb + xclip 真实端到端）
+- Rust：`DISPLAY=:96 cargo test -p mz-linux --lib` → **8 passed**（含 `clipboard::tests::writes_and_reads_x11_clipboard_when_display_available`，使用 xclip 真实读写 Xvfb CLIPBOARD）；`cargo test -p mz-ffi` → **8 passed**（含本地主机剪贴板交换）；`cargo build -p mz-linux --bin mz-linux-host` 与 `flutter build linux --debug` 成功。
+- 端到端环境：远端桌面 `Xvfb :97`（1280x720，`xclock`/`xeyes`/`xlogo`）；`mz-linux-host --bind 0.0.0.0:18085 --device-id MZ-CLIP-LX --password 123456 ... --fps 10 --max-width 1280 --quality 65 --auto-accept`；主控端 `Xvfb :99`（1600x900）运行 `mz_desktop`，设置页信令地址改为 `ws://127.0.0.1:18085/ws`，设备码 `MZ-CLIP-LX` / `123456` 连接成功（host 日志 `Linux 剪贴板文本同步已启用`）。
+- 真实剪贴板同步（使用系统 `xclip` 在两端显示器设置/读取剪贴板）：
+  * 场景一（主控→被控）：`DISPLAY=:99 xclip -selection clipboard` 写入 `来自主控剪贴板 2026-12-24`；约 3 秒后 `DISPLAY=:97 xclip -o -selection clipboard` 读回完全一致；host 日志 `已应用主控端剪贴板文本到 Linux CLIPBOARD chars=18`（截图 `linux-clipboard-controller-to-host.png`）。
+  * 场景二（被控→主控）：`DISPLAY=:97 xclip -selection clipboard` 写入 `来自被控端剪贴板 2026-12-24`；约 3 秒后 `DISPLAY=:99 xclip -o -selection clipboard` 读回完全一致；host 日志 `已发送 Linux 剪贴板文本到主控端 chars=19`（截图 `linux-clipboard-host-to-controller.png`）。
+  * 场景三（关闭同步）：点击会话工具栏「剪贴板」按钮（Toast `剪贴板同步已关闭`，截图 `linux-clipboard-toggle-off.png`），在被控端写入 `关闭同步后的远端剪贴板`，等待 2.5 秒后主控端剪贴板仍为 `来自被控端剪贴板 2026-12-24`（忽略远端变化）。
+  * 场景四（重新开启）：再次点击「剪贴板」按钮（Toast `剪贴板同步已开启`），被控端写入 `重新开启后的远端剪贴板`，等待 3 秒后主控端剪贴板读回 `重新开启后的远端剪贴板`（截图 `linux-clipboard-toggle-on.png`）。
+- 归档截图：`linux-clipboard-connected.png`、`linux-clipboard-controller-to-host.png`、`linux-clipboard-host-to-controller.png`、`linux-clipboard-toggle-off.png`、`linux-clipboard-toggle-on.png`。
+
+四、未执行项与说明
+- 仅支持纯文本（单条上限 8000 UTF-16 码元，超长截断）；不支持图片、文件或富文本剪贴板格式。
+- 主控端每 700ms 轮询本地剪贴板、Linux 被控端每 250ms 轮询选区所有者；连接建立时读取本地剪贴板作为基线，连接前已有内容不会主动发送到对端；关闭同步期间不发送本地变化、不写入远端文本（仍轮询以跟踪基线，重新开启后只同步后续变化）。
+- Linux 被控端读取外部应用剪贴板时仅请求 `UTF8_STRING` 且不支持 `INCR` 大数据（超过单次属性长度/INCR 的剪贴板内容会跳过）；不响应 `TARGETS` 之外的其它目标类型。
+- 主控端 `xclip -o` 读取依赖 Flutter Linux GTK 将写入内容设为 CLIPBOARD 选区；真实桌面环境（GNOME/KDE 剪贴板管理器、Wayland）未验证；`wss://` 信令、Windows 应用实机 E2E 未重跑（Windows 被控端剪贴板逻辑沿用 T3.5，本轮通过 FFI 本地 HostRuntime 集成测试在 Windows 验证收发通道）；剪贴板内容仅在会话内存中传递，不写入日志与磁盘（详见 `docs/security-review.md` §5.24 与 `docs/privacy.md`）。

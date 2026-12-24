@@ -30,3 +30,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-deny
       - name: cargo-deny
         run: cargo deny check licenses advisories bans
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo-audit
+        run: cargo audit

@@ -1,0 +1,72 @@
+T3.4 Windows 多显示器与 DPI 缩放验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `crates/mz-win-core/src/display.rs`（新建）：`ensure_process_dpi_awareness`（Per-Monitor V2，失败回退 `SetProcessDPIAware`）、`MonitorInfo`（编号/设备名/名称/矩形/主显示器/DPI/缩放百分比/摘要）、`MonitorSelector`（`primary`、`1`、`#2` 解析）、`enumerate_monitors`/`select_monitor`/`resolve_monitor`/`format_monitor_list`。
+- `crates/mz-win-core/src/capture.rs`：`WindowsScreen::new_for_monitor(&MonitorSelector)`、`monitor()`；WGC 以目标显示器中心点 `MonitorFromPoint(..., MONITOR_DEFAULTTONEAREST)` 创建捕获项；GDI 回退 `BitBlt` 使用目标显示器 `left/top` 与宽高。
+- `crates/mz-win-core/src/input.rs`：`WindowsInput::new_for_monitor(&MonitorInfo)`；鼠标 `MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` 按目标显示器物理像素映射到虚拟桌面；`normalize_to_virtual` 支持单屏、右侧副屏与负坐标副屏。
+- `crates/mz-win-core/src/privacy.rs`：`WindowsPrivacyScreen::start_on_rect(left, top, width, height)`，会话隐私屏覆盖所选显示器；`start()` 仍默认主显示器。
+- `crates/mz-win-core/src/host.rs`：`WindowsHostOptions.monitor`（默认 `Primary`，Debug 输出且密码继续脱敏）；捕获/输入按所选显示器初始化；隐私屏使用所选显示器矩形；就绪日志含显示器摘要。
+- `crates/mz-win-core/src/lib.rs` / `Cargo.toml`：导出显示器 API；`windows-sys` 新增 `Win32_UI_HiDpi` feature（无新增依赖）。
+- `crates/mz-host/src/main.rs`：新增 `--monitor primary|编号`、`--list-monitors`；启动时校验并打印 `目标显示器: ...`；`--help`/`--privacy-screen` 文案更新。
+
+二、单元测试与静态检查（2026-12-24，Windows，cargo 1.100.1）
+- `cargo test -p mz-win-core --release -- --test-threads=1 --skip capture::tests --skip mouse_move_updates_cursor_position`：
+  ```
+  test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.53s
+  ```
+  新增/更新覆盖：
+  * `display::tests::parses_monitor_selector`：`primary`/` PRIMARY `/`2`/`#3` 解析与 `0`/空串/非法值拒绝、Display 输出；
+  * `display::tests::selects_primary_and_indexed_monitors`：合成双屏选择主屏/副屏、副屏 144 DPI → 150%、越界错误包含 `#3 不存在` 与可用显示器列表；
+  * `display::tests::computes_scale_percentage_from_dpi`：96→100、120→125、144→150、168→175、192→200；
+  * `display::tests::enumerates_monitors_with_valid_geometry`：真实枚举至少一个显示器、主显示器排 #1、几何/DPI/摘要格式有效；
+  * `input::tests::normalizes_mouse_to_selected_monitor_on_virtual_desktop`：单屏、右侧 1920x1080 副屏（虚拟桌面 3840x1080）、左侧负坐标副屏映射；
+  * `privacy::tests::starts_excluded_overlay_on_requested_rect`：`start_on_rect(10, 20, 640, 480)` 窗口 `GetWindowRect` 精确匹配并正常销毁；
+  * `host::tests::default_options_are_windows_and_lan_friendly` 断言默认 `monitor=Primary`；`options_debug_redacts_password` 断言 Debug 含 `monitor` 且不含密码。
+- `cargo test -p mz-win-core --release invalid_monitor_selector`：
+  ```
+  test capture::tests::invalid_monitor_selector_reports_available_monitors ... ok
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out
+  ```
+  越界 `MonitorSelector::Index(usize::MAX)` 返回错误并列出当前显示器设备名（同时修复 `usize::MAX + 1` 溢出，错误编号显示为 `#0` 由 saturating_add 处理）。
+- `cargo clippy -p mz-win-core -p mz-host --all-targets --release -- -D warnings` → 通过（exit 0）。
+- `cargo build -p mz-host --release` → `Finished release profile`（exit 0）。
+
+三、CLI 冒烟验证（2026-12-24，Windows）
+- `mz-host.exe --list-monitors`（exit 0）：
+  ```
+  检测到 1 台显示器（使用 --monitor primary 或编号选择）:
+  #1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%)
+  ```
+  说明：当前为断开连接的 RDP 单虚拟显示环境（设备名 `WinDisc`，2300x1080，系统 DPI 120 = 125%）。
+- `mz-host.exe --help`（节选）：
+  ```
+  --privacy-screen 远端会话期间在所选显示器显示隐私屏（本地黑屏、抓屏排除），会话结束自动关闭。
+  --monitor 选择要捕获和控制的显示器（primary 或编号，编号见 --list-monitors；默认 primary）；输入坐标映射到所选显示器，支持多显示器与不同 DPI 缩放。
+  --list-monitors 列出当前所有显示器（编号、名称、分辨率、位置、主显示器标记与 DPI 缩放）后退出。
+  ```
+- `mz-host.exe --monitor 99 --bind 127.0.0.1:0 --password 123456`（exit 1）：
+  ```
+  Error: 选择显示器失败
+  Caused by:
+      显示器编号 #99 不存在（当前可用: #1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%)）
+  ```
+- `mz-host.exe --monitor abc --bind 127.0.0.1:0 --password 123456`（exit 1）：
+  ```
+  Error: 无效的显示器选择 `abc`（使用 primary 或编号，例如 2）
+  ```
+- `mz-host.exe --monitor 1 --bind 127.0.0.1:18083 --password 123456 --auto-accept`（启动 4 秒后脚本终止）：
+  ```
+  WARN Windows.Graphics.Capture 初始化失败，回退 GDI 截屏 error=创建显示器捕获项失败（#1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%)；可能缺少交互式桌面）: Could not capture the given monitor. (0x80070057) monitor=#1 ...
+  INFO 屏幕捕获后端: GDI BitBlt monitor=#1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%) width=2300 height=1080
+  ...
+  目标显示器: #1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%)
+  ...
+  INFO Windows 被控端就绪，等待主控连接 device_id=MZ-8F3K-2Q screen="2300x1080" monitor=#1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%) capture="gdi" fps=10 max_width=1280 quality=65
+  ```
+
+四、未执行项与限制
+- 当前环境仅 1 台显示器（断开的 RDP 虚拟显示 `WinDisc`），未做真实多显示器跨屏抓屏/输入与隐私屏覆盖人工验证；多显示器布局、DPI 缩放换算与虚拟桌面坐标映射由合成双屏单测覆盖。建议在物理双屏（含不同 DPI 缩放）或已连接桌面会话上执行 `mz-host --list-monitors` 后分别以 `--monitor 1/2` 连接验证画面、鼠标坐标与 `--privacy-screen` 覆盖范围。
+- 断开的 RDP 会话无交互桌面，`capture::tests` 中 3 项截屏测试（`captures_screen_with_preferred_backend`、`captures_screen_and_encodes_jpeg`、`gdi_fallback_backend_still_captures`）因 `BitBlt 截屏失败` 失败，属环境限制（同 T3.6）；窗口创建与显示器枚举/选择测试均通过。
+- 显示器选择在启动时通过 `--monitor` 生效，会话中切换显示器、多显示器切换 UI 与自定义分辨率/缩放协商由后续 T4.6 及主控端接入（T4.2）完成。
+- Linux 多显示器不在 T3.4（Windows 被控端）范围内，未改动 Linux 端代码。

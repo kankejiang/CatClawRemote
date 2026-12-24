@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>猫爪远程 · 前端实测截图</title>
+<style>
+  :root {
+    --bg: #070b12;
+    --panel: #0e141f;
+    --line: rgba(255, 255, 255, 0.09);
+    --text: #edf2fa;
+    --muted: #8d9bb0;
+    --dim: #5f6d82;
+    --accent: #ff7a45;
+    --accent2: #ffb057;
+    --mint: #39d8aa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 520px at 12% -6%, rgba(255, 122, 69, 0.14), transparent 70%),
+      radial-gradient(800px 520px at 92% 108%, rgba(64, 120, 255, 0.14), transparent 58%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+    padding: 40px 28px 64px;
+  }
+  header { max-width: 1280px; margin: 0 auto 34px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 12px;
+    background: linear-gradient(135deg, #ff9b55, #ff6038);
+    display: grid; place-items: center; font-size: 20px;
+    box-shadow: 0 8px 24px rgba(255, 104, 56, 0.35);
+  }
+  h1 { font-size: 24px; margin: 0; font-weight: 600; letter-spacing: 0.3px; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 8px; line-height: 1.7; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .pill {
+    font-size: 11px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(57, 216, 170, 0.1); color: #9af3d8;
+    border: 1px solid rgba(57, 216, 170, 0.22);
+  }
+  .pill.amber { background: rgba(255, 196, 92, 0.08); color: #ffd48b; border-color: rgba(255, 196, 92, 0.25); }
+  section { max-width: 1280px; margin: 0 auto 44px; }
+  h2 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .sec-desc { color: var(--dim); font-size: 12px; margin-bottom: 16px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 16px;
+  }
+  .grid.android { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  figure {
+    margin: 0; background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  figure img {
+    width: 100%; height: auto; display: block; cursor: zoom-in;
+    background: #05080e;
+  }
+  figcaption {
+    padding: 10px 12px 12px; font-size: 12px; color: var(--muted);
+    line-height: 1.6;
+  }
+  figcaption b { color: var(--text); font-weight: 500; display: block; margin-bottom: 2px; }
+  .note {
+    max-width: 1280px; margin: 0 auto; padding: 14px 16px; font-size: 12px;
+    color: var(--dim); border: 1px dashed var(--line); border-radius: 12px; line-height: 1.8;
+  }
+  a { color: var(--accent2); }
+  .video-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px; align-items: start;
+  }
+  .video-card {
+    background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line);
+    border-radius: 14px; padding: 12px;
+  }
+  .video-card video {
+    width: 100%; max-height: 520px; border-radius: 10px; display: block;
+    background: #05080e;
+  }
+  .video-card .cap { margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .video-card .cap b { color: var(--text); display: block; margin-bottom: 2px; font-weight: 500; }
+  .proof-links { margin-top: 12px; font-size: 12px; color: var(--muted); line-height: 2; }
+  .proof-links a { margin-right: 12px; }
+  dialog { background: #05080e; border: 1px solid var(--line); border-radius: 14px; padding: 10px; max-width: 94vw; max-height: 94vh; }
+  dialog img { max-width: 100%; max-height: 88vh; display: block; border-radius: 8px; }
+  dialog::backdrop { background: rgba(3, 6, 11, 0.86); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">🐾</div>
+    <div>
+      <h1>猫爪远程 · 前端实测截图</h1>
+      <div class="sub">按 design/maozhua-ui-demo.html 实现的 PC（Flutter Desktop）与 Android（Kotlin + Jetpack Compose）前端，在 10.0.0.108（Linux + Android 模拟器）上的实测画面。<br>说明：界面与文案按 demo 复刻，连接流程/桌面画面/延迟目前仍是前端模拟数据；但 App 本身是真实编译运行的原生程序（Linux 二进制 / Android APK）。</div>
+    </div>
+  </div>
+  <div class="meta">
+    <span class="pill">Android 14 模拟器 · 1080×2400</span>
+    <span class="pill">Linux Xvfb · 1920×1080</span>
+    <span class="pill amber">前端模拟数据（待接后端 FFI / WebRTC）</span>
+    <span class="pill">含实时录屏与 SHA-256 校验</span>
+  </div>
+</header>
+
+<section>
+  <h2>真实功能实测：Android 控 Windows（局域网 WebRTC）</h2>
+  <div class="sec-desc">
+    2026-12-23 晚：Android 模拟器（10.0.0.108 / emulator-5554）通过局域网真实控制 Windows 主机（10.0.0.110）。
+    Windows 被控端 <code>mz-host</code> 首版用 GDI 截取桌面、JPEG 分片经 WebRTC DataChannel 推送（现已升级为 WGC 捕获 + H.264 视频轨，见下）；Android 用 WebRTC SDK 显示真实画面并发送鼠标/键盘事件。
+    验证：触控板滑动把 Windows 光标从 (200,200) 移到 (2084,351)；Android 点击 Windows 测试窗口并用虚拟键盘输入 <code>hello</code>，Windows 文本框内容变为 <code>hello</code>；断开后可重连。
+  </div>
+  <div class="sec-desc">
+    2026-12-23 22:13 手势优化：连接后自动横屏沉浸式全屏，整个画面即触控区：单击=左键、双击=左键双击、长按震动后直接松手=右键、长按震动后滑动=左键拖拽（超过 touch slop 才进入拖拽）；底部悬浮栏保留左键/右键/修饰键/键盘/断开。实测单击/双击/长按松手右键/长按拖拽/虚拟键盘输入/断开恢复竖屏均通过。后续 T5.3/T5.4/T5.5：新增双指滚动滚轮、虚拟键盘 F1–F12 与数字符号层、左上角统计 HUD（fps/kbps/RTT）及点击切换画质档位（自动/高清/流畅）。
+  </div>
+  <div class="sec-desc">
+    2026-12-23 23:00 体验与稳定性：新增剪贴板纯文本双向同步（Windows <code>Set-Clipboard</code> ↔ Android，实测 23/21 字符同步且无回声循环）、双指捏合本地缩放（1×–4×，HUD 显示倍率，缩放后坐标映射正确）、断线自动重连（杀 host 后依次第 1/2/3 次重试，host 重启后恢复画面与剪贴板，最多 3 次）。
+  </div>
+  <div class="sec-desc">
+    2026-12-23 23:50 LP-7 H.264 视频轨：Windows GDI 捕获 → Media Foundation H.264 编码（低延迟 CBR，默认 1280×592 @ 10 fps）→ WebRTC video track → Android MediaCodec + SurfaceViewRenderer 解码渲染，HUD 实时显示 fps/kbps 并标注「H.264 视频」。实测 9–10 fps / ~1.2 Mbps，切高清后重建 1600×736 @ 12 fps / 3.12 Mbps 画面继续，点击输入与剪贴板仍走 DataChannel 正常，断线重连后视频自动恢复；主控 offer 无视频或编码失败时回退 JPEG over DataChannel。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 00:12 T3.1 Windows.Graphics.Capture 捕获：Windows 被控端默认改用 WGC（D3D11 帧池 + 暂存纹理回读，含光标，独立捕获线程；初始化失败自动回退 GDI），修复 Windows 11 26100 退出时 <code>GraphicsCapture.dll</code> 卸载崩溃；实测 host 日志 <code>屏幕捕获后端: Windows.Graphics.Capture width=2300 height=1080</code> / <code>capture="wgc"</code>，Android 端 H.264 视频、点击输入、画质切换（高清/流畅/自动）、优雅断开重连与剪贴板同步均正常。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 00:20 编码器完善：Media Foundation H.264 硬件 MFT 优先（枚举硬件候选并解锁异步 MFT），激活/配置失败自动回退软件 MFT（实测虚拟机内 Intel QSV 候选激活失败后回退 <code>H264 Encoder MFT</code> 正常出流）；新增 RTCP PLI/FIR 检测拦截器与 <code>H264Encoder::request_key_frame()</code>，收到关键帧请求后通过 <code>CODECAPI_AVEncVideoForceKeyFrame</code> 让下一帧输出 IDR；mz-lan 真实 WebRTC 会话集成测试验证远端 PLI 可到达 answerer。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 01:00 T5.4 外接鼠标：模拟器内 uinput 虚拟鼠标注入真实内核鼠标事件，Android 端悬停移动远端光标、左键按下拖拽、右键/中键点击、纵向/横向滚轮（经 <code>RemoteScrollBridge</code> 从 <code>ACTION_SCROLL</code> 转发）全部到达 Windows host 并注入；触摸单击/手势路径无回归。协议按键扩展 4 后退/5 前进（Windows 映射 XBUTTON1/2、Linux 映射 X11 按钮 8/9；Android 14 系统占用后退侧键为返回、丢弃前进侧键）。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 01:16 T1.7/T1.8/LP-4 主机侧直连 WSS：<code>mz-host --direct</code> 启动 TLS 网关（默认 :8443），自签名证书持久化（<code>direct-cert.pem</code>/<code>direct-key.pem</code>）并打印 SHA-256 指纹，自动添加 Windows 防火墙入站规则；<code>mz-lan-connect --tls-fingerprint</code> 完成证书指纹固定校验（错误指纹被拒绝，正确指纹完成 WebRTC DataChannel ping/pong）；从 Debian 经局域网 TLS 1.3 握手得到的证书指纹与主机打印一致。Android T5.7 域名直连入口随后接入（见下）。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 01:36 T5.7 Android 域名直连入口：输入 <code>wss://desktop.example.test:8443/ws</code>（模拟器 hosts 指向 Windows 10.0.0.110，解析 A=10.0.0.110、AAAA 无），后台通过 OkHttp <code>Dns</code> 解析 A/AAAA 并以只读 TLS 探测叶证书 SHA-256；首次连接弹出确认弹层展示分组指纹，核对后信任并按 <code>host:port</code> 持久化（TOFU），建立固定指纹 WSS 会话（H.264 视频 + DataChannel 点击输入正常）；二次连接与应用重启复用已存指纹不再弹窗；主机更换证书（47f9cc09...）后，重连被 <code>PinnedTrustManager</code> 以“证书指纹不匹配”拒绝 3 次，手动连接则在探测后弹出“证书指纹已变化，已拒绝连接”并并列期望/实际指纹，仅允许明确清除信任记录后重新确认。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 01:52 LP-7 视频码率自适应：Windows 被控端 H.264 视频轨在默认拦截器链上安装 GCC + TWCC 发送端 + pacer，优先跟随 Android libwebrtc 的 RTCP TWCC 带宽估计（缺失/过期时回退 RR 丢包与发送阻塞），通过 Media Foundation <code>CODECAPI_AVEncCommonMeanBitRate</code> 在线动态更新编码器 CBR 码率（不重建编码器）。实测模拟器内核 <code>iptables</code> 注入 15% 下行 UDP 丢包后，RR 丢包率升至 4.7%–24.6%，GCC 目标与编码器码率逐级从 2.6 Mbps 下调至 300 kbps 下限（HUD 258 kbps）；移除丢包后同会话逐级恢复至 2.6 Mbps 上限（HUD 恢复 9 fps · 726 kbps）。另含真实 WebRTC 集成测试验证 answerer 收到主控端 TWCC 反馈并产生带宽估计更新。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 02:50 T6.1 设备身份 Ed25519 与 SDP DTLS 指纹签名/验签：Rust（Windows/Linux）与 Android（纯 Kotlin <code>Ed25519.kt</code> + <code>DeviceIdentity.kt</code>，无新增依赖）均持久化设备身份、在 <code>hello/connect_request</code> 发送真实公钥，并对 <code>offer/answer</code> 的 DTLS 指纹签名（<code>ed25519:&lt;Base64&gt;</code>，绑定 <code>session_id</code> 与方向）；对端验签失败发送 <code>fingerprint_verify_failed</code> 并断开，通过后双方按协议 §3 计算 6 位 SAS。实测 Android ↔ Windows 直连 WSS 首次会话双方 SAS 均为 <code>558196</code>，应用重启后公钥不变、TOFU 命中重连 SAS <code>009187</code>；Linux 被控端与主控端 SAS <code>005080</code>；<code>lan_flow</code> 集成测试验证伪造 offer/answer 签名被拒且 host 可接受后续合法会话。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 03:14 T6.2 首次配对 SAS 确认码与配对记录：Android 首次连接未配对主机时弹出「首次配对 · 核对确认码」弹层（显示主机名、<code>365 955</code> 与主机公钥标识 <code>10ff40ac0b7b02c0</code>），点击「信任此设备」后写入 <code>SharedPreferences device_pairings</code> 并继续建连；应用重启二次连接直接跳过弹层进入 H.264 会话（主机日志 <code>peer_trusted=true</code>，<code>first_sas=365955</code> 保留、<code>last_sas=933984</code> 更新）；取消配对发送 <code>user_rejected</code> 后主机约 0.4s 中止等待且不写记录，随后重新配对成功；「我的」页可查看/忘记已配对设备。Linux ↔ Linux 首轮 SAS <code>482758</code>（首次配对）、第二轮 SAS <code>770163</code>（<code>peer_trusted=true</code>）。
+  </div>
+  <div class="sec-desc">
+    2026-12-24 03:29 T6.3 一次性密码、被控端确认与错误次数限制联调：被控端（Windows/Linux 终端）默认对每个主控连接提示主控名称/公钥标识与密码校验状态并读取 <code>[y/N]</code>（<code>--auto-accept</code> 可关闭），拒绝发送 <code>connection_rejected{reason:"user_rejected"}</code>；会话进行中新请求回复 <code>busy</code>；信令网关对同一主控连接 5 次错误密码进入指数退避并返回 <code>rate_limited</code>。实测 Android：错误密码首页提示「连接失败：临时密码错误」；主机终端输入 <code>n</code> 拒绝后首页提示「连接失败：主机拒绝了连接」；再次连接主机输入 <code>y</code> 接受后进入 H.264 会话（SAS <code>960999</code>，已配对跳过 SAS 弹层）；Linux 侧验证 <code>bad_password</code>/<code>user_rejected</code>/<code>busy</code>/接受并 40 帧 H.264。
+  </div>
+  <div class="fig-grid">
+    <figure>
+      <img src="android-windows/android-controls-windows-fullscreen.png" alt="横屏全屏控制真实 Windows 桌面">
+      <figcaption><b>全屏触摸方案</b>连接后横屏沉浸式全屏（2400×1080），真实 Windows 画面铺满，底部悬浮栏提供左键/右键/修饰键/键盘/断开。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-fullscreen-typed.png" alt="横屏全屏虚拟键盘输入 hello">
+      <figcaption><b>全屏下真实输入</b>点击底栏「键盘」输入 <code>hello</code>，Windows 测试窗口显示 hello；长按拖拽日志为左键按下 + MouseMove + 左键抬起，无额外误触。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows.png" alt="Android 显示真实 Windows 桌面">
+      <figcaption><b>首版竖屏会话</b>首版触控板/直接触控方案（现已替换为横屏全屏直接触摸）。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-portrait-restored.png" alt="断开后恢复竖屏首页">
+      <figcaption><b>断开恢复</b>点击底栏「断开」后恢复竖屏 1080×2400 首页与系统栏，WebRTC/DataChannel 已关闭。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/clipboard_win_to_android.png" alt="Windows 剪贴板同步到 Android">
+      <figcaption><b>剪贴板：Windows → Android</b>Windows <code>Set-Clipboard</code> 写入文本，被控端轮询后经 <code>clipboard</code> 消息下发，Android 写入系统剪贴板并显示系统浮层；日志 <code>已发送 chars=23</code> / <code>已应用 chars=23</code>。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/clipboard_android_to_win.png" alt="Android 剪贴板同步到 Windows">
+      <figcaption><b>剪贴板：Android → Windows</b>Android 复制内容后自动发送到 Windows 剪贴板，toast 提示“已发送手机剪贴板到电脑”，host 日志 <code>已应用主控端剪贴板文本 chars=21</code>，Windows <code>Get-Clipboard</code> 读回一致。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/pinch_zoom.png" alt="双指捏合缩放 2.5x">
+      <figcaption><b>双指捏合缩放</b>双指展开把远端画面本地放大到 2.5×，HUD 追加“缩放 2.5×”，焦点下内容保持不动；放大后双指拖动平移、点击仍映射正确远端坐标；期间 host 未收到滚轮/点击。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/reconnect_overlay.png" alt="断线自动重连覆盖层">
+      <figcaption><b>断线自动重连</b>杀掉 Windows host 后会话页保持并显示“连接中断，正在重连（1/3）…”，按 1.5s/3s/4.5s 退避最多重试 3 次；host 重启后自动恢复画面、画质配置与剪贴板同步。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-h264.png" alt="H.264 视频轨真实桌面">
+      <figcaption><b>H.264 视频轨</b>Windows 端 GDI 捕获（后续升级为 WGC，见下）→ Media Foundation H.264 编码（低延迟 CBR）→ WebRTC video track；Android 端 <code>DefaultVideoDecoderFactory</code>/MediaCodec 解码并共享 EGL 上下文用 <code>SurfaceViewRenderer</code> 渲染。HUD 显示 8 fps · 1212 kbps · 3 ms · H.264 视频，桌面画面与底部触控栏/模拟光标叠加正常。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-h264-hd.png" alt="H.264 高清档位 1600x736">
+      <figcaption><b>画质档位 × H.264</b>点击 HUD 切到高清：host 日志“已应用主控端串流配置 fps=12 max_width=1600 quality=78”并“重建 H.264 编码器 width=1600 height=736 fps=12 bitrate=3120000”；Android 继续解码，HUD 11 fps · 1578 kbps，画面更清晰。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-h264-reconnected.png" alt="H.264 断线重连恢复">
+      <figcaption><b>H.264 重连恢复</b>杀掉 host 后自动重连（第 1/3、2/3 次），host 重启后收到新的远端 H.264 视频轨并渲染首帧，HUD 恢复约 11 fps · 1558 kbps；输入与剪贴板仍走 DataChannel。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-wgc.png" alt="WGC 捕获 H.264 视频">
+      <figcaption><b>WGC 捕获</b>Windows 端改用 <code>Windows.Graphics.Capture</code>（D3D11 帧池回读，失败自动回退 GDI）→ Media Foundation H.264 → WebRTC video track；HUD 显示 2300×1080 · 9 fps · 1160 kbps · 1 ms · H.264 视频。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-wgc-hd.png" alt="WGC 捕获高清档位">
+      <figcaption><b>WGC × 高清档位</b>点击 HUD 切高清，host 日志“已应用主控端串流配置 fps=12 max_width=1600 quality=78”并“重建 H.264 编码器 width=1600 height=736 fps=12 bitrate=3120000”，Android 继续渲染高清画面（约 12 fps · 1550 kbps）。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-wgc-reconnected.png" alt="WGC 断开重连恢复">
+      <figcaption><b>WGC 重连恢复</b>返回键断开后 host 关闭 DataChannel 并等待下次连接；再次连接后新会话重新建立 H.264 视频轨并渲染首帧，点击输入与剪贴板继续走 DataChannel。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-controls-windows-mouse.png" alt="Android 外接鼠标控制 Windows">
+      <figcaption><b>外接鼠标</b>通过 uinput 虚拟鼠标注入内核级鼠标事件：悬停移动远端光标、左键按下拖拽、右键/中键点击与纵横滚轮均到达 host（host 日志记录 MouseMove / MouseButton 1·2·3 / Wheel dx·dy）；底部虚拟键盘与触控栏仍可用。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-direct-tls-confirm.png" alt="Android 首次连接确认证书指纹">
+      <figcaption><b>证书指纹确认（T5.7）</b>输入 <code>wss://desktop.example.test:8443/ws</code>，展示主机/信令/A 记录 10.0.0.110/AAAA 无与分组 SHA-256 指纹（FC:DA:CA:0A:...:E2:29，与 mz-host 终端打印一致）；用户核对后「信任并连接」，按 host:port 持久化 TOFU。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-direct-wss-session.png" alt="Android 直连 WSS 会话">
+      <figcaption><b>直连 WSS 会话（T5.7）</b>信任指纹后以固定指纹校验的 WSS 完成信令与 WebRTC 建连，H.264 视频渲染 Windows 桌面（HUD 1024×768 · 9–10 fps · ~1 Mbps · 2 ms），点击输入经 DataChannel 到达 host；二次连接与应用重启复用 TOFU 指纹不再弹窗。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-direct-tls-mismatch.png" alt="Android 证书指纹变化被拒绝">
+      <figcaption><b>指纹变化拒绝（T5.7）</b>主机更换证书（实际 47:F9:CC:09:...）后，Android 弹出「证书指纹已变化，已拒绝连接」并列已保存期望指纹（FC:DA:CA:0A:...）与实际指纹；不会自动覆盖信任，仅可关闭或明确清除信任记录后重新确认。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-adaptive-bitrate-low.png" alt="Android 高丢包下码率自适应下调">
+      <figcaption><b>丢包下码率自适应（LP-7）</b>模拟器 iptables 注入 15% 下行 UDP 丢包：RR fraction_lost 升至 4.7%–24.6%，TWCC/GCC 目标与 MF 编码器码率由 2.6 Mbps 逐级下调至 300 kbps 下限；截图 HUD 显示 258 kbps（高丢包下短暂卡顿）。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-adaptive-bitrate-recovered.png" alt="Android 移除丢包后码率恢复">
+      <figcaption><b>拥塞解除后恢复（LP-7）</b>移除 iptables 丢包规则后，同一会话同一编码器逐级恢复：565 kbps → 654 kbps → … → 2.6 Mbps（封顶当前画质档位），截图 HUD 恢复 9 fps · 726 kbps · 2 ms。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-identity-sas-session.png" alt="T6.1 签名握手通过后的 Android 会话">
+      <figcaption><b>设备身份签名握手（T6.1）</b>Android 使用持久化 Ed25519 身份签名 offer 并验签主机 answer，双方记录相同 6 位 SAS（558196；重连 009187），随后正常渲染 Windows 桌面 H.264 视频。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-pairing-sas-sheet.png" alt="T6.2 首次配对 SAS 确认弹层">
+      <figcaption><b>首次配对 SAS 确认（T6.2）</b>与 Windows 工作站首次配对时弹出底部弹层：显示 6 位确认码 <code>365 955</code>、主机名与公钥标识 <code>10ff40ac0b7b02c0</code>（与主机日志 <code>local_key</code> 一致），核对后「信任此设备」或「取消」。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-paired-devices-settings.png" alt="T6.2 已配对设备列表">
+      <figcaption><b>已配对设备（T6.2）</b>「我的」页展示已配对主机 Windows 工作站、配对 SAS <code>539810</code> 与公钥前缀，可点「忘记」移除记录（下次连接重新核对 SAS）。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-password-error.png" alt="T6.3 一次性密码错误提示">
+      <figcaption><b>错误密码提示（T6.3）</b>Android 输入错误一次性密码（<code>000000</code>），信令网关返回 <code>connect_failed{reason:"bad_password"}</code>，首页 Toast 显示「连接失败：临时密码错误」；主机未收到连接请求。</figcaption>
+    </figure>
+    <figure>
+      <img src="android-windows/android-host-rejected.png" alt="T6.3 主机拒绝连接提示">
+      <figcaption><b>主机拒绝提示（T6.3）</b>被控端终端提示 <code>[y/N]</code> 输入 <code>n</code>，发送 <code>connection_rejected{reason:"user_rejected"}</code>；Android 首页 Toast 显示「连接失败：主机拒绝了连接」。</figcaption>
+    </figure>
+  </div>
+  <div class="proof-links">
+    <a href="android-windows/verification.txt">实测日志与验证记录</a>
+  </div>
+</section>
+
+<section>
+  <h2>因果验证：杀进程 → 重启 → 现场输入唯一内容</h2>
+  <div class="sec-desc">
+    为了排除“静态 demo 页面”，直接对运行中的原生应用做因果实验：<br>
+    <b>PC</b>：先强制结束 <code>mz_desktop</code> 进程，Xvfb 画面变成纯黑桌面（仅 390 字节的 PNG），再重启 Linux 构建产物 <code>/opt/mz-desktop/build/linux/x64/debug/bundle/mz_desktop</code>，界面恢复；随后用鼠标点击设备码输入框，现场键入 demo 中不存在的 <code>MZ-PROOF-2026</code>，再点击连接，进入会话后顶部设备码同步显示 <code>MZ-PROOF-2026</code>。<br>
+    <b>Android</b>：先 <code>adb shell am force-stop com.maozhua.remote</code>，画面回到 Android 系统桌面；再 <code>am start</code> 重新启动已安装 APK，在设备码输入框现场键入 <code>MZPROOF26</code>（<code>uiautomator dump</code> 输出中可检索到该文本），点击连接后会话顶部显示 <code>MZPROOF26</code>。<br>
+    以上全过程均由同一段未剪辑录屏记录；文件 SHA-256 与远端进程信息见 <a href="proof/verification.txt">proof/verification.txt</a>。
+  </div>
+  <div class="video-grid">
+    <div class="video-card">
+      <video src="proof/pc-proof.mp4" controls playsinline preload="metadata"></video>
+      <div class="cap"><b>PC 端 · 21.5 秒因果验证录屏</b>运行中 → 杀进程后画面全黑 → 重启应用 → 输入 <code>MZ-PROOF-2026</code> → 连接 → 会话顶部显示 <code>MZ-PROOF-2026</code>，鼠标坐标随移动变化。</div>
+    </div>
+    <div class="video-card">
+      <video src="proof/android-proof.mp4" controls playsinline preload="metadata"></video>
+      <div class="cap"><b>Android 端 · 17.9 秒因果验证录屏</b>强制停止后回到 Android 系统桌面 → 重新启动 APK → 输入 <code>MZPROOF26</code> → 连接 → 会话顶部显示 <code>MZPROOF26</code>。</div>
+    </div>
+  </div>
+  <div class="proof-links">
+    逐步截图证据：
+    <a href="proof/pc-proof-killed.png">PC 杀进程后黑屏</a>
+    <a href="proof/pc-proof-restarted.png">PC 重启后恢复</a>
+    <a href="proof/pc-proof-typed.png">PC 输入 MZ-PROOF-2026</a>
+    <a href="proof/pc-proof-session.png">PC 会话显示 MZ-PROOF-2026</a>
+    <a href="proof/android-proof-launcher.png">Android 停止后回到系统桌面</a>
+    <a href="proof/android-proof-typed.png">Android 输入 MZPROOF26</a>
+    <a href="proof/android-proof-session.png">Android 会话显示 MZPROOF26</a>
+    <a href="proof/verification.txt">远端校验信息</a>
+  </div>
+</section>
+
+<section>
+  <h2>实测录屏（真实进程实时录制）</h2>
+  <div class="sec-desc">
+    PC：远端 Linux 上 <code>ffmpeg -f x11grab</code> 抓取 Xvfb :99 全屏（1920×1080，含真实鼠标指针与状态变化）；
+    Android：<code>adb shell screenrecord</code> 在 emulator-5554 上录制，同时用 <code>adb shell input tap/swipe</code> 操作界面。
+  </div>
+  <div class="video-grid">
+    <div class="video-card">
+      <video src="pc-demo.mp4" controls playsinline preload="metadata"></video>
+      <div class="cap"><b>PC 端 · 21 秒实时录屏</b>连接设备 → 本机被控 → 模拟收到连接请求 → 接受 → 连接中 → 远程会话并移动鼠标 → 断开 → 历史记录 → 设置。窗口为 1320×820，外侧黑色区域是 Xvfb 1920×1080 桌面。</div>
+    </div>
+    <div class="video-card">
+      <video src="android-demo.mp4" controls playsinline preload="metadata"></video>
+      <div class="cap"><b>Android 端 · 27 秒实时录屏</b>首页 → 我的 → 设备 → 扫码 → 模拟扫描成功 → 连接请求弹层 → 接受 → 连接中 → 远程会话 → Ctrl + 虚拟键盘 a（Toast）→ 完成 → 触控板拖动 → 断开。</div>
+    </div>
+  </div>
+  <div class="proof-links">
+    证据文件：
+    <a href="live-pc-window.png">PC 实时窗口截图</a>
+    <a href="live-android-home.png">Android 实机截图（未裁剪 1080×2400）</a>
+    <a href="verification.txt">远端命令输出与校验信息</a>
+    <a href="pc-demo.mp4">pc-demo.mp4</a>
+    <a href="android-demo.mp4">android-demo.mp4</a>
+  </div>
+</section>
+
+<section>
+  <h2>Android 主控端（以下为界面首版截图，当时连接/画面为模拟数据）</h2>
+  <div class="sec-desc">APK 安装于 emulator-5554（AVD lx-verify），通过 adb 逐页操作并截图。</div>
+  <div class="grid android">
+    <figure><img src="android-01-home.png" alt="Android 首页" /><figcaption><b>连接（首页）</b>品牌头部、P2P 卖点、设备码/临时密码输入、最近使用与连接请求横幅</figcaption></figure>
+    <figure><img src="android-02-devices.png" alt="Android 设备页" /><figcaption><b>设备</b>已保存设备列表、在线/离线状态、添加设备与局域网发现</figcaption></figure>
+    <figure><img src="android-03-settings.png" alt="Android 我的页" /><figcaption><b>我的</b>画质模式、触控板惯性、自适应画质、声音与屏幕常亮</figcaption></figure>
+    <figure><img src="android-04-scanner.png" alt="Android 扫码页" /><figcaption><b>扫码</b>取景框四角、二维码示意、扫描线动画、模拟扫描成功</figcaption></figure>
+    <figure><img src="android-05-request-sheet.png" alt="Android 连接请求弹层" /><figcaption><b>连接请求弹层</b>SAS 6 位确认码 729 416，拒绝 / 接受连接</figcaption></figure>
+    <figure><img src="android-06-connecting.png" alt="Android 连接中" /><figcaption><b>连接中</b>雷达扩散动画与四步连接进度</figcaption></figure>
+    <figure><img src="android-07-session.png" alt="Android 远程会话" /><figcaption><b>远程会话</b>16:9 远端画面、触控板、修饰键、底部操作栏，Toast 提示已连接</figcaption></figure>
+    <figure><img src="android-08-keyboard.png" alt="Android 虚拟键盘" /><figcaption><b>虚拟键盘</b>Ctrl 修饰键已激活，标题栏显示「Ctrl + 按键发送」</figcaption></figure>
+    <figure><img src="android-09-key-toast.png" alt="Android 按键发送" /><figcaption><b>按键发送</b>点击 a 后 Toast「发送按键：Ctrl + a」，修饰键自动清空</figcaption></figure>
+    <figure><img src="android-10-touchpad-drag.png" alt="Android 触控板拖动" /><figcaption><b>触控板拖动</b>远端光标移至右上，坐标由 960,540 变为 1566,296</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>PC 端（Flutter Desktop · Linux；界面首版截图，尚未接真实后端）</h2>
+  <div class="sec-desc">Flutter 3.50.4 Linux 构建（debug bundle）运行于 Xvfb 1920×1080，使用 xdotool 模拟鼠标操作并截图，窗口 1320×820。</div>
+  <div class="grid">
+    <figure><img src="pc-01-home.png" alt="PC 连接设备页" /><figcaption><b>连接设备</b>侧边栏、设备码/临时密码表单、最近连接与卖点卡片</figcaption></figure>
+    <figure><img src="pc-02-host.png" alt="PC 本机被控页" /><figcaption><b>本机被控</b>设备码复制、临时密码刷新、允许被控开关、连接安全与本机网络</figcaption></figure>
+    <figure><img src="pc-03-request-dialog.png" alt="PC 连接请求弹窗" /><figcaption><b>连接请求弹窗</b>SAS 确认码 729 416，接受后进入连接流程</figcaption></figure>
+    <figure><img src="pc-04-connecting.png" alt="PC 连接中遮罩" /><figcaption><b>连接中</b>雷达动画与四步握手进度，背景为本机被控页</figcaption></figure>
+    <figure><img src="pc-05-session.png" alt="PC 远程会话" /><figcaption><b>远程会话</b>桌面模拟画面、顶部状态条（P2P 直连 / 12 ms / 1080p·60fps）、悬浮工具栏</figcaption></figure>
+    <figure><img src="pc-06-session-mouse.png" alt="PC 远端光标" /><figcaption><b>远端光标</b>鼠标移动后光标与坐标读数同步更新（x 1114 → x 722）</figcaption></figure>
+    <figure><img src="pc-07-history.png" alt="PC 历史记录" /><figcaption><b>历史记录</b>系统筛选（全部 / Windows / Linux / macOS）、会话统计与重连</figcaption></figure>
+    <figure><img src="pc-08-settings.png" alt="PC 设置" /><figcaption><b>设置</b>画面与性能、连接与体验、网络与直连、关于四个面板</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>LX-9 Linux 被控端 H.264 视频轨（X11 + OpenH264 + TWCC/GCC + 主控端 HUD）</h2>
+  <div class="sec-desc">
+    2026-12-24 02:13–02:14 Debian 10.0.0.108：Xvfb <code>:97</code> 1280×720（<code>xsetroot #17304f</code> + <code>xclock</code> + <code>xeyes</code> + <code>xlogo</code>）运行 <code>mz-linux-host</code>（X11 捕获 + OpenH264 Baseline ScreenContentRealTime CBR，初始 2.6 Mbps）；Linux <code>mz-linux-controller</code> 在 Xvfb <code>:98</code> 以默认视频 offer 连接：协商 H.264 + <code>transport-cc</code>，被控端首帧 12,590 B（含 SPS/PPS/IDR），收到主控端 PLI/FIR 后强制 IDR，0.2 s 收到 TWCC/GCC 估计 2,640,329 bps 并启用码率自适应；主控端 OpenH264 解码出 1280×720 RGB，headless 6 秒收 60 帧（10 fps，静态测试图约 3 kbps，移动鼠标约 104 kbps）。GUI 左上角 HUD 显示 <code>H264 10FPS 104KBPS 0MS</code>；输入经 DataChannel 到达 host：MouseMove、左键 1 / 右键 3 按下与抬起均记录「已应用远端输入事件」。同时验证 <code>--no-video</code> 回退 JPEG DataChannel（首帧 32,697 B，HUD 模式=JPEG 约 2,615 kbps，3 秒 30 帧）。
+  </div>
+  <div class="grid">
+    <figure><img src="linux-h264/linux-x11-source.png" alt="Xvfb 源桌面"><figcaption><b>X11 源桌面</b>Xvfb :97 1280×720，xclock/xeyes/xlogo 测试图案（mz-linux-host 捕获对象）。</figcaption></figure>
+    <figure><img src="linux-h264/linux-h264-decoded-frame.jpg" alt="Linux 主控端解码的 H.264 帧"><figcaption><b>H.264 解码帧</b>headless 主控端收到的 H.264 首帧（含 SPS/PPS/IDR，12,590 B）经 OpenH264 解码并保存，画面与源桌面一致；6 秒共 60 帧（10 fps）。</figcaption></figure>
+    <figure><img src="linux-h264/linux-controller-hud.png" alt="Linux 主控端窗口与 HUD"><figcaption><b>主控窗口与 HUD</b>Xvfb :98 上 GUI 主控端实时显示解码画面，左上角 HUD：<code>H264 10FPS 104KBPS 0MS</code>；鼠标移动与左右键点击经 DataChannel 注入源桌面。</figcaption></figure>
+  </div>
+  <p class="sec-desc"><a href="linux-h264/verification.txt">LX-9 实测日志与验证记录</a></p>
+</section>
+
+<section>
+  <h2>T6.1 设备身份 Ed25519 与 SDP DTLS 指纹签名 / 验签</h2>
+  <div class="sec-desc">
+    设备首次启动生成并持久化 Ed25519 身份（32 字节种子 Base64，Unix 0600；Windows <code>%LOCALAPPDATA%</code>、Linux <code>~/.config</code>、Android <code>filesDir</code>）。<code>fingerprint_sig = "ed25519:" + Base64(Sign(privkey, "mz-fingerprint-v1|&lt;session_id&gt;|&lt;offer|answer&gt;|&lt;规范化 DTLS 指纹&gt;"))</code>；被控端验证 offer、主控端验证 answer，失败发送 <code>session_end{reason:"fingerprint_verify_failed"}</code>；SAS 6 位确认码按 <code>HMAC-SHA256(pk1||pk2, fp1||fp2)</code> 派生并在两端记录日志。Rust（Windows/Linux）与 Android 互通，篡改 SDP 指纹、错误身份签名、跨会话/方向重放与旧占位值均被拒绝；完整日志见 <a href="device-identity/verification.txt">device-identity/verification.txt</a>。
+  </div>
+  <div class="grid">
+    <figure><img src="android-windows/android-identity-sas-session.png" alt="T6.1 签名握手通过后的 Android 会话"><figcaption><b>Android ↔ Windows（T6.1）</b>Android 持久化 Ed25519 公钥 <code>85NGcwlZ...</code>，主机公钥 <code>mbNnYN8D...</code>；首次连接双方 SAS <code>558196</code>，应用重启后 TOFU 命中重连 SAS <code>009187</code>，H.264 画面正常。</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>T6.2 首次配对 SAS 确认码与配对记录（“信任此设备”）</h2>
+  <div class="sec-desc">
+    配对记录按对端 Ed25519 公钥索引：Rust <code>mz-core::pairing::PairingStore</code> 持久化 <code>paired-devices.json</code>（<code>first_sas/paired_at_ms/last_sas/last_seen_at_ms</code>），Android 使用 <code>SharedPreferences device_pairings</code>。首次遇到未配对公钥时 Android 弹出 SAS 确认弹层，核对一致并「信任此设备」后写入记录并继续建连；已配对公钥重连跳过确认但仍执行指纹验签；取消发送 <code>session_end{reason:"user_rejected"}</code>，主机立即中止等待且不写记录；「我的」页可查看/忘记已配对设备。实测 Android ↔ Windows：首次 SAS <code>365955</code> 弹层确认后保存，重连跳过弹层（主机 <code>peer_trusted=true</code>、<code>last_sas=933984</code>），取消流程主机约 0.4s 恢复等待且可重新配对（SAS <code>539810</code>）；Linux ↔ Linux：首轮 <code>482758</code>（首次配对）、第二轮 <code>770163</code>（<code>peer_trusted=true</code>，<code>first_sas</code> 保持 <code>482758</code>）。完整日志见 <a href="device-identity/verification.txt">device-identity/verification.txt</a> 第六节。
+  </div>
+  <div class="grid">
+    <figure><img src="android-windows/android-pairing-sas-sheet.png" alt="T6.2 首次配对 SAS 确认弹层"><figcaption><b>首次配对弹层（T6.2）</b>显示主机名 Windows 工作站、<code>365 955</code> 与公钥标识 <code>10ff40ac0b7b02c0</code>，与主机终端 SAS/公钥标识一致；「信任此设备」写入配对记录并继续建立 H.264 会话。</figcaption></figure>
+    <figure><img src="android-windows/android-paired-devices-settings.png" alt="T6.2 已配对设备列表"><figcaption><b>已配对设备管理（T6.2）</b>「我的」页显示 Windows 工作站、配对 SAS <code>539810</code> 与公钥前缀，可点「忘记」；忘记后下次连接重新弹出 SAS 确认。</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>T6.3 一次性密码、被控端确认与错误次数限制联调</h2>
+  <div class="sec-desc">
+    被控端（<code>mz-host</code> / <code>mz-linux-host</code> / <code>mz-lan-host</code>）默认在终端提示 <code>收到主控连接请求：名称（平台，公钥标识）</code> / <code>一次性密码校验：通过</code> / <code>允许对方控制本机？[y/N]</code>，接受发 <code>connection_accepted</code>，拒绝发 <code>connection_rejected{reason:"user_rejected"}</code>；<code>--auto-accept</code> 仅用于测试/受信环境。会话进行中新请求由 <code>reject_new_requests_while_busy</code> 回复 <code>busy</code>。一次性密码仅在信令网关校验：错误返回 <code>bad_password</code>，同一主控连接连续 5 次错误进入指数退避（30s 起翻倍、封顶 5 分钟）并返回 <code>rate_limited</code>；Android 将失败原因映射为中文提示。实测：Android 错误密码 Toast「连接失败：临时密码错误」、主机输入 n 拒绝 Toast「连接失败：主机拒绝了连接」、主机输入 y 接受后 H.264 会话建立；Linux 验证 <code>bad_password</code>/<code>user_rejected</code>/<code>busy</code>/接受（H.264 40 帧）；<code>lan_flow</code> 9 项与 <code>mz-signaling</code> 退避测试通过。完整日志见 <a href="device-identity/verification.txt">device-identity/verification.txt</a> 第七节。
+  </div>
+  <div class="grid">
+    <figure><img src="android-windows/android-password-error.png" alt="T6.3 一次性密码错误提示"><figcaption><b>错误密码（T6.3）</b>密码 <code>000000</code> 在信令网关被拒（<code>bad_password</code>），Android 首页提示「连接失败：临时密码错误」。</figcaption></figure>
+    <figure><img src="android-windows/android-host-rejected.png" alt="T6.3 主机拒绝连接提示"><figcaption><b>主机拒绝（T6.3）</b>被控端终端 <code>[y/N]</code> 输入 <code>n</code> → <code>user_rejected</code>，Android 首页提示「连接失败：主机拒绝了连接」；随后重新连接输入 <code>y</code> 成功建立 H.264 会话。</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>T6.4/T6.5 安全评审、隐私说明与防诈骗提示</h2>
+  <div class="sec-desc">
+    威胁建模与安全评审完成（<a href="../security-review.md">docs/security-review.md</a>：信任边界 TB1–TB6、STRIDE 18 项、残余风险 M1–M4/L1–L5，无未闭环高危项）；隐私说明发布（<a href="../privacy.md">docs/privacy.md</a>）。依赖升级 <code>hickory-resolver 0.26.4</code>、以 <code>rustls-pki-types</code> 替代 unmaintained 的 <code>rustls-pemfile</code>，<code>cargo deny check licenses advisories bans</code> 三项通过（<code>IJG</code> 与 <code>CDLA-Permissive-2.0</code> 宽松许可例外登记），<code>cargo audit</code> 扫描 364 个依赖 0 漏洞；<code>REDACTED_SECRET</code> 统一脱敏密码/凭证/剪贴板/输入明细，Android <code>allowBackup=false</code>；各被控端启动/确认提示与 Android 首页、「我的」页上线防诈骗提示。完整记录见 <a href="device-identity/verification.txt">device-identity/verification.txt</a> 第八节。
+  </div>
+  <div class="grid">
+    <figure><img src="android-windows/android-antifraud-banner.png" alt="T6.5 Android 首页防诈骗提示横幅"><figcaption><b>首页防诈骗横幅（T6.5）</b>公检法/客服/银行不会要求开启远程控制或共享屏幕；凡要求转账、提供验证码、下载不明 App 的请立即停止并拨打 96110。</figcaption></figure>
+    <figure><img src="android-windows/android-antifraud-settings.png" alt="T6.5 我的页防诈骗卡片与隐私与安全"><figcaption><b>「我的」页防诈骗卡片（T6.5）</b>三条防诈骗要点 + 96110 与「隐私与安全：端到端加密 · 本地保存身份/配对 · 不采集业务数据」；身份/配对/TOFU 仅本地保存。</figcaption></figure>
+  </div>
+</section>
+
+<div class="note">
+  说明：截图中的连接流程、远端画面、延迟与设备列表均为前端演示数据（与 design/maozhua-ui-demo.html 一致），尚未接入 Rust FFI 与 WebRTC；点击任意截图可放大查看。
+</div>
+
+<dialog id="viewer"><img id="viewerImg" alt="" /></dialog>
+<script>
+  const viewer = document.getElementById('viewer');
+  const viewerImg = document.getElementById('viewerImg');
+  document.querySelectorAll('figure img').forEach((img) => {
+    img.addEventListener('click', () => {
+      viewerImg.src = img.src;
+      viewerImg.alt = img.alt;
+      viewer.showModal();
+    });
+  });
+  viewer.addEventListener('click', () => viewer.close());
+</script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+PC 主控端设备码模式真实 FFI 会话与信令服务器配置验证记录（T4.5/T4.3，2026-12-24）
+================================================
+
+一、交付资产
+- `apps/desktop/lib/state/app_state.dart`：
+  * 新增 `signalingUrl`（默认 `ws://127.0.0.1:8080/ws`，仅内存、不写入磁盘）与 `validateSignalingUrl` / `parseSignalingUrl`：仅允许 `ws://` 或 `wss://`，拒绝空值、非法格式、非 ws/wss 协议、用户名/密码、查询参数/片段；无路径时规范化为 `/ws`，IPv6 字面量保持方括号形式。
+  * `tryConnect(code, password)`：格式校验通过后，若 `nativeBridge` 可用则校验并规范化 `signalingUrl`，以 `FfiConnectRequest { wsUrl: signalingUrl, deviceId: 归一化设备码, password, controllerName: '猫爪远程 PC 主控', enableVideo: true, enableAudio: false, tlsFingerprint: null }` 启动真实 Rust FFI 会话（不再走模拟握手）；信令地址非法时报错并拒绝启动（不发起 FFI 连接）；未加载动态库时保持原有模拟握手。
+  * 诊断信息：设备码模式会话的 `ipFamily` 按信令主机字面量标记 `IPv4`/`IPv6`，域名记为 `信令服务器`，`remoteCandidate` 为信令主机；`stats` 事件不再覆盖平台纹理/软件解码 codec 标记（`H.264 (FFI 平台纹理)` / `H.264 (FFI 软件解码)` 保持显示）。
+  * 抽取 `_launchNativeSession` 统一直连/设备码真实会话的启动、事件订阅与错误处理；关闭/断开时清理 `_nativeIpFamily/_nativePreferredAddress`。
+- `apps/desktop/lib/pages/settings_page.dart`：
+  * 「网络与直连」面板新增「信令服务器地址（设备码模式）」输入框（`MzTextField` 提示 `ws://127.0.0.1:8080/ws`）与说明「仅支持 ws:// 或 wss://；修改即时生效并用于下一次设备码连接，不写入磁盘」，通过 `AppState.setField` 实时更新 `signalingUrl`。
+- 测试（`apps/desktop/test/native_session_test.dart`）：
+  * `设备码模式信令服务器地址校验与规范化`：空值/非 ws/用户信息/查询参数/片段拒绝；默认 `/ws` 补齐；`wss://` 保留路径；IPv6 方括号；非法输入返回 null。
+  * `设备码模式：通过配置的信令服务器启动真实 FFI 会话与平台纹理`：使用 fake transport 验证 `FfiConnectRequest` 字段（wsUrl 规范化、deviceId、password、enableVideo=true、tlsFingerprint=null），connecting/connected 事件进入会话与诊断（IPv4/127.0.0.1/P2P 直连），RGBA 帧经平台纹理 `Texture` 显示、`readLatestFrame` 不再被调用，stats 事件不覆盖 `H.264 (FFI 平台纹理)`，断开后注销纹理并记录历史（id=MZ-CODE-1）。
+  * `设备码模式：非法信令服务器地址被拒绝且不启动 FFI 会话`：`http://` 地址返回中文错误、`connectCount == 0`。
+  * `设置页可编辑设备码模式信令服务器地址（仅内存）`：设置页输入框更新 `state.signalingUrl` 并展示「不写入磁盘」说明。
+
+二、验证（Windows，2026-12-24，Flutter 3.50.4，`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）
+- `flutter analyze` → `No issues found!`。
+- `flutter test --reporter expanded` → **33 passed**（11 `direct_endpoint_test` + 4 `native_bridge_test` + 10 `native_session_test` + 8 `widget_test`；本轮新增 4 项设备码模式测试，含真实 DLL 加载冒烟 `FFI_BRIDGE_OK`）。
+- Rust 本轮无变更，沿用 `cargo test -p mz-ffi` 6 passed / clippy 通过 / `cargo deny` 与 `cargo audit` 401 依赖 0 漏洞（无 Cargo 依赖变化）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- 被控端：`mz-linux-host --bind 0.0.0.0:18080 --device-id MZ-CODE-LX --password 123456 --identity /tmp/t435_host.key --pairing /tmp/t435_host_pairing.json --fps 10 --max-width 1280 --quality 65 --auto-accept`（明文 `ws://` 本地网关；`8080` 被系统 nginx 占用，故 18080 并在设置页配置）。
+- 主控端应用（`:99` 1600×900，被控源桌面 `:97` 1280×720 xclock/xeyes/xlogo/xev）：
+  * 打开设置页，将「信令服务器地址（设备码模式）」改为 `ws://127.0.0.1:18080/ws`（截图 `linux-device-code-settings.png`，输入框聚焦并显示新地址；仅内存）；
+  * 返回连接页，设备码模式输入 `MZ-CODE-LX` / `123456`（截图 `linux-device-code-filled.png`），点击「连接设备」；
+  * 会话建立并显示远程桌面（截图 `linux-device-code-session.png`）：顶栏 `远端电脑 MZ-CODE-LX · Rust FFI`、`P2P 直连 54 ms`、`1280×720 · 10 fps`，右上角徽标 `Rust FFI · RGBA 纹理 #87 · 1280×720 · 适应窗口`；
+  * 主控端鼠标移至 (620,310) 并点击/按键后，被控端 `DISPLAY=:97 xdotool getmouselocation` → `x:600 y:235`，被控端日志 `已应用远端输入事件` 记录 `mouse_move`/`mouse_button`/`key`；
+  * 点击「断开」后返回连接设备页（截图 `linux-device-code-after-disconnect.png`），应用进程存活。
+- 主控端应用日志：
+  ```
+  MZ_PLATFORM_TEXTURE register session=d7e2920a-3f2e-4a94-9eda-c16ad7747b67 id=109436091930224
+  MZ_PLATFORM_TEXTURE unregister id=109436091930224
+  ```
+- 被控端日志：
+  ```
+  INFO 收到主控连接请求  session_id=572cb196-e695-4789-8120-4acb6646436b  controller=猫爪远程 PC 主控  password_ok=true
+  INFO 已接受主控连接请求，等待会话启动
+  INFO Linux H.264 视频轨已就绪（OpenH264）  width=1280 height=720 fps=10 bitrate=2600000 ssrc=238521429 payload_type=102
+  DEBUG 已应用远端输入事件 event="mouse_move" / "mouse_button" / "key"
+  INFO DataChannel 已关闭，会话结束
+  INFO 会话结束，等待下一个主控端连接
+  ```
+
+四、未执行项与说明
+- 本轮完成设备码模式真实 FFI 会话接线与信令服务器地址配置（仅内存），并在 Debian 真实应用 + Linux 被控端上完成端到端验证；直连模式（WSS + TOFU）路径保持原行为。
+- 信令服务器地址当前不持久化（重启恢复默认 `ws://127.0.0.1:8080/ws`），如需持久化需同步更新隐私说明与安全评审；`wss://` 信令服务器（Cloudflare Tunnel/自建 `mz-signaling`）真实联调需部署环境与证书，未在本环境执行（Rust 侧 WSS 连接与 TLS 校验沿用既有测试，Dart 侧仅验证地址解析/校验与 `ws://` 真实连接）。
+- 设备码模式自动重连（`autoReconnect` 仍为界面设置项）、真实 TURN 回落、多显示器/IME/输入完善等仍待后续。
+- 文档同步：`README.md`、`apps/desktop/README.md`、`docs/privacy.md`、`docs/security-review.md`（§5.20、L16、检查表）、`docs/architecture.md`（§4.5）、`docs/development-plan.md`（§10.35、FD-5）。

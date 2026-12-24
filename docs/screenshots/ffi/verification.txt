@@ -1,0 +1,70 @@
+T4.2 Rust FFI 边界（flutter_rust_bridge 2.13.0 + mz-ffi）验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- 工具链：安装 `flutter_rust_bridge_codegen v2.13.0`（`cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked`，MIT）；Dart 依赖 `flutter_rust_bridge: 2.13.0` 已加入 `apps/desktop/pubspec.yaml`（`flutter pub add flutter_rust_bridge:2.13.0`）。
+- `Cargo.toml`（workspace）新增成员 `crates/mz-ffi`。
+- `crates/mz-ffi/Cargo.toml`（新建）：`crate-type = ["cdylib", "staticlib", "rlib"]`；依赖 `flutter_rust_bridge = "=2.13.0"`、`mz-core`、`mz-lan`、`rtc 0.21.5`、`webrtc 0.21.5`、`tokio`（rt-multi-thread/macros/sync/time）、`anyhow`、`tracing`、`uuid`；`[lints.rust] unexpected_cfgs check-cfg cfg(frb_expand)`。
+- `crates/mz-ffi/src/lib.rs`（新建）：`pub mod api; mod frb_generated;`。
+- `crates/mz-ffi/src/api.rs`（新建，flutter_rust_bridge API 模块）：
+  * 类型：`FfiAppInfo { name, version, protocol_version, platform, capabilities }`；`FfiConnectRequest { ws_url, device_id, password, controller_name, enable_video, enable_audio, tls_fingerprint, identity_path, pairing_path }`；`FfiSessionEvent { kind, session_id, step, label, peer_name, device_id, sas_code, peer_trusted, video, audio, rtt_ms, bitrate_kbps, fps, loss_percent, frames, frame_seq, frame_width, frame_height, frame_bytes, frame_format, encrypted, path }`；`FfiFrame { handle, seq, width, height, format, bytes, encoded_bytes }`；`FfiInputEvent { kind, x, y, button, down, dx, dy, keysym }`。
+  * API：`#[frb(sync)] init_app()`；`connect_session(request, sink: StreamSink<FfiSessionEvent>)`（生成 Dart `Stream<FfiSessionEvent>`）；`#[frb(sync)] send_input(session_id, input)`；`#[frb(sync)] close_session(session_id)`；`#[frb(sync)] read_latest_frame(session_id) -> Option<FfiFrame>`。
+  * 会话引擎：全局多线程 Tokio 运行时 + `SESSIONS` 注册表（会话 ID 为 UUID；`SessionEntry { shared, shutdown }`；`SessionShared { channel_open, latest_frame, input_tx, stats }`）。连接任务：
+    - 从 `identity_path`/`pairing_path` 加载主控身份/配对记录（为空时使用默认路径），构造 `ControllerConfig`（平台自动 Windows/Linux、`tls_fingerprint` 透传）；45 秒超时调用真实 `mz_lan::connect_session_with_media(config, enable_video, enable_audio)`。
+    - 事件：`connecting step=0`（连接信令/验证身份）→ `connecting step=1`（WebRTC 协商完成等待控制通道）→ 控制 DataChannel `OnOpen` 后 `connected`（peer_name、device_id、sas_code、peer_trusted、video/audio、encrypted=true、path="P2P 直连"）→ `info`（被控端屏幕/视频轨/音频轨）→ `frame`（seq/width/height/bytes/format）→ 每秒 `stats`（rtt/bitrate/fps/frames/video）→ `error`/`closed`。
+    - 帧路径：DataChannel 文本 `Hello`/`Frame`/`Pong` 与二进制 `FrameAssembler` 组装 JPEG 回退帧；写入 `latest_frame`（`handle` = 帧序号，`format="jpeg"`），回传 `frame_ack`；视频轨（`enable_video=true`）用 `H264Packet` 解包为 Annex-B 访问单元写入 `latest_frame`（`format="h264"`，向被控端发送 PLI；解码/纹理渲染见 T4.3）；音频轨仅记录 `info` 事件（播放待后续）。
+    - 输入路径：`input_rx` 收到 `InputEvent` 后以 `ControlMessage::Input` JSON 经控制 DataChannel 发送；`send_input` 校验 `channel_open` 与会话存在，`convert_input` 校验 `mouse_move`（有限坐标，越界钳位 0–1）、`mouse_button`（1–5）、`wheel`（有限增量）、`key`（keysym != 0）。
+    - 清理：`close_session` 移除注册表并发送 shutdown；任务结束置 `channel_open=false`、中止媒体任务、`session.close()` 关闭信令/PeerConnection；`read_latest_frame`/`send_input` 对已关闭会话返回 `None`/错误。
+- 生成绑定（`flutter_rust_bridge_codegen generate --rust-root crates/mz-ffi --rust-input crate::api --dart-output apps/desktop/lib/src/rust --dart-root apps/desktop --no-web --no-build-runner --no-deps-check --type-64bit-int`）：
+  * `crates/mz-ffi/src/frb_generated.rs`；
+  * `apps/desktop/lib/src/rust/api.dart`（`initApp`、`connectSession`、`sendInput`、`closeSession`、`readLatestFrame` 与 5 个数据类；64 位整数映射 Dart `int`）；
+  * `apps/desktop/lib/src/rust/frb_generated.dart`、`frb_generated.io.dart`（默认动态库 `stem: mz_ffi`）。
+- `apps/desktop/lib/state/native_bridge.dart`（新建，Dart 封装）：
+  * `NativeSessionTransport` 抽象接口（可注入测试替身）；`FrbNativeTransport.initialize({libraryPath})` 调用生成绑定（`RustLib.init(externalLibrary: ExternalLibrary.open(resolved))`）；`locateNativeLibrary` 仅搜索显式路径 → `MZ_FFI_LIB_PATH` → 可执行文件同目录（不搜索当前工作目录/相对开发路径，降低 DLL 替换风险）。
+  * `NativeSessionConnection`：`connect` 订阅生成事件流、记录 `session_id`、广播 `events`、在 `closed` 事件后关闭事件流；`readLatestFrame()`/`sendInput()`/`close()` 转发到 Rust；`NativeBridge` 提供 `load`/`appInfo`/`newConnection`。
+- `apps/desktop/test/native_bridge_test.dart`（新建）：3 项测试（事件/sessionId/帧读取/输入/关闭/重复关闭映射；`closed` 关闭事件流；真实 DLL 加载冒烟）。
+
+二、Rust 测试与静态检查（Windows，2026-12-24，cargo 1.100.1，VS dev shell）
+- `cargo test -p mz-ffi`（dev profile）：
+  ```
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+  ```
+  * `init_app_reports_protocol_and_capabilities`：协议版本 0.1、能力包含 `event-stream`/`input`。
+  * `converts_and_validates_ffi_input_events`：mouse_move/mouse_button/wheel/key 映射、坐标钳位、NaN/按键/keysym/未知类型拒绝、缺失会话读取/输入返回 `None`/错误。
+  * `connects_to_local_host_streams_jpeg_and_forwards_input`：启动真实 `HostRuntime`（随机端口、内存配对、自动接受），通过 `start_session_engine` 走真实 `mz-lan::connect_session_with_media` 连接；断言收到 `connected`（session_id 一致、peer_name `FFI 测试主机`、SAS 非空、peer_trusted=false、encrypted=true）与 `frame`（seq=7、1280×720、jpeg）；`read_latest_frame` 返回完整 JPEG 字节与 `handle=7`；`send_input` 发送 `mouse_move(0.5,0.25)` 后主机经控制 DataChannel 收到相同 `InputEvent::MouseMove`；`close_session` 后收到 `closed`、`send_input` 返回错误、`read_latest_frame` 为 `None`。
+- `cargo clippy -p mz-ffi --all-targets -- -D warnings` → 通过（exit 0）。
+- `cargo build -p mz-ffi` → 产出 `mz_ffi.dll`（debug 23,898,624 字节）及 `.lib`/`.pdb`。
+- 依赖检查：`cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）；`cargo audit` → 扫描 **401** 个 crate 依赖（T4.2 新增 26 个 flutter_rust_bridge 相关传递依赖），0 漏洞（exit 0）。
+
+三、Dart/Flutter 测试与真实 FFI 动态库加载（Windows，apps/desktop，Flutter SDK `C:\flutter`）
+- 设置 `MZ_FFI_LIB_PATH=C:\Users\Administrator\Downloads\mzremote\cargo-target\debug\mz_ffi.dll` 后：
+  * `flutter analyze`：
+    ```
+    Analyzing desktop...
+    No issues found! (ran in 23.7s)
+    ```
+  * `flutter test --reporter expanded`：
+    ```
+    00:06 +17: All tests passed!
+    ```
+    共 17 项：7 项 `direct_endpoint_test.dart`（T4.7）+ 3 项 `native_bridge_test.dart`（T4.2）+ 7 项 `widget_test.dart`（T4.5/T4.6/T4.7 回归）。
+  * 真实 FFI 冒烟测试输出：
+    ```
+    FFI_BRIDGE_OK path=C:\Users\Administrator\Downloads\mzremote\cargo-target\debug\mz_ffi.dll name=猫爪远程 Rust FFI platform=windows
+    ```
+    验证 flutter_rust_bridge 生成的 Dart 绑定成功加载 `mz_ffi.dll`、调用 `initApp()` 并读取 `readLatestFrame("missing-session") == null`，`sendInput` 对缺失会话抛错。
+- 未设置 `MZ_FFI_LIB_PATH` 且动态库不在可执行文件同目录时，真实 FFI 冒烟测试会跳过（其余 16 项仍通过）。
+
+四、Debian 验证（2026-12-24，10.0.0.108，rustc/cargo 1.100.1）
+- 同步 `Cargo.toml`/`Cargo.lock`/`crates`/`server` 后 `cargo test -p mz-ffi --quiet`：
+  ```
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured
+  ```
+  （含真实本地 HostRuntime 会话帧与输入测试；Linux 平台字段为 `linux`）。
+
+五、未执行项与说明
+- 本次完成 T4.2 Rust FFI 边界与 Dart 封装（初始化、连接、事件流、最新帧缓冲区句柄/字节读取、输入转发、关闭）；**PC 前端 UI（`AppState`）仍使用 T4.5–T4.7 的模拟会话**，尚未用 `NativeBridge` 替换；Flutter 纹理组件、H.264 解码、共享内存/平台纹理句柄及真实画面显示属于 T4.3，Flutter 键鼠采集映射属于 T4.4。
+- 当前 `FfiFrame.handle` 为帧序号派生的帧缓冲区句柄（`read_latest_frame` 取最新 JPEG/原始 H.264 访问单元），尚未注册 Flutter 平台纹理；`enable_video=true` 时仅提供 H.264 Annex-B 原始访问单元（width/height=0，待 T4.3 解码），音频轨尚未解码播放。
+- 原生库构建/打包尚未集成进 Flutter runner 的 CMake/Gradle：当前需手动 `cargo build -p mz-ffi` 并把 `mz_ffi.dll`/`libmz_ffi.so` 放在可执行文件同目录或通过 `MZ_FFI_LIB_PATH` 指定；`flutter build windows` 仍受本机 VS 工具链识别限制未验证。
+- Dart 侧端到端真实会话尚未执行（真实会话帧/输入测试在 Rust 集成测试中通过；Dart 冒烟验证了生成绑定加载与同步 API 调用）；FIFO/帧率/大帧复制性能未测；生成绑定需在 `api.rs` 变更后重新运行 codegen（版本固定 2.13.0）。
+- 残余风险见 `docs/security-review.md` L15。

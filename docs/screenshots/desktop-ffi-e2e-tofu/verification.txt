@@ -1,0 +1,51 @@
+PC 主控端真实 H.264 视频轨端到端与直连 TOFU 持久化验证记录（T4.3/T4.7 收尾，2026-12-24）
+================================================
+
+一、交付资产
+- `crates/mz-ffi/src/api.rs`：
+  * 新增 Rust 集成测试 `connects_to_local_host_decodes_h264_track_to_rgba`：启动真实本地 `HostRuntime`（`accept_session_with_media(..., enable_video=true, ...)`）并断言 `has_video()`/`video_sender()`；测试端用 OpenH264 `Encoder` 将 64×48 RGB 测试图编码为 Annex-B，经 `VideoSampleSender::write_h264`（真实 WebRTC RTP/SRTP 视频轨）每 33ms 重复发送；FFI 主控端以 `enable_video=true`、`enable_audio=false` 连接，等待 `connected` 与 `frame` 事件，断言 `frame_format="rgba"`、宽高 64×48、`frame_bytes=64*48*4`、`frame_seq>=1`，`read_latest_frame` 返回 `format="rgba"`、尺寸 64×48、RGBA 字节长度正确、全部像素 alpha=255 且存在红色分量 >100；`close_session` 后收到 `closed` 事件且主机任务正常结束。
+  * 更新模块文档与视频轨 `info` 事件文案为「已收到被控端 H.264 视频轨（OpenH264 软件解码为 RGBA）」。
+- `apps/desktop/lib/state/direct_endpoint.dart`：
+  * 新增 `DirectTrustStore` 抽象、`MemoryDirectTrustStore`、`FileDirectTrustStore`（JSON `{"version":1,"hosts":{"host:port":"<64位SHA-256>"}}`；临时文件 + 原子重命名，损坏文件/非法指纹 fail-closed 视为未信任，保存时规范化并跳过非法条目）、`defaultDirectTrustFilePath()`（Windows `%LOCALAPPDATA%\CatClawRemote\direct-trust.json`、macOS `~/Library/Application Support/CatClawRemote/direct-trust.json`、Linux `$XDG_CONFIG_HOME/catclaw-remote/direct-trust.json` 或 `~/.config/catclaw-remote/direct-trust.json`）、`defaultDirectTrustStore()`。
+- `apps/desktop/lib/state/app_state.dart`：
+  * 构造函数新增可注入 `DirectTrustStore? trustStore`（默认 `MemoryDirectTrustStore`，便于测试与未配置路径场景），初始化时从存储加载 `directTrusted`；`confirmDirectTrust` 记录指纹后调用 `_persistDirectTrust()` 并提示（写入失败时提示仅本次运行有效）；`clearDirectTrustAndClose` 移除记录并持久化（写入失败提示）。
+- `apps/desktop/lib/main.dart`：`AppState(nativeBridge: bridge, trustStore: defaultDirectTrustStore())`，生产入口使用平台默认文件持久化 TOFU。
+- 测试：
+  * `apps/desktop/test/direct_endpoint_test.dart` 新增 `DirectTrustStore` 4 项（文件持久化与规范化重载、损坏/非法条目 fail-closed、内存存储拷贝语义、默认路径）；
+  * `apps/desktop/test/widget_test.dart` 新增 `TOFU 信任记录持久化：重启后命中已信任主机，清除后移除记录`：首次确认写入文件 → 新 `AppState` 重新加载后 TOFU 命中无需确认 → 指纹变化拒绝并清除后文件同步为空。
+
+二、验证（Windows，2026-12-24，cargo 1.100.1，VS dev shell，`OPENH264_NO_ASM=1`，`CARGO_TARGET_DIR=...\cargo-target`）
+- Rust：
+  * `cargo test -p mz-ffi`：
+    ```
+    running 5 tests
+    test api::tests::init_app_reports_protocol_and_capabilities ... ok
+    test api::tests::converts_and_validates_ffi_input_events ... ok
+    test api::tests::decodes_h264_annexb_to_rgba ... ok
+    test api::tests::connects_to_local_host_streams_jpeg_and_forwards_input ... ok
+    test api::tests::connects_to_local_host_decodes_h264_track_to_rgba ... ok
+
+    test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.18s
+    ```
+  * `cargo clippy -p mz-ffi --all-targets -- -D warnings` → 通过；
+  * `cargo build -p mz-ffi` → 成功产出更新后的 `mz_ffi.dll`（校验二进制包含新视频轨 info 文案、不含旧文案）。
+- Flutter（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）：
+  * `flutter analyze` → `No issues found!`；
+  * `flutter test --reporter expanded`：
+    ```
+    00:04 +26: All tests passed!
+    ```
+    共 26 项：11 项 `direct_endpoint_test.dart`（7 原有 + 4 `DirectTrustStore`）+ 3 项 `native_bridge_test.dart`（含真实 DLL 加载冒烟 `FFI_BRIDGE_OK`）+ 4 项 `native_session_test.dart` + 8 项 `widget_test.dart`（7 原有 + TOFU 持久化）。
+- Debian（10.0.0.108，同步源码后）：
+  ```
+  cargo test -p mz-ffi --quiet
+  running 5 tests
+  .....
+  test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured
+  ```
+- 依赖检查：`cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`；`cargo audit` → 扫描 401 个依赖，0 漏洞（本轮无新增 Rust 依赖）。
+
+三、未执行项与说明
+- 本轮完成真实 H.264 视频轨端到端（被控端 OpenH264 编码 → WebRTC H.264 视频轨 RTP/SRTP → `mz-ffi` `video_track_loop` RTP 解包与 OpenH264 解码 → `frame` 事件 RGBA → `read_latest_frame` 校验）以及 PC 直连 TOFU 文件持久化。
+- 仍未实现：共享内存/平台纹理（Windows D3D11VA 共享纹理、Linux 软件/硬件纹理回退）与 Flutter 原生纹理组件，帧仍经 FFI 字节拷贝 + `ui.decodeImageFromPixels`/`Image.memory` 软件显示；真实 Windows/Linux 被控端长时 H.264 会话的帧率/时延/CPU/1080p+ 大分辨率/长时间性能基准未做（当前真实视频轨端到端为 64×48 合成帧本地 HostRuntime 测试）；设备码模式真实会话与服务器地址配置未做；T4.4 的 IME/Unicode/CapsLock、相对指针/手势未做；OS 窗口全屏/真实远端显示器枚举为演示；Flutter runner 自动构建/打包 `mz_ffi` 未做；`flutter build windows` 仍受本机 VS 工具链识别限制未验证。
+- TOFU 文件明文保存在用户目录（与 Android SharedPreferences 一致，无应用层加密，见安全评审 M3）；只含 `host:port` 与叶证书 SHA-256 指纹，不含密码/私钥/会话数据；指纹变化默认拒绝连接，清除记录会同步删除文件条目。

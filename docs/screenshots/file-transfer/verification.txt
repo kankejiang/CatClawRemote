@@ -1,0 +1,68 @@
+T3.9 文件传输后端（64KB 分块、断点续传、SHA-256 校验）验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `crates/mz-core/src/file.rs`（新建）：`FILE_CHUNK_SIZE = 64 KiB`、文件 ID/文件名/大小常量、`FileValidationError`、`validate_file_id`、`sanitize_file_name`（拒绝路径穿越、控制字符、Windows 保留名等）、`validate_sha256`、`validate_file_offer`、`partial_file_name`（`.mz-<sha256 前 32 位>.part`）、`encode_file_chunk`/`decode_file_chunk`（`[4B id_len BE][id][4B seq BE][≤64KB payload]`）、`sha256_hex`/`sha256_file`。
+- `crates/mz-core/src/stream.rs`：`ControlMessage` 新增 `FileOffer`/`FileAccept`/`FileReject`/`FileComplete`/`FileResult` 与 `kind()`；`FileOffer` Debug 脱敏文件名；`lib.rs` 导出 `file` 模块。
+- `crates/mz-lan/src/webrtc_lan.rs`：SCTP 最大消息 256KB（`SettingEngineBuilder::with_sctp_max_message_size`）、DataChannel 发送缓冲上限 4 MiB；`LanOfferer` 创建 `control` + `file` 通道并暴露 `file()`；`LanAnswerer` 按 label 路由并暂存 `file` 通道，新增 `take_file_channel`/`wait_file_channel`/`take_channel_receiver`；`controller.rs` 的 `ControllerSession.file_channel`；`host.rs` 的 `HostSession` 新增同名转发方法。
+- `crates/mz-lan/src/file_transfer.rs`（新建）：`FileReceiveConfig`、`FileReceiver`（`on_control`/`on_chunk`/`progress`/`is_active`）、`send_file` 与 `FileSendReport`/`FileProgress`；`lib.rs` 导出。
+- `crates/mz-win-core/src/host.rs`：`WindowsHostOptions.file_transfer_dir`（默认 None）；会话内创建 `FileReceiver`、后台等待 `file` 通道、`select!` 轮询 `control`/`file`、转发文件控制消息与分块、未启用时回复 `file_transfer_disabled`；新增单测 `file_control_messages_are_forwarded_to_file_receiver`。
+- `crates/mz-host/src/main.rs`：新增 `--file-dir <目录>`，帮助与启动打印（默认关闭）。
+- `crates/mz-lan/tests/file_transfer_flow.rs`（新建）：真实 WebRTC `control` + `file` DataChannel 端到端文件传输与跨会话断点续传测试。
+
+二、单元测试与静态检查（Windows，2026-12-24，cargo 1.100.1）
+- `cargo test -p mz-core --release -- --test-threads=1`：
+  ```
+  test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+  ```
+  新增覆盖：`validates_file_ids`、`sanitizes_file_names_and_rejects_traversal`、`validates_sha256_and_normalizes_case`、`encodes_and_decodes_file_chunks`、`rejects_malformed_file_chunks`、`sha256_matches_known_vector_and_file`、`partial_name_uses_content_hash`、`control_message_roundtrip`（含 5 种文件消息）、`debug_output_redacts_file_offer_name`。
+- `cargo test -p mz-lan --release --lib -- --test-threads=1`：
+  ```
+  test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+  ```
+  新增 `file_transfer::tests` 5 项：
+  * `receiver_assembles_chunks_and_verifies_hash`：3 块（2×64KB+1234B）组装、SHA-256 校验、目标文件名落盘、临时分片移除、重复 `FileComplete` 重发结果；
+  * `receiver_resumes_partial_and_truncates_incomplete_tail`：预置 2 分块 + 77 字节尾块 → 截断并从 offset=131072 续传；
+  * `receiver_finalizes_complete_partial_and_zero_byte_files`：完整临时分片直接校验重命名、零字节文件 `FileComplete` 落盘；
+  * `receiver_rejects_unsafe_names_conflicts_and_limits`：`../evil.txt`/`CON.txt`/非法 ID/超限/同名不同内容/已完整同内容/`busy`；
+  * `receiver_reports_sequence_size_and_hash_errors`：序号跳跃、哈希不匹配、分块长度不匹配、非法二进制分块、未知文件。
+- `cargo test -p mz-win-core --release -- --test-threads=1 --skip capture::tests --skip mouse_move_updates_cursor_position`：
+  ```
+  test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out
+  ```
+  新增 `host::tests::file_control_messages_are_forwarded_to_file_receiver`（`file_offer`/`file_complete` 转发到文件接收处理）。
+- `cargo clippy -p mz-core -p mz-lan -p mz-win-core -p mz-host --all-targets --release -- -D warnings` → 通过（exit 0）。
+
+三、端到端集成测试（真实 WebRTC DataChannel）
+- `cargo test -p mz-lan --release --test file_transfer_flow -- --test-threads=1`：
+  ```
+  test resumes_partial_file_across_sessions ... ok
+  test sends_file_in_64k_chunks_and_verifies_hash ... ok
+  test result: ok. 2 passed; 0 failed
+  ```
+  * `sends_file_in_64k_chunks_and_verifies_hash`：`报告 2026.bin`（3×65536+12345 字节）经 `control` 通道 `file_offer`/`file_accept`/`file_complete`/`file_result` 与 `file` 通道 4 个分块传输；被控端落盘文件字节与 SHA-256 一致，目录仅含目标文件（无 `.part` 残留），`resumed_from=0`、`chunks_sent=4`；
+  * `resumes_partial_file_across_sessions`：预置 `.mz-<hash>.part` 含 2 个完整块 + 99 字节不完整尾块；新会话 `file_accept.offset=131072`，发送端仅发送 2 块（seq=2 的 64KB 与 777 字节尾块），最终文件字节一致、临时分片已移除。
+- 回归：`cargo test -p mz-lan --release --test lan_flow -- --test-threads=1` → `9 passed; 0 failed`（新增第二个 `file` DataChannel 后既有 ping/pong、直连 WSS、身份验签、配对、安全联调全部通过）。
+
+四、Windows 被控端 CLI 冒烟（2026-12-24）
+- `cargo build -p mz-host --release` → `Finished release profile`。
+- `mz-host.exe --help`（节选）：
+  ```
+  [--file-dir 接收目录]
+  --file-dir 启用文件接收并保存到指定目录（默认关闭；64KB 分块、SHA-256 校验、跨会话断点续传；文件名经校验且拒绝覆盖不同内容文件）。
+  ```
+- `mz-host.exe --bind 127.0.0.1:18084 --password 123456 --auto-accept --file-dir <临时目录>` 启动 3 秒冒烟（脚本终止）：
+  ```
+  目标显示器: #1 显示器 (WinDisc) 2300x1080 @ (0,0) [主显示器] DPI 120 (125%)
+  文件接收目录: C:\Users\ADMINI~1\AppData\Local\Temp\1\t39-recv-...
+  等待主控连接... 按 Ctrl+C 退出
+  ```
+
+五、Debian 验证（2026-12-24，10.0.0.108）
+- 同步源码后：`cargo test -p mz-core --release` → 47 passed；`cargo test -p mz-lan --release --lib` → 22 passed；`cargo test -p mz-lan --release --test file_transfer_flow` → 2 passed；`cargo test -p mz-lan --release --test lan_flow` → 9 passed。
+- `cargo clippy` 未运行：该机 stable 工具链未安装 clippy 组件（`cargo-clippy` 不适用于当前 toolchain）。
+
+六、未执行项与限制
+- 当前 Windows 环境为断开连接的 RDP 会话，`mz-host` 真实会话首帧 `BitBlt` 截屏失败会结束会话，无法在该环境完成「Windows 被控端 `--file-dir` + 真实主控端」端到端文件传输；Windows 被控端侧仅验证编译、单测（文件控制消息转发/选项）与 CLI 启动参数，协议与 DataChannel 端到端由 `mz-lan` 集成测试（Windows 与 Debian 均通过）覆盖。
+- 尚无 Android/Flutter Desktop 文件面板 UI、Linux 被控端（`mz-linux-host`）与 Rust CLI 发送入口调用 `send_file`；当前 `send_file`/`FileReceiver` 为可复用后端 API，Windows 被控端已接入 `--file-dir` 接收。
+- 未实现逐文件确认弹窗、磁盘剩余空间预检、病毒扫描与取消传输 UI；仅支持单文件串行传输；未对超大文件（GB 级）与弱网长时间传输做压力测试。

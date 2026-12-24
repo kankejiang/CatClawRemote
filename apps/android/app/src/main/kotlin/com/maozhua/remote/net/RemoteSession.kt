@@ -1,0 +1,876 @@
+package com.maozhua.remote.net
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsCollectorCallback
+import org.webrtc.RTCStatsReport
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.VideoTrack
+import java.nio.ByteBuffer
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** 将 `connect_failed.reason` / `session_end.reason` 转为面向用户的中文提示。 */
+internal fun translateConnectionFailureReason(reason: String): String = when (reason) {
+    "bad_password" -> "临时密码错误"
+    "peer_offline" -> "主机不在线"
+    "password_expired" -> "临时密码已过期"
+    "user_rejected" -> "主机拒绝了连接"
+    "busy" -> "主机正忙"
+    "rate_limited" -> "尝试过于频繁，请稍后再试"
+    "fingerprint_verify_failed" -> "主机身份验签失败"
+    else -> reason.ifBlank { "未知原因" }
+}
+
+/**
+ * Android 主控端真实会话：
+ * - OkHttp WebSocket 连接被控端局域网信令网关（hello → connect_request → session_started → offer/answer）；
+ * - WebRTC Android SDK 建立 `control` DataChannel（host candidate 直连）；
+ * - 接收 JPEG 分片帧并解码显示，发送 `frame_ack` 与鼠标/键盘输入事件。
+ */
+class RemoteSession(
+    private val context: Context,
+    private val listener: Listener,
+    private val sharedEglContext: EglBase.Context? = null,
+) {
+    interface Listener {
+        fun onStep(step: Int)
+        fun onConnected(peerName: String, remoteWidth: Int, remoteHeight: Int)
+        fun onFrame(bitmap: Bitmap, fps: Float, kbps: Int)
+        fun onVideoTrack(track: VideoTrack)
+        fun onVideoStats(fps: Float, kbps: Int)
+        fun onRtt(rttMs: Int)
+        fun onClipboard(text: String)
+        fun onClosed(reason: String)
+        fun onError(message: String)
+        /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
+        fun onSasReady(sasCode: String, peerName: String, peerPubkey: String) {}
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val sendExecutor = Executors.newSingleThreadExecutor()
+    private val decodeExecutor = Executors.newSingleThreadExecutor()
+    private val stopped = AtomicBoolean(false)
+    private val connected = AtomicBoolean(false)
+    private val offerSent = AtomicBoolean(false)
+
+    private var ws: WebSocket? = null
+    private var pc: PeerConnection? = null
+    private var dataChannel: DataChannel? = null
+    private var factory: PeerConnectionFactory? = null
+    private var factoryEglBase: EglBase? = null
+    private var identity: DeviceIdentity? = null
+    private var peerPubkey: String = ""
+    private var offerFingerprint: String? = null
+    private var sessionSas: String? = null
+    private val pairingLock = Any()
+    private var awaitingPairing = false
+    private var pendingAnswerSdp: String? = null
+    private var targetCode: String = ""
+    private var targetPassword: String = ""
+    private var sessionId: String = ""
+    private var peerName: String = "Windows 工作站"
+    private var remoteWidth: Int = 0
+    private var remoteHeight: Int = 0
+    @Volatile
+    private var dcOpen: Boolean = false
+    @Volatile
+    private var lastRemoteActivityMs: Long = 0L
+    @Volatile
+    private var foreground: Boolean = true
+    private var lastVideoFrames: Long = -1L
+    private var lastVideoBytes: Long = -1L
+    private var lastVideoStatsAt: Long = 0L
+
+    private val assembler = FrameAssembler()
+    private val assemblerLock = Any()
+    private val statsLock = Any()
+    private var statsStart = 0L
+    private var statsFrames = 0
+    private var statsBytes = 0L
+    private var currentFps = 0f
+    private var currentKbps = 0
+    private val pingRunnable = object : Runnable {
+        override fun run() {
+            if (stopped.get() || !dcOpen) return
+            val ts = System.currentTimeMillis()
+            sendText(JSONObject().put("t", "ping").put("ts", ts).toString())
+            main.postDelayed(this, PING_INTERVAL_MS)
+        }
+    }
+    private val statsRunnable = object : Runnable {
+        override fun run() {
+            if (stopped.get() || !dcOpen) return
+            val peer = pc ?: return
+            peer.getStats(object : RTCStatsCollectorCallback {
+                override fun onStatsDelivered(report: RTCStatsReport?) {
+                    if (stopped.get() || report == null) return
+                    handleVideoStats(report)
+                }
+            })
+            main.postDelayed(this, STATS_INTERVAL_MS)
+        }
+    }
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (stopped.get()) return
+            if (dcOpen) {
+                val now = System.currentTimeMillis()
+                if (!foreground) {
+                    lastRemoteActivityMs = now
+                } else if (lastRemoteActivityMs > 0L && now - lastRemoteActivityMs > CONNECTION_TIMEOUT_MS) {
+                    Log.w(TAG, "超过 ${CONNECTION_TIMEOUT_MS}ms 未收到远端数据，判定连接断开")
+                    notifyClosed("心跳超时，连接已断开")
+                    return
+                }
+            }
+            main.postDelayed(this, WATCHDOG_INTERVAL_MS)
+        }
+    }
+
+    /** 前后台切换：后台时暂停心跳超时判定，回到前台立即恢复。 */
+    fun setForeground(active: Boolean) {
+        foreground = active
+        if (active) lastRemoteActivityMs = System.currentTimeMillis()
+    }
+
+    fun connect(
+        rawUrl: String,
+        code: String,
+        password: String,
+        tlsFingerprint: String? = null,
+        dns: Dns = Dns.SYSTEM,
+    ) {
+        targetCode = code.trim()
+        targetPassword = password
+        val url = normalizeUrl(rawUrl)
+        val deviceIdentity = try {
+            DeviceIdentity.loadOrCreate(java.io.File(context.filesDir, DeviceIdentity.IDENTITY_FILE_NAME))
+        } catch (t: Throwable) {
+            fail("加载设备身份失败：${t.message ?: "未知错误"}")
+            return
+        }
+        identity = deviceIdentity
+        Log.i(TAG, "加载设备身份公钥: ${deviceIdentity.pubkeyBase64}")
+        Log.i(TAG, "连接信令网关: $url" + if (tlsFingerprint != null) "（固定证书指纹）" else "")
+        val client = if (tlsFingerprint != null) {
+            try {
+                DirectTls.pinnedClient(tlsFingerprint, dns)
+            } catch (t: Throwable) {
+                fail("证书指纹配置无效：${t.message ?: "未知错误"}")
+                return
+            }
+        } else {
+            OkHttpClient.Builder()
+                .dns(dns)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .build()
+        }
+        val request = Request.Builder().url(url).build()
+        ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.i(TAG, "信令 WebSocket 已打开")
+                if (stopped.get()) return
+                notifyStep(1)
+                val hello = JSONObject()
+                    .put("role", "controller")
+                    .put("name", "Android 手机")
+                    .put("platform", "android")
+                    .put("pubkey", deviceIdentity.pubkeyBase64)
+                    .put("capabilities", JSONArray().put("datachannel").put("lan-win"))
+                    .put("mode", "direct")
+                webSocket.send(envelope("hello", hello))
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (stopped.get()) return
+                handleSignal(text)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (stopped.get()) return
+                Log.w(TAG, "信令 WebSocket 失败", t)
+                fail("信令连接失败：${DirectTls.describeError(t)}")
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (stopped.get()) return
+                if (connected.get()) notifyClosed("信令连接已关闭") else fail("信令连接已关闭")
+            }
+        })
+    }
+
+    fun disconnect() {
+        if (!stopped.compareAndSet(false, true)) return
+        sendSessionEnd()
+        cleanup()
+    }
+
+    fun sendMouseMove(x: Float, y: Float) {
+        val event = JSONObject()
+            .put("k", "mouse_move")
+            .put("x", x.coerceIn(0f, 1f).toDouble())
+            .put("y", y.coerceIn(0f, 1f).toDouble())
+        sendInput(event)
+    }
+
+    fun sendMouseButton(button: Int, down: Boolean) {
+        val event = JSONObject()
+            .put("k", "mouse_button")
+            .put("button", button)
+            .put("down", down)
+        sendInput(event)
+    }
+
+    fun sendWheel(dx: Double, dy: Double) {
+        val event = JSONObject()
+            .put("k", "wheel")
+            .put("dx", dx)
+            .put("dy", dy)
+        sendInput(event)
+    }
+
+    /** 动态调整被控端串流参数（画质档位切换时调用）。 */
+    fun sendConfig(fps: Int, maxWidth: Int, quality: Int) {
+        val msg = JSONObject()
+            .put("t", "config")
+            .put("fps", fps)
+            .put("max_width", maxWidth)
+            .put("quality", quality)
+        sendText(msg.toString())
+    }
+
+    /** 发送剪贴板纯文本到被控端。 */
+    fun sendClipboard(text: String) {
+        if (text.isEmpty()) return
+        val msg = JSONObject()
+            .put("t", "clipboard")
+            .put("text", text)
+        sendText(msg.toString())
+    }
+
+    fun sendKey(keysym: Int, down: Boolean) {
+        val event = JSONObject()
+            .put("k", "key")
+            .put("keysym", keysym)
+            .put("down", down)
+        sendInput(event)
+    }
+
+    private fun handleSignal(text: String) {
+        val envelope = try {
+            JSONObject(text)
+        } catch (t: Throwable) {
+            Log.w(TAG, "无法解析信令 JSON", t)
+            return
+        }
+        val type = envelope.optString("type")
+        val payload = envelope.optJSONObject("payload") ?: JSONObject()
+        Log.i(TAG, "收到信令: $type")
+        when (type) {
+            "hello_ack" -> {
+                notifyStep(2)
+                val controller = JSONObject()
+                    .put("name", "Android 手机")
+                    .put("platform", "android")
+                    .put("pubkey", identity?.pubkeyBase64 ?: "")
+                val req = JSONObject()
+                    .put("target_device_id", targetCode)
+                    .put("password", targetPassword)
+                    .put("controller", controller)
+                ws?.send(envelope("connect_request", req))
+            }
+            "connect_failed" -> fail("连接失败：${translateConnectionFailureReason(payload.optString("reason"))}")
+            "error" -> fail("信令错误：${payload.optString("message", payload.optString("code"))}")
+            "session_started" -> {
+                sessionId = payload.optString("session_id")
+                val peer = payload.optJSONObject("peer")
+                peerName = peer?.optString("name")
+                    ?.takeIf { it.isNotBlank() } ?: "Windows 工作站"
+                peerPubkey = peer?.optString("pubkey") ?: ""
+                notifyStep(3)
+                createPeerAndOffer()
+            }
+            "answer" -> {
+                if (payload.optString("session_id") != sessionId) {
+                    fail("answer 的 session_id 不匹配")
+                    return
+                }
+                val sdpJson = payload.optString("sdp")
+                val fingerprintSig = payload.optString("fingerprint_sig")
+                val verifiedFp = DeviceIdentity.verifySdpFingerprint(
+                    peerPubkey,
+                    sessionId,
+                    "answer",
+                    sdpJson,
+                    fingerprintSig,
+                )
+                if (verifiedFp == null) {
+                    Log.w(TAG, "主机 answer DTLS 指纹验签失败 peer=$peerPubkey")
+                    sendSessionEnd("fingerprint_verify_failed")
+                    fail("主机身份验签失败：DTLS 指纹签名无效")
+                    return
+                }
+                Log.i(TAG, "主机 answer DTLS 指纹验签通过 fp=$verifiedFp")
+                val sas = computeSas(verifiedFp)
+                if (sas == null) {
+                    fail("无法计算 SAS 确认码")
+                    return
+                }
+                synchronized(pairingLock) {
+                    pendingAnswerSdp = sdpJson
+                    awaitingPairing = true
+                }
+                Log.i(TAG, "等待配对确认: peer=$peerName sas=$sas")
+                main.post {
+                    if (!stopped.get()) listener.onSasReady(sas, peerName, peerPubkey)
+                }
+            }
+            "session_end" -> {
+                if (connected.get()) notifyClosed("对端已结束会话")
+                else fail("连接已取消：${payload.optString("reason")}")
+            }
+        }
+    }
+
+    private fun createPeerAndOffer() {
+        val peerFactory = ensureFactory()
+        val config = PeerConnection.RTCConfiguration(emptyList()).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            iceCandidatePoolSize = 0
+        }
+        val peer = peerFactory.createPeerConnection(config, peerObserver)
+        if (peer == null) {
+            fail("创建 WebRTC PeerConnection 失败")
+            return
+        }
+        pc = peer
+        // 先声明只接收视频的 transceiver，offer 中携带 m=video，被控端可协商 H.264 发送轨。
+        peer.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+        )
+        Log.i(TAG, "已添加 recvonly 视频 transceiver（等待 H.264 视频轨）")
+        val init = DataChannel.Init().apply {
+            ordered = true
+            protocol = ""
+        }
+        val channel = peer.createDataChannel("control", init)
+        if (channel == null) {
+            fail("创建 control DataChannel 失败")
+            return
+        }
+        dataChannel = channel
+        dcOpen = false
+        channel.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+
+            override fun onStateChange() {
+                val state = channel.state()
+                Log.i(TAG, "DataChannel 状态变化: $state")
+                when (state) {
+                    DataChannel.State.OPEN -> {
+                        dcOpen = true
+                        lastRemoteActivityMs = System.currentTimeMillis()
+                        notifyStep(4)
+                        startPingLoop()
+                        main.removeCallbacks(statsRunnable)
+                        main.postDelayed(statsRunnable, STATS_INTERVAL_MS)
+                        main.removeCallbacks(watchdogRunnable)
+                        main.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+                    }
+                    DataChannel.State.CLOSED -> {
+                        if (connected.get()) notifyClosed("DataChannel 已关闭")
+                    }
+                    else -> {}
+                }
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer?) {
+                if (buffer == null) return
+                lastRemoteActivityMs = System.currentTimeMillis()
+                val bytes = ByteArray(buffer.data.remaining())
+                buffer.data.get(bytes)
+                if (buffer.binary) {
+                    handleBinary(bytes)
+                } else {
+                    handleControlText(String(bytes, Charsets.UTF_8))
+                }
+            }
+        })
+
+        // Unified Plan 下由显式 recvonly 视频 transceiver 生成 m=video，不再使用旧版约束开关。
+        val constraints = MediaConstraints()
+        peer.createOffer(object : SdpObserver {
+            override fun onCreateSuccess(desc: SessionDescription?) {
+                if (desc == null) {
+                    fail("创建 SDP Offer 失败")
+                    return
+                }
+                peer.setLocalDescription(object : SdpObserver {
+                    override fun onSetSuccess() {
+                        // 等待 ICE 收集完成后发送非 trickle offer；同时挂一个兜底定时器。
+                        main.postDelayed({
+                            if (!offerSent.get() && !stopped.get()) sendOffer()
+                        }, 1800)
+                    }
+                    override fun onSetFailure(error: String?) {
+                        fail("设置本地 SDP 失败：$error")
+                    }
+                    override fun onCreateSuccess(desc: SessionDescription?) {}
+                    override fun onCreateFailure(error: String?) {}
+                }, desc)
+            }
+            override fun onCreateFailure(error: String?) {
+                fail("创建 SDP Offer 失败：$error")
+            }
+            override fun onSetSuccess() {}
+            override fun onSetFailure(error: String?) {}
+        }, constraints)
+    }
+
+    private fun sendOffer() {
+        val local = pc?.localDescription ?: return
+        val deviceIdentity = identity ?: return
+        if (!offerSent.compareAndSet(false, true)) return
+        val fingerprintSig = try {
+            offerFingerprint = DeviceIdentity.extractDtlsFingerprint(local.description)
+            deviceIdentity.signSdpFingerprint(sessionId, "offer", local.description)
+        } catch (t: Throwable) {
+            Log.w(TAG, "签名 offer DTLS 指纹失败", t)
+            fail("签名 DTLS 指纹失败：${t.message ?: "未知错误"}")
+            return
+        }
+        val sdpJson = JSONObject()
+            .put("type", "offer")
+            .put("sdp", local.description)
+            .toString()
+        val payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("sdp", sdpJson)
+            .put("fingerprint_sig", fingerprintSig)
+        Log.i(TAG, "发送 offer（SDP ${local.description.length} 字符，已签名 DTLS 指纹）")
+        ws?.send(envelope("offer", payload))
+    }
+
+    /** 计算并记录 6 位 SAS 确认码（T6.2 首次配对确认使用）。 */
+    private fun computeSas(answerFingerprint: String): String? {
+        val deviceIdentity = identity ?: return null
+        val offerFp = offerFingerprint ?: return null
+        val sas = DeviceIdentity.sasCode(
+            deviceIdentity.pubkeyBase64,
+            peerPubkey,
+            offerFp,
+            answerFingerprint,
+        )
+        if (sas != null) {
+            sessionSas = sas
+            Log.i(TAG, "SAS 确认码: $sas")
+        }
+        return sas
+    }
+
+    /**
+     * 配对确认结果：`trusted = true` 时继续设置远端 answer 进入 WebRTC 建连；
+     * `trusted = false` 时发送 `session_end{reason:"user_rejected"}` 并终止会话。
+     */
+    fun resolvePairing(trusted: Boolean) {
+        if (stopped.get()) return
+        val sdp = synchronized(pairingLock) {
+            if (!awaitingPairing) return
+            awaitingPairing = false
+            val pending = pendingAnswerSdp
+            pendingAnswerSdp = null
+            pending
+        }
+        if (!trusted) {
+            Log.i(TAG, "用户未信任对端设备，取消配对会话")
+            sendSessionEnd("user_rejected")
+            fail("已取消：未信任此设备")
+            return
+        }
+        if (sdp == null) {
+            fail("缺少待处理的 answer SDP")
+            return
+        }
+        applyRemoteAnswer(sdp)
+    }
+
+    private fun applyRemoteAnswer(sdpJson: String) {
+        val inner = try {
+            JSONObject(sdpJson)
+        } catch (t: Throwable) {
+            fail("解析 answer 失败：${t.message ?: "未知错误"}")
+            return
+        }
+        val sdp = inner.optString("sdp")
+        val peer = pc ?: return
+        Log.i(TAG, "收到 answer，设置远端 SDP")
+        peer.setRemoteDescription(object : SdpObserver {
+            override fun onSetSuccess() {
+                Log.i(TAG, "远端 answer 设置完成，等待 DataChannel 打开")
+                notifyStep(4)
+            }
+
+            override fun onSetFailure(error: String?) {
+                fail("设置远端 SDP 失败：$error")
+            }
+
+            override fun onCreateSuccess(desc: SessionDescription?) {}
+            override fun onCreateFailure(error: String?) {}
+        }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+    }
+
+    private val peerObserver = object : PeerConnection.Observer {
+        override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+            Log.i(TAG, "ICE 状态: $state")
+            when (state) {
+                PeerConnection.IceConnectionState.FAILED -> {
+                    if (connected.get()) notifyClosed("WebRTC ICE 连接失败") else fail("WebRTC ICE 连接失败")
+                }
+                else -> {}
+            }
+        }
+
+        override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+            Log.i(TAG, "ICE 收集状态: $state")
+            if (state == PeerConnection.IceGatheringState.COMPLETE) sendOffer()
+        }
+
+        override fun onIceCandidate(candidate: IceCandidate?) {}
+        override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>?) {}
+        override fun onAddStream(stream: MediaStream?) {}
+        override fun onRemoveStream(stream: MediaStream?) {}
+        override fun onDataChannel(channel: DataChannel?) {}
+        override fun onRenegotiationNeeded() {}
+        override fun onAddTrack(receiver: RtpReceiver?, streams: Array<MediaStream>?) {}
+        override fun onTrack(transceiver: RtpTransceiver?) {
+            val track = transceiver?.receiver?.track()
+            Log.i(TAG, "收到远端媒体轨: ${track?.kind()} ${track?.id()}")
+            if (track is VideoTrack) {
+                main.post {
+                    if (!stopped.get()) listener.onVideoTrack(track)
+                }
+            }
+        }
+        override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+            Log.i(TAG, "PeerConnection 状态: $newState")
+            when (newState) {
+                PeerConnection.PeerConnectionState.FAILED ->
+                    if (connected.get()) notifyClosed("WebRTC 连接失败") else fail("WebRTC 连接失败")
+                PeerConnection.PeerConnectionState.CLOSED ->
+                    if (connected.get() && !stopped.get()) notifyClosed("WebRTC 连接已关闭")
+                else -> {}
+            }
+        }
+    }
+
+    private fun handleControlText(text: String) {
+        val json = try {
+            JSONObject(text)
+        } catch (t: Throwable) {
+            return
+        }
+        when (json.optString("t")) {
+            "hello" -> {
+                remoteWidth = json.optInt("width")
+                remoteHeight = json.optInt("height")
+                Log.i(TAG, "远端屏幕尺寸: ${remoteWidth}x${remoteHeight}")
+                if (connected.compareAndSet(false, true)) {
+                    main.post {
+                        if (!stopped.get()) listener.onConnected(peerName, remoteWidth, remoteHeight)
+                    }
+                }
+            }
+            "frame" -> {
+                val seq = json.optInt("seq")
+                val expected = json.optInt("chunks")
+                Log.d(TAG, "即将接收帧 seq=$seq chunks=$expected")
+            }
+            "pong" -> {
+                val ts = json.optLong("ts")
+                if (ts > 0L) {
+                    val rtt = (System.currentTimeMillis() - ts).coerceAtLeast(0L).toInt()
+                    main.post {
+                        if (!stopped.get()) listener.onRtt(rtt)
+                    }
+                }
+            }
+            "clipboard" -> {
+                val text = json.optString("text")
+                if (text.isNotEmpty()) {
+                    main.post {
+                        if (!stopped.get() && connected.get()) listener.onClipboard(text)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleBinary(bytes: ByteArray) {
+        val frame = synchronized(assemblerLock) { assembler.push(bytes) } ?: return
+        val (seq, jpeg) = frame
+        val (fpsSnapshot, kbpsSnapshot) = updateStats(jpeg.size)
+        decodeExecutor.execute {
+            if (stopped.get()) return@execute
+            val bitmap = try {
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            } catch (t: Throwable) {
+                Log.w(TAG, "JPEG 解码失败", t)
+                null
+            }
+            if (bitmap != null) {
+                main.post {
+                    if (!stopped.get()) listener.onFrame(bitmap, fpsSnapshot, kbpsSnapshot)
+                }
+            }
+            // 无论解码是否成功都确认，避免被控端背压卡住。
+            sendText(JSONObject().put("t", "frame_ack").put("seq", seq).toString())
+        }
+    }
+
+    /** 每秒统计一次接收帧率与码率（kbps）。 */
+    private fun updateStats(frameBytes: Int): Pair<Float, Int> = synchronized(statsLock) {
+        val now = System.currentTimeMillis()
+        if (statsStart == 0L) {
+            statsStart = now
+            statsFrames = 0
+            statsBytes = 0L
+        }
+        statsFrames += 1
+        statsBytes += frameBytes
+        val elapsed = now - statsStart
+        if (elapsed >= 1000) {
+            currentFps = statsFrames * 1000f / elapsed
+            currentKbps = (statsBytes * 8 / elapsed).toInt()
+            statsStart = now
+            statsFrames = 0
+            statsBytes = 0L
+        }
+        currentFps to currentKbps
+    }
+
+    private fun startPingLoop() {
+        main.removeCallbacks(pingRunnable)
+        main.postDelayed(pingRunnable, PING_INTERVAL_MS)
+    }
+
+    /** 从 WebRTC 入站视频统计计算帧率与码率（H.264 视频轨模式下的 HUD 数据）。 */
+    private fun handleVideoStats(report: RTCStatsReport) {
+        var frames: Long? = null
+        var bytes: Long? = null
+        for (stats in report.statsMap.values) {
+            if (stats.type != "inbound-rtp") continue
+            val members = stats.members
+            val kind = (members["kind"] ?: members["mediaType"])?.toString()
+            if (kind != "video") continue
+            (members["framesReceived"] as? Number)?.let { frames = it.toLong() }
+            (members["bytesReceived"] as? Number)?.let { bytes = it.toLong() }
+        }
+        val framesNow = frames ?: return
+        val bytesNow = bytes ?: return
+        val now = System.currentTimeMillis()
+        val prevAt = lastVideoStatsAt
+        val prevFrames = lastVideoFrames
+        val prevBytes = lastVideoBytes
+        lastVideoStatsAt = now
+        lastVideoFrames = framesNow
+        lastVideoBytes = bytesNow
+        if (prevAt > 0L && now > prevAt && framesNow >= prevFrames && bytesNow >= prevBytes) {
+            val elapsed = now - prevAt
+            val fps = (framesNow - prevFrames) * 1000f / elapsed
+            val kbps = ((bytesNow - prevBytes) * 8L / elapsed).toInt()
+            if (fps > 0f || kbps > 0) {
+                main.post {
+                    if (!stopped.get()) listener.onVideoStats(fps, kbps)
+                }
+            }
+        }
+    }
+
+    private fun sendInput(event: JSONObject) {
+        val msg = JSONObject().put("t", "input").put("event", event).toString()
+        sendText(msg)
+    }
+
+    private fun sendText(text: String) {
+        if (stopped.get() || !dcOpen) return
+        sendExecutor.execute {
+            val channel = dataChannel ?: return@execute
+            try {
+                val buffer = DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false)
+                channel.send(buffer)
+            } catch (t: Throwable) {
+                Log.w(TAG, "DataChannel 发送失败", t)
+            }
+        }
+    }
+
+    private fun envelope(type: String, payload: JSONObject): String {
+        val env = JSONObject()
+            .put("v", "0.1")
+            .put("type", type)
+            .put("id", UUID.randomUUID().toString())
+            .put("ts", System.currentTimeMillis())
+            .put("payload", payload)
+        return env.toString()
+    }
+
+    private fun sendSessionEnd(reason: String = "controller_closed") {
+        val sid = sessionId
+        if (sid.isBlank()) return
+        try {
+            val payload = JSONObject().put("session_id", sid).put("reason", reason)
+            ws?.send(envelope("session_end", payload))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun notifyStep(step: Int) {
+        main.post { if (!stopped.get()) listener.onStep(step) }
+    }
+
+    private fun fail(message: String) {
+        if (!stopped.compareAndSet(false, true)) return
+        cleanup()
+        main.post { listener.onError(message) }
+    }
+
+    private fun notifyClosed(reason: String) {
+        if (!stopped.compareAndSet(false, true)) return
+        cleanup()
+        main.post { listener.onClosed(reason) }
+    }
+
+    private fun cleanup() {
+        dcOpen = false
+        synchronized(pairingLock) {
+            awaitingPairing = false
+            pendingAnswerSdp = null
+        }
+        main.removeCallbacks(pingRunnable)
+        main.removeCallbacks(statsRunnable)
+        main.removeCallbacks(watchdogRunnable)
+        try {
+            dataChannel?.unregisterObserver()
+            dataChannel?.close()
+            dataChannel?.dispose()
+        } catch (_: Throwable) {
+        }
+        dataChannel = null
+        try {
+            pc?.close()
+            pc?.dispose()
+        } catch (_: Throwable) {
+        }
+        pc = null
+        try {
+            ws?.close(1000, "bye")
+        } catch (_: Throwable) {
+        }
+        ws = null
+        try {
+            factory?.dispose()
+        } catch (_: Throwable) {
+        }
+        factory = null
+        try {
+            factoryEglBase?.release()
+        } catch (_: Throwable) {
+        }
+        factoryEglBase = null
+        sendExecutor.shutdown()
+        decodeExecutor.shutdown()
+    }
+
+    private fun ensureFactory(): PeerConnectionFactory {
+        factory?.let { return it }
+        if (!factoryInitialized) {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions(),
+            )
+            factoryInitialized = true
+        }
+        // 必须显式注入视频编解码工厂，offer 才会携带 H.264 等视频编解码器（默认工厂为空）。
+        // 解码工厂与 SurfaceViewRenderer 需要共享同一 EGL 上下文（纹理共享组），否则画面为黑屏。
+        val eglContext = sharedEglContext ?: run {
+            val createdEgl = EglBase.create()
+            factoryEglBase = createdEgl
+            createdEgl.eglBaseContext
+        }
+        val decoderFactory = DefaultVideoDecoderFactory(eglContext)
+        Log.i(
+            TAG,
+            "WebRTC 视频解码器: " + decoderFactory.supportedCodecs.joinToString { it.name },
+        )
+        val encoderFactory = DefaultVideoEncoderFactory(eglContext, true, true)
+        val created = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(encoderFactory)
+            .setVideoDecoderFactory(decoderFactory)
+            .createPeerConnectionFactory()
+        factory = created
+        return created
+    }
+
+    private fun normalizeUrl(raw: String): String {
+        var url = raw.trim()
+        if (url.isEmpty()) return url
+        if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
+            url = "ws://$url"
+        }
+        val schemeEnd = url.indexOf("://") + 3
+        val slash = url.indexOf('/', schemeEnd)
+        return when {
+            slash < 0 -> "$url/ws"
+            slash == url.length - 1 -> "${url}ws"
+            else -> url
+        }
+    }
+
+    companion object {
+        private const val TAG = "MzRemote"
+        private const val PING_INTERVAL_MS = 1000L
+        private const val WATCHDOG_INTERVAL_MS = 1000L
+        private const val CONNECTION_TIMEOUT_MS = 5000L
+        private const val STATS_INTERVAL_MS = 1000L
+        @Volatile
+        private var factoryInitialized = false
+    }
+}

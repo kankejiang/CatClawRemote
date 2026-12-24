@@ -29,3 +29,7 @@ local.properties
 # OS
 .DS_Store
 Thumbs.db
+
+# Local tooling / release output
+.trae-html-share-packages/
+/dist/

@@ -1,0 +1,34 @@
+verification time (remote): 2026-12-23 21:18:03 CST
+host: debian13 / Linux 7.0.14-33-pve x86_64
+--- adb devices ---
+List of devices attached
+emulator-5554	device
+
+--- emulator props ---
+android=14 model=sdk_gphone64_x86_64 avd=lx-verify
+--- package ---
+    versionName=0.1.0
+    lastUpdateTime=2026-12-23 21:17:16
+      firstInstallTime=2026-12-23 20:08:13
+app pid: 4138
+--- apk sha256 ---
+75ecf223f03daed1a4664070d6758d9405b0a4bb04c7a18db39c0ccf6fcd38ce  /tmp/mz-app-debug.apk
+--- PC app process ---
+7939 ./mz_desktop
+--- flutter version (Linux build) ---
+Flutter 3.50.4 • channel stable • https://github.com/flutter/flutter.git
+--- build artifact ---
+-rwxr-xr-x 1 root root 45048 12月23日 21:08 /opt/mz-desktop/build/linux/x64/debug/bundle/mz_desktop
+--- videos ---
+-rw-r--r-- 1 root root 662967 12月23日 21:17 /tmp/mz_android_demo.mp4
+-rw-r--r-- 1 root root 297224 12月23日 21:16 /tmp/mz_pc_demo.mp4
+f1d6a092489e17901a87ac902911a42c6ff10432930c7e8a78c38e9a06153ef8  /tmp/mz_pc_demo.mp4
+18e0a1245dc0624152485ab662709d26987978962eb3106d3ee0de868b8bd572  /tmp/mz_android_demo.mp4
+--- video metadata ---
+stream|codec_name=h264|width=1920|height=1080
+format|duration=21.066667
+stream|codec_name=h264|width=540|height=1200
+stream|codec_name=unknown
+stream|codec_name=unknown
+format|duration=27.506844
+--- logcat crash check ---

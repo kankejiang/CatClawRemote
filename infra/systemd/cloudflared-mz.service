@@ -1,0 +1,25 @@
+[Unit]
+Description=Cloudflare Tunnel for CatClawRemote signaling
+Documentation=https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/
+After=network-online.target mz-signaling.service
+Wants=network-online.target mz-signaling.service
+
+[Service]
+Type=simple
+# 需先在主机创建 cloudflared 用户并把凭据文件放到 /etc/cloudflared/mz/credentials.json（0600，属主 cloudflared）：
+#   useradd --system --no-create-home --shell /usr/sbin/nologin cloudflared
+#   install -d -o cloudflared -g cloudflared -m 0750 /etc/cloudflared/mz
+#   install -o cloudflared -g cloudflared -m 0600 ~/.cloudflared/<TUNNEL_ID>.json /etc/cloudflared/mz/credentials.json
+User=cloudflared
+Group=cloudflared
+ExecStart=/usr/bin/cloudflared --no-autoupdate --config /etc/cloudflared/mz/config.yml tunnel run
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/cloudflared/mz
+
+[Install]
+WantedBy=multi-user.target

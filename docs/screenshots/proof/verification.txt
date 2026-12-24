@@ -1,0 +1,30 @@
+﻿verification time (remote): 2026-12-23 21:25:08 CST
+host: debian13 / Linux 7.0.14-33-pve x86_64
+--- adb devices ---
+List of devices attached
+emulator-5554	device
+
+--- emulator ---
+android=14 model=sdk_gphone64_x86_64 avd=lx-verify
+package: package:/data/app/~~C6vCpJPd_lp3_QmoLVhWLg==/com.maozhua.remote-yf_udzAID3_F7hgvJaGqfw==/base.apk
+pid now: 5008
+--- PC process ---
+10558 ./mz_desktop
+--- proof files sha256 ---
+3af732b7320e51353df6570b04ec29c773208d1de486bb63ac66c8cb67debf5d  /tmp/mz_pc_proof.mp4
+87ad87fbc3e80f7bad5b3dc7a764896e3b880157d7574a6c2c4c51ee4dc8bef3  /tmp/mz_android_proof.mp4
+18e0a1245dc0624152485ab662709d26987978962eb3106d3ee0de868b8bd572  /tmp/mz_android_demo.mp4
+f1d6a092489e17901a87ac902911a42c6ff10432930c7e8a78c38e9a06153ef8  /tmp/mz_pc_demo.mp4
+e95c0eda406aab59485803a024616ea5f0c68293f83a67969d2916f1218d57b8  /tmp/pc_proof_killed.png
+f26bd1c9a9252b62e36a15bbeff580e7c0711f7fefa58dc9cd5da065f0ba151f  /tmp/pc_proof_typed.png
+1d62870e8f9878679f3e03285aea145cfa9b3f5d22a0fc3c6c92f09647ec748b  /tmp/pc_proof_session.png
+ac2787635b2ba2f1c6cd6d82f6a237e32a9d247cc46f048f9d29b4cb9f22f9da  /tmp/android_proof_launcher.png
+1e47d180e264946d9ff5e109a4b07b7ce05aeb4edcfd66b35c399b56c2770da4  /tmp/android_proof_typed.png
+a2450141ffff970504a8f7753360ad575eedd93f4b925fc9ff0e48815f2d1886  /tmp/android_proof_session.png
+--- video metadata ---
+stream|codec_name=h264|width=1920|height=1080
+format|duration=21.533333
+stream|codec_name=h264|width=540|height=1200
+stream|codec_name=unknown
+stream|codec_name=unknown
+format|duration=17.918411

@@ -13,13 +13,26 @@ use mz_core::{IceServer, TurnCredentialsPayload};
 use sha1::Sha1;
 
 /// TURN 配置（由环境变量读取，或测试中直接构造）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TurnConfig {
     pub urls: Vec<String>,
     pub shared_secret: Option<String>,
     pub static_username: Option<String>,
     pub static_credential: Option<String>,
     pub ttl_secs: u64,
+}
+
+impl std::fmt::Debug for TurnConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |value: &Option<String>| value.as_ref().map(|_| mz_core::REDACTED_SECRET);
+        f.debug_struct("TurnConfig")
+            .field("urls", &self.urls)
+            .field("shared_secret", &redact(&self.shared_secret))
+            .field("static_username", &self.static_username)
+            .field("static_credential", &redact(&self.static_credential))
+            .field("ttl_secs", &self.ttl_secs)
+            .finish()
+    }
 }
 
 impl TurnConfig {
@@ -112,6 +125,22 @@ pub fn coturn_rest_credential(secret: &str, username: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_config_debug_redacts_secrets() {
+        let config = TurnConfig {
+            urls: vec!["turn:turn.example.com:3478?transport=udp".to_string()],
+            shared_secret: Some("super-secret-value".to_string()),
+            static_username: Some("turn-user".to_string()),
+            static_credential: Some("static-credential-value".to_string()),
+            ttl_secs: 600,
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("super-secret-value"));
+        assert!(!debug.contains("static-credential-value"));
+        assert!(debug.contains(mz_core::REDACTED_SECRET));
+        assert!(debug.contains("turn-user"));
+    }
 
     #[test]
     fn rfc2202_hmac_sha1_vector() {

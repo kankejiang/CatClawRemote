@@ -1,9 +1,14 @@
 //! 猫爪远程 · Linux 被控端（X11 + 局域网直连）。
 //!
-//! 启动本地信令网关并注册设备，主控端连接后持续推送屏幕 JPEG 帧并执行远端键鼠输入。
+//! 启动本地信令网关并注册设备。主控端 offer 含视频媒体段时通过 WebRTC H.264 视频轨推送屏幕画面
+//! （OpenH264 + TWCC/GCC 码率自适应），否则回退 JPEG over DataChannel；同时执行远端键鼠输入。
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use mz_core::identity::DeviceIdentity;
+use mz_core::pairing::PairingStore;
+use mz_ddns::{default_secret_store, run_loop, DdnsConfig, DdnsUpdater};
 use mz_linux::{LinuxHostHandle, LinuxHostOptions};
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[tokio::main]
@@ -18,6 +23,14 @@ async fn main() -> Result<()> {
 
     let mut options = LinuxHostOptions::default();
     let mut password: Option<String> = None;
+    let mut identity_path: Option<std::path::PathBuf> = None;
+    let mut pairing_path: Option<std::path::PathBuf> = None;
+    let mut ddns_config_path: Option<std::path::PathBuf> = None;
+    let mut direct_bind: Option<String> = None;
+    let mut tls_cert_dir: Option<std::path::PathBuf> = None;
+    let mut tls_sans: Vec<String> = Vec::new();
+    let mut file_dir: Option<std::path::PathBuf> = None;
+    let mut file_confirm_override: Option<bool> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut next = |flag: &str| -> Result<String> {
@@ -32,11 +45,37 @@ async fn main() -> Result<()> {
             "--fps" => options.fps = next("--fps")?.parse()?,
             "--max-width" => options.max_width = next("--max-width")?.parse()?,
             "--quality" => options.quality = next("--quality")?.parse()?,
+            "--identity" => identity_path = Some(std::path::PathBuf::from(next("--identity")?)),
+            "--pairing" => pairing_path = Some(std::path::PathBuf::from(next("--pairing")?)),
+            "--ddns-config" => {
+                ddns_config_path = Some(std::path::PathBuf::from(next("--ddns-config")?))
+            }
+            "--direct" => {
+                if direct_bind.is_none() {
+                    direct_bind = Some("0.0.0.0:8443".to_string());
+                }
+            }
+            "--direct-bind" => direct_bind = Some(next("--direct-bind")?),
+            "--tls-cert-dir" => {
+                tls_cert_dir = Some(std::path::PathBuf::from(next("--tls-cert-dir")?))
+            }
+            "--tls-san" => tls_sans.push(next("--tls-san")?),
+            "--file-dir" => file_dir = Some(std::path::PathBuf::from(next("--file-dir")?)),
+            "--file-confirm" => file_confirm_override = Some(true),
+            "--privacy-screen" => options.privacy_screen = true,
+            "--auto-accept" => options.require_confirmation = false,
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--password 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65]"
+                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--password 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--auto-accept]"
                 );
+                println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
+                println!("--file-dir 启用文件接收（64KB 分块 + SHA-256 校验 + 断点续传，收齐后原子重命名到该目录）。");
+                println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
+                println!("--privacy-screen 会话期间在本地 X11 屏幕显示全屏黑屏（主控端仍可看到黑色画面并正常操作，会话结束自动关闭）。");
+                println!("--direct 启用直连 WSS 网关（TLS 自签证书 + SHA-256 指纹固定，默认 0.0.0.0:8443）；主控端使用域名/IP 直连并核对终端显示的指纹。");
+                println!("--ddns-config 启用 DDNS 后台更新（Cloudflare / DuckDNS / RFC 2136；见 crates/mz-ddns/README.md）。");
                 println!("需要 X11/Xorg 会话（DISPLAY 可用）与 XTEST 扩展。");
+                println!("支持视频的主控端将收到 H.264 WebRTC 视频轨（OpenH264 + 码率自适应）；否则回退 JPEG。");
                 return Ok(());
             }
             other => bail!("未知参数: {other}（使用 --help 查看用法）"),
@@ -44,13 +83,87 @@ async fn main() -> Result<()> {
     }
     options.password =
         password.unwrap_or_else(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
+    options.direct_bind = direct_bind;
+    options.tls_cert_dir = tls_cert_dir;
+    options.tls_extra_sans = tls_sans;
+    options.file_transfer_dir = file_dir;
+    options.file_confirm = file_confirm_override.unwrap_or(options.require_confirmation);
+    if let Some(path) = identity_path {
+        let identity =
+            DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?;
+        options.identity = Some(Arc::new(identity));
+    }
+    if let Some(path) = pairing_path {
+        options.pairing = Some(PairingStore::open(path).context("加载被控端配对记录失败")?);
+    }
 
     let handle = LinuxHostHandle::start(options.clone()).await?;
     let info = &handle.info;
     println!("猫爪远程 · Linux 被控端（X11，局域网直连）");
+    match &info.tls_fingerprint {
+        Some(fingerprint) => {
+            println!("直连 WSS: {}", info.direct_ws_url.as_deref().unwrap_or(&info.lan_ws_url));
+            println!("TLS 证书 SHA-256 指纹: {fingerprint}");
+        }
+        None => {
+            println!("安全提示：当前为明文 ws:// 局域网模式，仅限隔离/受信网络；真实网络请使用带 TLS 的信令网关或后续直连 WSS。");
+        }
+    }
     println!("局域网信令: {}", info.lan_ws_url);
     println!("设备码: {}", info.device_id);
     println!("一次性密码: {}", info.password);
+    println!("设备公钥 (Ed25519): {}", info.pubkey);
+    println!(
+        "连接确认: {}",
+        if options.require_confirmation {
+            "终端交互确认（输入 y 接受，其他拒绝）"
+        } else {
+            "自动接受（--auto-accept）"
+        }
+    );
+    println!(
+        "隐私屏: {}",
+        if options.privacy_screen {
+            "已启用（会话期间本地显示器黑屏，会话结束自动关闭）"
+        } else {
+            "未启用（--privacy-screen 可开启）"
+        }
+    );
+    if options.file_transfer_dir.is_some() {
+        println!(
+            "文件接收确认: {}",
+            if options.file_confirm {
+                "逐文件终端确认（输入 y 接收，其他拒绝）"
+            } else {
+                "自动接收（--file-confirm 可开启逐文件确认）"
+            }
+        );
+    }
+    println!(
+        "防诈骗提示：仅在本人知情并同意时允许远程控制；公检法/客服不会要求您开启远程控制、共享屏幕或转账。"
+    );
+    let mut ddns_task = None;
+    if let Some(path) = ddns_config_path {
+        let config = DdnsConfig::load(&path).context("加载 DDNS 配置失败")?;
+        let store = default_secret_store().context("打开 DDNS 凭证存储失败")?;
+        let updater =
+            DdnsUpdater::new(config, Arc::new(store)).context("创建 DDNS 更新器失败")?;
+        println!(
+            "DDNS 已启用: provider={} domain={} ttl={}s interval={}s 凭证={}",
+            updater.config().provider.as_str(),
+            updater.config().domain,
+            updater.config().ttl,
+            updater.config().interval_secs,
+            updater.credential_name()
+        );
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            if let Err(err) = run_loop(updater, cancel_rx).await {
+                eprintln!("DDNS 后台任务异常退出: {err:#}");
+            }
+        });
+        ddns_task = Some((task, cancel_tx));
+    }
     println!(
         "主控命令: cargo run -p mz-linux --bin mz-linux-controller -- --url {} --device-id {} --password {}",
         info.lan_ws_url, info.device_id, info.password
@@ -58,6 +171,10 @@ async fn main() -> Result<()> {
     println!("等待主控连接... 按 Ctrl+C 退出");
 
     tokio::signal::ctrl_c().await?;
+    if let Some((task, cancel_tx)) = ddns_task {
+        let _ = cancel_tx.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+    }
     println!("正在退出...");
     handle.shutdown().await;
     Ok(())

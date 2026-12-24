@@ -1,0 +1,77 @@
+T3.11 被控端 DDNS 更新器验证记录（2026-12-24）
+================================================
+
+一、实现摘要
+- 新 crate `crates/mz-ddns`（workspace 成员）：`config.rs`（JSON 配置/TTL 60–120s 校验/默认路径）、`stun.rs`（RFC 5389 双栈 Binding 探测）、`secret.rs`（Windows DPAPI 加密文件 / Linux 0600 文件 / 内存存储）、`state.rs`（最近成功公网地址状态，0600 原子写入）、`provider.rs`（Cloudflare / DuckDNS / RFC 2136 TSIG）、`updater.rs`（探测→比较→凭证→更新→状态；`run_loop` 周期/退避/本地路由变化触发/取消）、`bin/mz-ddns.rs`（validate/once/run/set-secret/delete-secret）。
+- 配置 JSON 不保存明文凭证，仅存 `credential_name` 引用；`credential_name` 默认 `ddns:<provider>:<domain>`。
+- 服务商：
+  * Cloudflare DNS API：`Authorization: Bearer <token>`；按 `type=A/AAAA` + `name` 列出记录；内容/TTL/proxied 一致则跳过；否则 PUT 更新，不存在则 POST 创建。
+  * DuckDNS：`GET /update?domains=<domains>&token=<token>&ip=<v4>&ipv6=<v6>`（仅传有值参数）；响应首 token 为 `OK` 成功；`KO` 返回错误且不泄露 token。
+  * RFC 2136：`hickory-proto 0.26.4` `dnssec-ring`；TSIG `hmac-sha256`（可选 sha384/sha512）签名 UDP UPDATE；先删旧 RRset（class ANY/Update0）再加新记录（class IN/TTL）；响应经 `TSigVerifier` 验证 TSIG 并校验消息 ID、OpCode::Update、ResponseCode::NoError。
+- 调度：启动立即检查；默认每 300 秒周期检查；每 15 秒用 UDP connect 检测默认路由出口地址，变化立即触发；失败指数退避 30s、60s、120s、240s、480s、封顶 15 分钟（日志 `retry_in_secs=30`）。
+- 安全：STUN/DNS 随机事务 ID 使用 `ring::SystemRandom`；HTTP 错误统一 `without_url()`（避免 DuckDNS URL 中 token 进入错误/日志）；状态/凭证原子写入、Unix 0600；测试捕获 TRACE 日志断言不含 token/Bearer。
+
+二、Windows 测试与构建（release，cargo 1.100.1）
+- `cargo test -p mz-ddns --release -- --test-threads=1`：
+  * lib 18 passed：`config` 3、`provider` 3、`secret` 4（含 `dpapi_store_encrypts_at_rest_and_roundtrips`：DPAPI 加密文件不含明文且可解密往返）、`state` 2、`stun` 5（IPv4/IPv6 解析、mock IPv4/IPv6 STUN 回环探测、事务/截断拒绝、超时）、`updater` 1（指数退避）。
+  * `tests/ddns_flow.rs` 8 passed：
+    - `cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs`
+    - `duckdns_updates_on_change_and_errors_do_not_leak_token`
+    - `rfc2136_tsig_updates_changed_rrset_and_preserves_other_family`
+    - `rfc2136_rejects_bad_tsig_response`
+    - `resolver_sees_new_address_within_two_ttl_after_ddns_update`
+    - `missing_secret_returns_clear_error_without_network_update`
+    - `run_loop_checks_immediately_and_stops_on_cancel`
+    - `cli_validate_and_secret_roundtrip`
+- `cargo clippy -p mz-ddns -p mz-host --all-targets --release -- -D warnings` → 通过（exit 0）。
+- `cargo build -p mz-host -p mz-ddns --release` → 成功。
+- CLI 冒烟（临时配置 `...\t311\ddns-example.json`）：
+  * `mz-ddns validate --config ...` → `配置有效: provider=cloudflare domain=pc.example.com ttl=120s interval=300s credential=ddns:cloudflare:pc.example.com state=...\CatClawRemote\ddns\state-pc.example.com.json`
+  * `'cli-secret-smoke' | mz-ddns set-secret --name smoke-test --store ...\t311\secrets.json` → `已保存凭证: smoke-test`；读取文件检查 `FILE_CONTAINS_PLAINTEXT=False`（DPAPI 密文）
+  * `mz-ddns delete-secret --name smoke-test --store ...` → `已删除凭证`
+  * `mz-host --help` → 显示 `[--ddns-config DDNS配置JSON]` 与说明行 `--ddns-config 启用 DDNS 后台更新（Cloudflare / DuckDNS / RFC 2136，凭证存 DPAPI；见 crates/mz-ddns/README.md）。`
+
+三、Debian 测试、构建与实测（10.0.0.108，release）
+- `cargo test -p mz-ddns --release -- --test-threads=1`：lib **17 passed**（不含 Windows DPAPI 用例；`file_store_roundtrip_and_delete` 校验 0600 权限）+ `ddns_flow` **8 passed**。
+- `cargo build -p mz-linux --release --bins` 成功；更新 `/opt/mz-linux-test/{mz-linux-host,mz-linux-controller,mz-ddns}`。
+- CLI 冒烟：
+  * `./mz-ddns validate --config /tmp/t311_ddns.json` → `配置有效: provider=duckdns domain=clihome.duckdns.org ttl=60s interval=300s credential=ddns:duckdns:clihome.duckdns.org state=/tmp/t311_state.json`
+  * `printf cli-linux-secret | ./mz-ddns set-secret --name ddns:duckdns:clihome.duckdns.org --store /tmp/t311_secrets.json` → `已保存凭证: ...`；`stat -c %a` → `600`
+  * `./mz-ddns delete-secret ...` → `已删除凭证`
+  * `./mz-linux-host --help | grep -i ddns` → 输出 `[--ddns-config DDNS配置JSON]` 与说明行。
+- `mz-linux-host --ddns-config` 启动实测（Xvfb `DISPLAY=:99`，`--bind 127.0.0.1:18098 --device-id MZ-T311 --auto-accept`，配置 `stun_ipv4: ["127.0.0.1:9"]` 用于触发失败路径，`timeout 3s`）：
+  * 启动日志包含 `DDNS 已启用: provider=duckdns domain=clihome.duckdns.org ttl=60s interval=300s 凭证=ddns:duckdns:clihome.duckdns.org`（无密钥）。
+  * 后台任务失败日志：`WARN DDNS 检查/更新失败，稍后重试 provider="duckdns" domain=clihome.duckdns.org failures=1 retry_in_secs=30 error=STUN 探测失败: IPv4 探测失败: 所有 STUN 服务器均探测失败: 127.0.0.1:9: 接收 STUN 响应失败: Connection refused (os error 111)`（验证失败退避与错误路径；无 token/密钥）。
+  * 测试后清理 `/tmp/t311_*`。
+
+四、本地模拟端到端场景（不依赖外网）
+1. Cloudflare 模拟（mock HTTP + IPv4/IPv6 mock STUN）：
+   - 初始记录 A=198.51.100.1 / AAAA=2001:db8::1，TTL 120、proxied=false；STUN 探测返回 A=203.0.113.10、AAAA=2001:db8::10。
+   - 首次 `check_once`：mock 收到 GET A/AAAA（校验 `Authorization: Bearer test-cf-token-secret`）与 PUT `/zones/zone-1/dns_records/rec-a`、`rec-aaaa`；PUT JSON 断言 `content`/`ttl=120`/`proxied=false`/`type`；状态文件写入新地址。
+   - 第二次相同地址：HTTP 请求数不增加，`changed=false, updated=false`。
+   - 仅 IPv4 改为 203.0.113.20：仅 2 个新请求（GET A + PUT A），不触碰 AAAA；状态 ipv4 更新。
+   - 重新创建 updater（模拟重启）读取状态文件：相同地址不更新（请求数不增加）。
+   - 模拟服务商 500：返回错误、状态仍为 203.0.113.20、错误文本不含 token/Bearer；恢复后成功更新到 203.0.113.30。
+   - TRACE 日志捕获：非空且不含 `test-cf-token-secret` / `bearer`。
+2. DuckDNS 模拟（mock HTTP）：
+   - 首次更新请求查询参数断言 `domains=myhome`、`token=duck-secret-token-xyz`、`ip=198.51.100.50`、无 `ipv6`；返回 `OK` → 记录 `A->198.51.100.50`。
+   - 未变化不发请求；地址变化后重新发送新 `ip=198.51.100.60`。
+   - 返回 `KO`：报错包含 `DuckDNS` 且不含 token；TRACE 日志不含 token。
+3. RFC 2136 模拟（mock UDP DNS，验证请求 TSIG 并签名响应）：
+   - 首次 UPDATE：服务端 `TSigner.verify_message_byte` 验签通过；应用删除+新增后 mock zone `A=(203.0.113.80, ttl=90)`、AAAA 条件可用时 `(2001:db8::80, ttl=90)`；客户端验证响应 TSIG/ID/opcode/rcode，返回 `updated=true`。
+   - 未变化不发 UPDATE；仅 IPv4 改为 203.0.113.90：UPDATE 只含 A 删除（class ANY/Update0）+ A 新增（class IN/TTL 90），不含 AAAA 记录，mock zone AAAA 保留。
+   - 错误密钥场景：服务端验签失败回无 TSIG 的 NotAuth，客户端报错含 `TSIG`，请求计数 1。
+4. DNS TTL 生效（mock 权威 DNS）：
+   - TTL=1s，初始解析 `198.51.100.10`；记录更新为 `203.0.113.111` 后等待 2.3s（>2 TTL），同一 resolver 重新解析得到新地址；`force_refresh=true` 立即得到 `203.0.113.112`。
+5. 后台循环：
+   - `run_loop_checks_immediately_and_stops_on_cancel`：启动后立即请求更新；发送取消信号后 3 秒内退出，等待 250ms 无新增请求。
+6. 缺少凭证：
+   - 返回含 `ddns:duckdns:nohome.duckdns.org` 的错误，不写状态文件、不调用服务商。
+
+五、依赖与许可复核（2026-12-24）
+- `cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）。
+- `cargo audit` → `Loaded 1689 security advisories`、`Scanning Cargo.lock for vulnerabilities (373 crate dependencies)`，exit 0（0 漏洞）。
+- 新增直接依赖：`reqwest 0.13.5`（MIT OR Apache-2.0；`rustls-no-provider` + ring，不启用 aws-lc）；`hickory-proto 0.26.4` 启用 `dnssec-ring`；`rustls 0.23.49` 使用 `default-features=false + ring`；`windows-sys 0.61.2` 启用 `Win32_Security_Cryptography`。已登记 `THIRD_PARTY_LICENSES.md`。
+
+六、待完成事项
+- 真实 Cloudflare / DuckDNS 账号联调需要用户提供 API Token 与可托管域名/子域名；当前以本地模拟 API 完成协议级验证。获得凭证后可按 `crates/mz-ddns/README.md` 执行 `mz-ddns set-secret` + `mz-ddns once --config ...` 验证真实记录更新与传播，并在此文件追加结果。

@@ -1,0 +1,1296 @@
+//! Windows 被控端：通过局域网信令接受主控连接，持续截屏推流并执行远端输入。
+
+use crate::audio::WindowsAudioLoopback;
+use crate::capture::WindowsScreen;
+use crate::clipboard::{read_clipboard_text, write_clipboard_text};
+use crate::display::MonitorSelector;
+use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
+use crate::input::WindowsInput;
+use crate::privacy::WindowsPrivacyScreen;
+use anyhow::{Context, Result};
+use bytes::BytesMut;
+use mz_core::audio::{OpusAudioEncoder, DEFAULT_AUDIO_BITRATE_BPS, OPUS_FRAME_MS};
+use mz_core::identity::DeviceIdentity;
+use mz_core::image::{encode_jpeg, scale_down};
+use mz_core::pairing::PairingStore;
+use mz_core::stream::{encode_frame_chunks, truncate_clipboard, ControlMessage};
+use mz_core::{Platform, REDACTED_SECRET};
+use mz_lan::{
+    AdaptiveBitrate, AudioSampleSender, FileReceiveConfig, FileReceiver, HostConfig, HostInfo,
+    HostRuntime, HostSession,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant as StdInstant};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, Instant};
+use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelMessage};
+use webrtc::peer_connection::RTCPeerConnectionState;
+
+/// 直连模式（TLS/WSS）运行参数。
+#[derive(Clone, Debug)]
+pub struct DirectHostTlsOptions {
+    /// 直连 WSS 网关监听地址，默认 `0.0.0.0:8443`。
+    pub bind: String,
+    /// 自签名证书/私钥持久化目录（重启后证书指纹保持不变）。
+    pub cert_dir: std::path::PathBuf,
+    /// 额外写入证书 SAN 的域名（如 DDNS 域名）。
+    pub extra_sans: Vec<String>,
+}
+
+/// Windows 被控端运行参数。
+#[derive(Clone)]
+pub struct WindowsHostOptions {
+    pub bind: String,
+    pub device_id: String,
+    pub password: String,
+    pub name: String,
+    /// 目标帧率（实际帧率受截屏、JPEG 编码与 `frame_ack` 背压限制）。
+    pub fps: u32,
+    /// 超过该宽度时按比例缩小后再编码；0 表示不缩放。
+    pub max_width: u16,
+    /// JPEG 质量 1–100。
+    pub quality: u8,
+    /// 直连模式配置；`None` 时为明文局域网 `ws://` 模式。
+    pub direct: Option<DirectHostTlsOptions>,
+    /// 设备长期 Ed25519 身份；`None` 时使用默认身份文件（持久化）。
+    pub identity: Option<Arc<DeviceIdentity>>,
+    /// 已配对主控记录；`None` 时使用默认配对记录文件。
+    pub pairing: Option<PairingStore>,
+    /// 是否要求终端交互确认主控连接请求（默认 `true`；`--auto-accept` 设为 `false`）。
+    pub require_confirmation: bool,
+    /// 远端会话期间开启隐私屏（本地显示器黑屏并排除抓屏；默认 `false`，`--privacy-screen` 开启）。
+    pub privacy_screen: bool,
+    /// 要捕获与控制的显示器（默认主显示器；命令行 `--monitor primary|编号`）。
+    pub monitor: MonitorSelector,
+    /// 文件接收目录；`Some` 时启用文件接收（默认 `None` 关闭；命令行 `--file-dir 目录`）。
+    pub file_transfer_dir: Option<PathBuf>,
+    /// 接收每个文件前是否在终端逐文件确认（默认 `true`；与 `require_confirmation` 一致，`--auto-accept` 时默认关闭，可用 `--file-confirm` 强制开启）。
+    pub file_confirm: bool,
+    /// 是否通过 WASAPI loopback 采集系统播放并发送 Opus 音频轨（默认 `false`；命令行 `--audio`）。
+    pub audio: bool,
+}
+
+impl std::fmt::Debug for WindowsHostOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowsHostOptions")
+            .field("bind", &self.bind)
+            .field("device_id", &self.device_id)
+            .field("password", &REDACTED_SECRET)
+            .field("name", &self.name)
+            .field("fps", &self.fps)
+            .field("max_width", &self.max_width)
+            .field("quality", &self.quality)
+            .field("direct", &self.direct)
+            .field("identity", &self.identity)
+            .field("pairing", &self.pairing)
+            .field("require_confirmation", &self.require_confirmation)
+            .field("privacy_screen", &self.privacy_screen)
+            .field("monitor", &self.monitor)
+            .field("file_transfer_dir", &self.file_transfer_dir)
+            .field("file_confirm", &self.file_confirm)
+            .field("audio", &self.audio)
+            .finish()
+    }
+}
+
+impl Default for WindowsHostOptions {
+    fn default() -> Self {
+        Self {
+            bind: "0.0.0.0:8080".to_string(),
+            device_id: "MZ-8F3K-2Q".to_string(),
+            password: String::new(),
+            name: "Windows 工作站".to_string(),
+            fps: 10,
+            max_width: 1280,
+            quality: 65,
+            direct: None,
+            identity: None,
+            pairing: None,
+            require_confirmation: true,
+            privacy_screen: false,
+            monitor: MonitorSelector::Primary,
+            file_transfer_dir: None,
+            file_confirm: true,
+            audio: false,
+        }
+    }
+}
+
+fn direct_port(bind: &str) -> u16 {
+    bind.rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(8443)
+}
+
+/// 尝试为直连 WSS 监听端口添加 Windows 防火墙入站规则（幂等；失败不阻塞启动，仅提示手动命令）。
+fn ensure_direct_firewall_rule(port: u16) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let rule_name = format!("CatClawRemote Direct WSS {port}");
+    let exists = Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            &format!("name={rule_name}"),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if exists {
+        tracing::info!(port, rule = %rule_name, "Windows 防火墙直连规则已存在");
+        return;
+    }
+    let output = Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            &format!("name={rule_name}"),
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            &format!("localport={port}"),
+            "profile=any",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            tracing::info!(port, rule = %rule_name, "已添加 Windows 防火墙直连入站规则（TCP）");
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!(
+                port,
+                %stderr,
+                "自动添加 Windows 防火墙规则失败（需管理员权限）；请手动执行：netsh advfirewall firewall add rule name=\"{rule_name}\" dir=in action=allow protocol=TCP localport={port}"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(%err, "执行 netsh 添加防火墙规则失败（可手动放行 TCP {port}）");
+        }
+    }
+}
+
+/// 已启动并完成注册的 Windows 被控端；销毁或 `shutdown` 时关闭网关。
+pub struct WindowsHostHandle {
+    pub info: HostInfo,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl WindowsHostHandle {
+    /// 初始化目标显示器捕获与输入注入，并启动局域网网关与服务任务。
+    pub async fn start(options: WindowsHostOptions) -> Result<Self> {
+        let screen = WindowsScreen::new_for_monitor(&options.monitor)
+            .context("初始化 Windows 屏幕捕获失败")?;
+        let input = WindowsInput::new_for_monitor(screen.monitor())
+            .context("初始化 Windows 输入注入失败")?;
+        let host_config = HostConfig {
+            bind: options.bind.clone(),
+            device_id: options.device_id.clone(),
+            password: options.password.clone(),
+            name: options.name.clone(),
+            platform: Platform::Windows,
+            identity: options.identity.clone(),
+            pairing: options.pairing.clone(),
+            require_confirmation: options.require_confirmation,
+        };
+        let runtime = match &options.direct {
+            Some(direct) => {
+                ensure_direct_firewall_rule(direct_port(&direct.bind));
+                HostRuntime::start_direct(
+                    host_config,
+                    &direct.bind,
+                    &direct.cert_dir,
+                    &direct.extra_sans,
+                )
+                .await?
+            }
+            None => HostRuntime::start(host_config).await?,
+        };
+        let info = runtime.info();
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = tokio::select! {
+                _ = &mut shutdown_rx => Ok(()),
+                res = serve_loop(runtime, screen, input, options) => res,
+            };
+            if let Err(err) = result {
+                tracing::error!(%err, "Windows 被控端服务退出");
+            }
+        });
+        Ok(Self {
+            info,
+            shutdown_tx: Some(shutdown_tx),
+            task: Some(task),
+        })
+    }
+
+    pub async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for WindowsHostHandle {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+async fn serve_loop(
+    mut runtime: HostRuntime,
+    mut screen: WindowsScreen,
+    input: WindowsInput,
+    options: WindowsHostOptions,
+) -> Result<()> {
+    let (width, height) = screen.size();
+    tracing::info!(
+        device_id = %options.device_id,
+        screen = format!("{width}x{height}"),
+        monitor = %screen.monitor().summary(),
+        capture = screen.backend(),
+        fps = options.fps,
+        max_width = options.max_width,
+        quality = options.quality,
+        audio = options.audio,
+        "Windows 被控端就绪，等待主控连接"
+    );
+    let initial_video_bitrate = video_bitrate(&SessionTuning::from_options(&options));
+    loop {
+        let session = match runtime
+            .accept_session_with_media(
+                Duration::from_secs(24 * 3600),
+                true,
+                options.audio,
+                initial_video_bitrate,
+            )
+            .await
+        {
+            Ok(session) => session,
+            Err(err) => {
+                // 主控端在握手途中超时/断开不应让被控服务退出，继续等待下一次连接。
+                tracing::warn!(error = %format!("{err:#}"), "接受主控会话失败，继续等待新连接");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
+        };
+        let session_id = session.session_id.clone();
+        let result = {
+            let session_task = handle_session(&mut screen, &input, &options, session);
+            tokio::pin!(session_task);
+            tokio::select! {
+                res = &mut session_task => res,
+                _ = runtime.reject_new_requests_while_busy() => {
+                    Err(anyhow::anyhow!("会话期间忙碌响应任务意外退出"))
+                }
+            }
+        };
+        runtime.end_session(&session_id, "session_closed").await;
+        match result {
+            Ok(()) => tracing::info!(%session_id, "会话结束，等待下一个主控端连接"),
+            Err(err) => {
+                tracing::warn!(%session_id, error = %format!("{err:#}"), "会话异常结束，等待下一个主控端连接")
+            }
+        }
+    }
+}
+
+/// 单次会话内可被主控端 `Config` 消息动态调整的串流参数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SessionTuning {
+    fps: u64,
+    max_width: u16,
+    quality: u8,
+}
+
+impl SessionTuning {
+    fn from_options(options: &WindowsHostOptions) -> Self {
+        Self {
+            fps: options.fps.clamp(1, 60) as u64,
+            max_width: options.max_width.min(3840),
+            quality: options.quality.clamp(1, 100),
+        }
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_millis((1000 / self.fps).max(16))
+    }
+
+    fn apply(&mut self, fps: Option<u32>, max_width: Option<u16>, quality: Option<u8>) {
+        if let Some(fps) = fps {
+            self.fps = fps.clamp(1, 60) as u64;
+        }
+        if let Some(max_width) = max_width {
+            self.max_width = max_width.min(3840);
+        }
+        if let Some(quality) = quality {
+            self.quality = quality.clamp(1, 100);
+        }
+    }
+}
+
+#[derive(Default)]
+struct HostMessageReply {
+    /// 收到新的 `frame_ack`（用于刷新看门狗）。
+    new_ack: bool,
+    /// 需要回显的 `Ping` 时间戳。
+    pong_ts: Option<u64>,
+    /// `Config` 修改了串流参数，需要更新帧间隔与 ack 超时。
+    config_changed: bool,
+    /// 主控端发来的剪贴板文本，需要写入 Windows 剪贴板。
+    remote_clipboard: Option<String>,
+    /// 文件传输控制消息（交由 `FileReceiver` 处理或回绝）。
+    file_control: Option<ControlMessage>,
+}
+
+async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
+    match channel {
+        Some(channel) => channel.poll().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn send_file_reply(dc: &Arc<dyn DataChannel>, reply: ControlMessage) {
+    let kind = reply.kind();
+    match reply.to_json() {
+        Ok(json) => match dc.send_text(&json).await {
+            Ok(()) => tracing::info!(kind, "已发送文件传输控制回复"),
+            Err(err) => tracing::warn!(%err, kind, "发送文件传输控制回复失败"),
+        },
+        Err(err) => tracing::warn!(%err, kind, "序列化文件传输控制回复失败"),
+    }
+}
+
+async fn recv_peer_state(
+    rx: &mut Option<mpsc::UnboundedReceiver<RTCPeerConnectionState>>,
+) -> Option<RTCPeerConnectionState> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// 根据画质档位估算 H.264 目标码率（bps）。
+fn video_bitrate(tuning: &SessionTuning) -> u32 {
+    (tuning.quality as u32)
+        .saturating_mul(40_000)
+        .clamp(600_000, 6_000_000)
+}
+
+async fn handle_session(
+    screen: &mut WindowsScreen,
+    input: &WindowsInput,
+    options: &WindowsHostOptions,
+    mut session: HostSession,
+) -> Result<()> {
+    let dc = session.channel.clone();
+    let mut peer_states = session.take_connection_states();
+    tracing::info!(
+        session_id = %session.session_id,
+        peer = %session.peer_name,
+        "主控端已连接，等待 DataChannel 打开"
+    );
+
+    let mut tuning = SessionTuning::from_options(options);
+    let mut adaptive = AdaptiveBitrate::new(video_bitrate(&tuning));
+    let mut seen_gcc_updates: u64 = 0;
+    let mut seen_rr_reports: u64 = 0;
+    let mut gcc_announced = false;
+    let screen_size = screen.size();
+    let video_sender = match session.video_sender().await {
+        Ok(sender) => sender,
+        Err(err) => {
+            tracing::warn!(%err, "读取 H.264 视频轨协商参数失败，回退 JPEG 帧推流");
+            None
+        }
+    };
+    let audio_sender = if options.audio {
+        match session.audio_sender().await {
+            Ok(sender) => sender,
+            Err(err) => {
+                tracing::warn!(%err, "读取 Opus 音频轨协商参数失败，本次会话不发送系统音频");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut audio_task: Option<AudioPipelineHandle> = None;
+    // 文件接收（T3.9）：按需创建 FileReceiver；后台等待 file DataChannel，避免阻塞 Android 等
+    // 未创建 file 通道的主控会话。
+    let mut file_receiver = match &options.file_transfer_dir {
+        Some(dir) => match FileReceiver::new(FileReceiveConfig::new(dir.clone())) {
+            Ok(receiver) => {
+                tracing::info!(
+                    dir = %dir.display(),
+                    "文件接收已启用（64KB 分块 + SHA-256 校验 + 断点续传）"
+                );
+                Some(receiver)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %format!("{err:#}"),
+                    "初始化文件接收目录失败，文件传输禁用"
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let pending_file = if file_receiver.is_some() {
+        session.take_file_channel()
+    } else {
+        None
+    };
+    let pending_channel_rx = if file_receiver.is_some() && pending_file.is_none() {
+        session.take_channel_receiver()
+    } else {
+        None
+    };
+    let (file_dc_tx, mut file_dc_rx) = mpsc::unbounded_channel::<Arc<dyn DataChannel>>();
+    let mut file_dc_rx_open = false;
+    if let Some(channel) = pending_file {
+        let _ = file_dc_tx.send(channel);
+        file_dc_rx_open = true;
+    } else if let Some(mut channel_rx) = pending_channel_rx {
+        file_dc_rx_open = true;
+        tokio::spawn(async move {
+            while let Some(channel) = channel_rx.recv().await {
+                if channel.label().await.map(|label| label == "file").unwrap_or(false) {
+                    let _ = file_dc_tx.send(channel);
+                    break;
+                }
+            }
+        });
+    }
+    let mut file_channel: Option<Arc<dyn DataChannel>> = None;
+    let mut h264: Option<(H264Encoder, mz_lan::VideoSampleSender)> =
+        video_sender.and_then(|sender| {
+            let (vw, vh) = video_dimensions(screen_size.0, screen_size.1, tuning.max_width);
+            let bitrate = video_bitrate(&tuning);
+            match H264Encoder::new(vw, vh, tuning.fps as u32, bitrate) {
+                Ok(encoder) => {
+                    tracing::info!(
+                        width = vw,
+                        height = vh,
+                        fps = tuning.fps,
+                        bitrate,
+                        ssrc = sender.ssrc(),
+                        payload_type = sender.payload_type(),
+                        "H.264 视频轨已就绪"
+                    );
+                    Some((encoder, sender))
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "H.264 编码器初始化失败，回退 JPEG 帧推流");
+                    None
+                }
+            }
+        });
+    let mut frame_interval = tuning.frame_interval();
+    let mut ack_timeout = (frame_interval * 3).max(Duration::from_millis(500));
+    let mut next_frame_at = Instant::now();
+
+    let mut opened = false;
+    let mut seq: u32 = 0;
+    let mut awaiting_ack: Option<(u32, Instant)> = None;
+    let mut last_acked_seq: u32 = 0;
+    let mut sent_frames: u64 = 0;
+    let mut last_ack_at = Instant::now();
+    let ack_watchdog = Duration::from_secs(15);
+    let clipboard_poll = Duration::from_millis(600);
+    let mut next_clipboard_at = Instant::now() + clipboard_poll;
+    // 最近一次同步过的剪贴板文本（无论来自本机还是主控端），用于去回声。
+    let mut last_clipboard: Option<String> = None;
+    // 隐私屏：会话建立后在所选显示器上开启，会话结束/出错时由 Drop 自动关闭。
+    let mut privacy_screen: Option<WindowsPrivacyScreen> = None;
+    let monitor_rect = screen.monitor().rect();
+
+    loop {
+        tokio::select! {
+            state = recv_peer_state(&mut peer_states) => {
+                match state {
+                    Some(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) | None => {
+                        tracing::info!(?state, "WebRTC 连接已结束，会话关闭");
+                        break;
+                    }
+                    Some(other) => tracing::debug!(?other, "WebRTC 连接状态变化"),
+                }
+            }
+            event = dc.poll() => {
+                match event {
+                    Some(DataChannelEvent::OnOpen) => {
+                        opened = true;
+                        last_ack_at = Instant::now();
+                        last_clipboard = read_clipboard_text();
+                        if h264.is_some() {
+                            tracing::info!("被控端 DataChannel 已打开，使用 H.264 视频轨推送 Windows 屏幕画面");
+                        } else {
+                            tracing::info!("被控端 DataChannel 已打开，开始推送 Windows 屏幕画面");
+                        }
+                        if options.privacy_screen && privacy_screen.is_none() {
+                            match WindowsPrivacyScreen::start_on_rect(
+                                monitor_rect.0,
+                                monitor_rect.1,
+                                monitor_rect.2,
+                                monitor_rect.3,
+                            ) {
+                                Ok(screen) => {
+                                    tracing::info!(
+                                        left = monitor_rect.0,
+                                        top = monitor_rect.1,
+                                        width = monitor_rect.2,
+                                        height = monitor_rect.3,
+                                        "隐私屏已开启：所选显示器遮盖，抓屏已排除"
+                                    );
+                                    privacy_screen = Some(screen);
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        error = %format!("{err:#}"),
+                                        "开启隐私屏失败，继续无隐私屏会话"
+                                    );
+                                }
+                            }
+                        }
+                        let (width, height) = screen.size();
+                        let hello = ControlMessage::Hello { width, height }.to_json()?;
+                        dc.send_text(&hello).await.context("发送 hello 失败")?;
+                        if options.audio && audio_task.is_none() {
+                            if let Some(sender) = audio_sender.clone() {
+                                let (cancel_tx, cancel_rx) = watch::channel(false);
+                                let ssrc = sender.ssrc();
+                                let payload_type = sender.payload_type();
+                                let task = tokio::spawn(run_audio_pipeline(sender, cancel_rx));
+                                audio_task = Some(AudioPipelineHandle {
+                                    cancel: cancel_tx,
+                                    task: Some(task),
+                                });
+                                tracing::info!(
+                                    ssrc,
+                                    payload_type,
+                                    "Opus 音频轨已启动：WASAPI loopback 采集系统播放"
+                                );
+                            } else {
+                                tracing::info!(
+                                    "已启用 --audio，但主控端 offer 未协商音频轨，跳过系统音频发送"
+                                );
+                            }
+                        }
+                    }
+                    Some(DataChannelEvent::OnMessage(message)) => {
+                        let reply = handle_control_message(
+                            input,
+                            message,
+                            &mut awaiting_ack,
+                            seq,
+                            &mut last_acked_seq,
+                            &mut tuning,
+                        );
+                        if reply.new_ack {
+                            last_ack_at = Instant::now();
+                        }
+                        if reply.config_changed {
+                            frame_interval = tuning.frame_interval();
+                            ack_timeout = (frame_interval * 3).max(Duration::from_millis(500));
+                            if let Some((encoder, sender)) = h264.take() {
+                                drop(encoder);
+                                let (vw, vh) =
+                                    video_dimensions(screen_size.0, screen_size.1, tuning.max_width);
+                                let bitrate = video_bitrate(&tuning);
+                                match H264Encoder::new(vw, vh, tuning.fps as u32, bitrate) {
+                                    Ok(new_encoder) => {
+                                        tracing::info!(
+                                            width = vw,
+                                            height = vh,
+                                            fps = tuning.fps,
+                                            bitrate,
+                                            "已按新串流配置重建 H.264 编码器"
+                                        );
+                                        adaptive = AdaptiveBitrate::new(bitrate);
+                                        let stats = sender.bandwidth_stats();
+                                        seen_gcc_updates = stats.estimate_updates;
+                                        seen_rr_reports = stats.rr_reports;
+                                        let now = StdInstant::now();
+                                        if let Some(target) = stats.target_bps {
+                                            adaptive.observe_gcc(now, target);
+                                        }
+                                        if let Some(loss) = stats.rr_fraction_lost {
+                                            adaptive.observe_receiver_report(now, loss);
+                                        }
+                                        h264 = Some((new_encoder, sender));
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(%err, "重建 H.264 编码器失败，回退 JPEG 帧推流");
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(ts) = reply.pong_ts {
+                            let pong = ControlMessage::Pong { ts }.to_json()?;
+                            if let Err(err) = dc.send_text(&pong).await {
+                                tracing::warn!(%err, ts, "发送 pong 失败");
+                            } else {
+                                tracing::debug!(ts, "已回显 pong");
+                            }
+                        }
+                        if let Some(text) = reply.remote_clipboard {
+                            match write_clipboard_text(&text) {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        chars = text.chars().count(),
+                                        "已应用主控端剪贴板文本到 Windows 剪贴板"
+                                    );
+                                    last_clipboard = Some(text);
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, "写入 Windows 剪贴板失败");
+                                }
+                            }
+                        }
+                        if let Some(file_message) = reply.file_control {
+                            let kind = file_message.kind();
+                            if let Some(receiver) = file_receiver.as_mut() {
+                                // 逐文件确认（L11）：仅对校验合法的 offer（且当前无活动接收）提示终端 y/N。
+                                let mut user_rejected_id: Option<String> = None;
+                                if options.file_confirm && !receiver.is_active() {
+                                    if let ControlMessage::FileOffer {
+                                        id,
+                                        name,
+                                        size,
+                                        sha256,
+                                    } = &file_message
+                                    {
+                                        if mz_core::file::validate_file_offer(
+                                            id, name, *size, sha256,
+                                        )
+                                        .is_ok()
+                                            && !mz_lan::prompt_file_confirmation(name, *size)
+                                                .await
+                                        {
+                                            user_rejected_id =
+                                                Some(id.chars().take(64).collect());
+                                        }
+                                    }
+                                }
+                                if let Some(id) = user_rejected_id {
+                                    tracing::info!(kind, "用户拒绝接收远端文件");
+                                    send_file_reply(
+                                        &dc,
+                                        ControlMessage::FileReject {
+                                            id,
+                                            reason: "user_rejected".to_string(),
+                                        },
+                                    )
+                                    .await;
+                                } else if let Some(response) = receiver.on_control(file_message)
+                                {
+                                    send_file_reply(&dc, response).await;
+                                }
+                            } else if let ControlMessage::FileOffer { id, .. } = file_message {
+                                tracing::info!(kind, "文件传输未启用，拒绝 file_offer");
+                                send_file_reply(
+                                    &dc,
+                                    ControlMessage::FileReject {
+                                        id: id.chars().take(64).collect(),
+                                        reason: "file_transfer_disabled".to_string(),
+                                    },
+                                )
+                                .await;
+                            } else {
+                                tracing::debug!(kind, "忽略文件传输控制消息（未启用文件接收）");
+                            }
+                        }
+                    }
+                    Some(DataChannelEvent::OnClose) | None => {
+                        tracing::info!("DataChannel 已关闭，会话结束");
+                        break;
+                    }
+                    Some(DataChannelEvent::OnError) => {
+                        tracing::warn!("DataChannel 报告错误");
+                    }
+                    _ => {}
+                }
+            }
+            incoming_file = file_dc_rx.recv(), if file_dc_rx_open => {
+                match incoming_file {
+                    Some(channel) => {
+                        tracing::info!("文件 DataChannel 已就绪，开始处理文件分块");
+                        file_channel = Some(channel);
+                    }
+                    None => tracing::debug!("文件 DataChannel 接收端已关闭"),
+                }
+                file_dc_rx_open = false;
+            }
+            file_event = poll_optional_channel(file_channel.clone()) => {
+                match file_event {
+                    Some(DataChannelEvent::OnOpen) => tracing::debug!("文件 DataChannel 已打开"),
+                    Some(DataChannelEvent::OnMessage(message)) if !message.is_string => {
+                        if let Some(receiver) = file_receiver.as_mut() {
+                            if let Some(response) = receiver.on_chunk(&message.data) {
+                                send_file_reply(&dc, response).await;
+                            }
+                        }
+                    }
+                    Some(DataChannelEvent::OnMessage(_)) => {}
+                    Some(DataChannelEvent::OnClose) | None => {
+                        tracing::debug!("文件 DataChannel 已关闭");
+                        file_channel = None;
+                    }
+                    _ => {}
+                }
+            }
+            _ = sleep_until(next_clipboard_at) => {
+                next_clipboard_at = Instant::now() + clipboard_poll;
+                if !opened {
+                    continue;
+                }
+                if let Some(text) = read_clipboard_text() {
+                    if last_clipboard.as_deref() != Some(text.as_str()) {
+                        let outbound = truncate_clipboard(&text);
+                        last_clipboard = Some(text);
+                        let payload = ControlMessage::Clipboard { text: outbound.clone() }.to_json()?;
+                        match dc.send_text(&payload).await {
+                            Ok(()) => tracing::info!(
+                                chars = outbound.chars().count(),
+                                "已发送 Windows 剪贴板文本到主控端"
+                            ),
+                            Err(err) => tracing::warn!(%err, "发送剪贴板文本失败"),
+                        }
+                    }
+                }
+            }
+            _ = sleep_until(next_frame_at) => {
+                next_frame_at = Instant::now() + frame_interval;
+                if !opened {
+                    continue;
+                }
+                if let Some((encoder, sender)) = h264.as_mut() {
+                    // H.264 视频轨：不走 JPEG 的 frame_ack 背压，按帧间隔持续编码推送。
+                    // 主控端通过 RTCP PLI/FIR 请求关键帧时，让下一帧强制输出 IDR。
+                    if sender.take_keyframe_request() {
+                        encoder.request_key_frame();
+                    }
+                    // 读取 TWCC/GCC 估计与 RR 丢包统计，按自适应策略在线调整编码码率。
+                    let now = StdInstant::now();
+                    let stats = sender.bandwidth_stats();
+                    if stats.estimate_updates != seen_gcc_updates {
+                        seen_gcc_updates = stats.estimate_updates;
+                        if let Some(target) = stats.target_bps {
+                            if !gcc_announced {
+                                gcc_announced = true;
+                                tracing::info!(
+                                    target_bps = target,
+                                    twcc_feedback_packets = stats.twcc_feedback_packets,
+                                    "收到 TWCC/GCC 带宽估计，启用 H.264 码率自适应"
+                                );
+                            } else {
+                                tracing::debug!(
+                                    target_bps = target,
+                                    updates = stats.estimate_updates,
+                                    "GCC 带宽估计更新"
+                                );
+                            }
+                            adaptive.observe_gcc(now, target);
+                        }
+                    }
+                    if stats.rr_reports != seen_rr_reports {
+                        seen_rr_reports = stats.rr_reports;
+                        if let Some(loss) = stats.rr_fraction_lost {
+                            adaptive.observe_receiver_report(now, loss);
+                        }
+                    }
+                    if let Some(change) = adaptive.tick(now) {
+                        let previous = encoder.bitrate();
+                        let applied = encoder.set_bitrate(change.bitrate_bps);
+                        tracing::info!(
+                            previous_bitrate = previous,
+                            bitrate = applied,
+                            reason = change.reason,
+                            base_bitrate = adaptive.base_bps(),
+                            gcc_target = stats.target_bps,
+                            gcc_updates = stats.estimate_updates,
+                            rr_fraction_lost = stats.rr_fraction_lost,
+                            "码率自适应调整 H.264 目标码率"
+                        );
+                    }
+                    let started = Instant::now();
+                    let full = screen.capture().context("捕获 Windows 屏幕失败")?;
+                    let scaled = if tuning.max_width == 0 {
+                        full
+                    } else {
+                        scale_down(&full, tuning.max_width)
+                    };
+                    let aligned = crop_to_multiple_of_16(&scaled)?;
+                    let encoded = encoder.encode(aligned)?;
+                    if !encoded.is_empty() {
+                        let sample_duration =
+                            Duration::from_millis((1000 / tuning.fps.max(1)).max(1));
+                        let write_started = StdInstant::now();
+                        let write_result = sender.write_h264(&encoded, sample_duration).await;
+                        let write_elapsed = write_started.elapsed();
+                        adaptive.observe_send_time(StdInstant::now(), write_elapsed, frame_interval);
+                        match write_result {
+                            Ok(()) => {
+                                sent_frames += 1;
+                                if sent_frames == 1 {
+                                    tracing::info!(
+                                        width = encoder.dimensions().0,
+                                        height = encoder.dimensions().1,
+                                        bytes = encoded.len(),
+                                        "已发送首帧 H.264 视频（含 SPS/PPS/IDR）"
+                                    );
+                                }
+                                tracing::debug!(
+                                    bytes = encoded.len(),
+                                    elapsed_ms = started.elapsed().as_millis(),
+                                    write_ms = write_elapsed.as_millis(),
+                                    sent_frames,
+                                    "已发送 H.264 视频帧"
+                                );
+                            }
+                            Err(err) => tracing::warn!(%err, "写入 H.264 视频样本失败"),
+                        }
+                    }
+                    continue;
+                }
+                if last_ack_at.elapsed() > ack_watchdog {
+                    tracing::warn!(
+                        timeout_secs = ack_watchdog.as_secs(),
+                        "长时间未收到主控端 frame_ack，判定对端已断开，结束会话"
+                    );
+                    break;
+                }
+                if let Some((ack_seq, sent_at)) = awaiting_ack {
+                    if sent_at.elapsed() < ack_timeout {
+                        continue;
+                    }
+                    tracing::debug!(ack_seq, "等待 frame_ack 超时，继续发送下一帧");
+                }
+                let started = Instant::now();
+                let full = screen.capture().context("捕获 Windows 屏幕失败")?;
+                let scaled = if tuning.max_width == 0 {
+                    full
+                } else {
+                    scale_down(&full, tuning.max_width)
+                };
+                let jpeg = encode_jpeg(&scaled, tuning.quality)?;
+                let chunks = encode_frame_chunks(seq.wrapping_add(1), &jpeg);
+                let total_chunks = u16::try_from(chunks.len()).unwrap_or(u16::MAX);
+                seq = seq.wrapping_add(1);
+                let meta = ControlMessage::Frame {
+                    seq,
+                    width: scaled.width,
+                    height: scaled.height,
+                    size: jpeg.len() as u32,
+                    chunks: total_chunks,
+                };
+                dc.send_text(&meta.to_json()?)
+                    .await
+                    .context("发送 frame 元数据失败")?;
+                for chunk in chunks {
+                    dc.send(BytesMut::from(chunk.as_slice()))
+                        .await
+                        .context("发送帧分片失败")?;
+                }
+                awaiting_ack = Some((seq, Instant::now()));
+                sent_frames += 1;
+                if sent_frames == 1 {
+                    tracing::info!(
+                        seq,
+                        width = scaled.width,
+                        height = scaled.height,
+                        bytes = jpeg.len(),
+                        chunks = total_chunks,
+                        "已发送首帧 Windows 屏幕画面"
+                    );
+                }
+                tracing::debug!(
+                    seq,
+                    width = scaled.width,
+                    height = scaled.height,
+                    bytes = jpeg.len(),
+                    chunks = total_chunks,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    sent_frames,
+                    "已发送一帧"
+                );
+            }
+        }
+    }
+    if let Some(task) = audio_task.take() {
+        task.shutdown().await;
+    }
+    Ok(())
+}
+
+/// 会话内音频采集/编码任务句柄：Drop 时发送取消信号，正常结束时由 [`shutdown`](Self::shutdown) 限时等待。
+struct AudioPipelineHandle {
+    cancel: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl AudioPipelineHandle {
+    async fn shutdown(mut self) {
+        let _ = self.cancel.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
+    }
+}
+
+impl Drop for AudioPipelineHandle {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// WASAPI loopback 系统播放 → 48kHz 立体声 PCM → Opus 20ms 帧 → WebRTC 音频轨。
+async fn run_audio_pipeline(sender: AudioSampleSender, mut cancel_rx: watch::Receiver<bool>) {
+    let started: std::result::Result<Result<WindowsAudioLoopback>, tokio::task::JoinError> =
+        tokio::task::spawn_blocking(WindowsAudioLoopback::start).await;
+    let mut loopback = match started {
+        Ok(Ok(loopback)) => loopback,
+        Ok(Err(err)) => {
+            tracing::warn!(
+                error = %format!("{err:#}"),
+                "启动 WASAPI loopback 系统音频采集失败，本次会话无音频"
+            );
+            return;
+        }
+        Err(err) => {
+            tracing::warn!(%err, "启动音频采集初始化任务失败");
+            return;
+        }
+    };
+    let format = loopback.format();
+    let mut converter = match format.to_pcm_converter() {
+        Ok(converter) => converter,
+        Err(err) => {
+            tracing::warn!(
+                error = %format!("{err:#}"),
+                sample_rate = format.sample_rate,
+                channels = format.channels,
+                bits_per_sample = format.bits_per_sample,
+                is_float = format.is_float,
+                "创建 WASAPI 音频 PCM 转换器失败"
+            );
+            return;
+        }
+    };
+    let mut encoder = match OpusAudioEncoder::new(DEFAULT_AUDIO_BITRATE_BPS) {
+        Ok(encoder) => encoder,
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "创建 Opus 音频编码器失败");
+            return;
+        }
+    };
+    tracing::info!(
+        sample_rate = format.sample_rate,
+        channels = format.channels,
+        bits_per_sample = format.bits_per_sample,
+        is_float = format.is_float,
+        block_align = format.block_align,
+        bitrate_bps = encoder.bitrate_bps(),
+        ssrc = sender.ssrc(),
+        payload_type = sender.payload_type(),
+        "WASAPI loopback 音频采集已启动（48kHz 立体声 Opus 20ms）"
+    );
+    let frame_duration = Duration::from_millis(OPUS_FRAME_MS as u64);
+    let mut frames_sent: u64 = 0;
+    loop {
+        let chunk = tokio::select! {
+            _ = cancel_rx.changed() => break,
+            chunk = loopback.recv_chunk() => match chunk {
+                Some(chunk) => chunk,
+                None => {
+                    tracing::warn!("WASAPI loopback 音频采集已停止（通道关闭）");
+                    break;
+                }
+            },
+        };
+        for pcm in converter.push(&chunk) {
+            let packet = match encoder.encode_frame(&pcm) {
+                Ok(packet) => packet,
+                Err(err) => {
+                    tracing::warn!(%err, "Opus 音频编码失败，跳过当前帧");
+                    continue;
+                }
+            };
+            match sender.write_opus(&packet, frame_duration).await {
+                Ok(()) => {
+                    frames_sent += 1;
+                    if frames_sent == 1 {
+                        tracing::info!(bytes = packet.len(), "已发送首帧 Opus 系统音频");
+                    } else if frames_sent.is_multiple_of(1000) {
+                        tracing::debug!(frames_sent, "已发送 Opus 音频帧");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "写入 Opus 音频样本失败，停止系统音频采集");
+                    return;
+                }
+            }
+        }
+    }
+    tracing::info!(frames_sent, "系统音频采集已停止");
+}
+
+/// 处理来自主控端的一条消息；收到新的 `frame_ack` 时返回 `true`。
+fn handle_control_message(
+    input: &WindowsInput,
+    message: RTCDataChannelMessage,
+    awaiting_ack: &mut Option<(u32, Instant)>,
+    last_sent_seq: u32,
+    last_acked_seq: &mut u32,
+    tuning: &mut SessionTuning,
+) -> HostMessageReply {
+    let mut reply = HostMessageReply::default();
+    if !message.is_string {
+        return reply;
+    }
+    let text = String::from_utf8_lossy(&message.data);
+    match ControlMessage::from_json(&text) {
+        Ok(ControlMessage::FrameAck { seq }) => {
+            let is_new = seq > *last_acked_seq && seq <= last_sent_seq;
+            if is_new {
+                *last_acked_seq = seq;
+                if let Some((pending, _)) = *awaiting_ack {
+                    if seq >= pending {
+                        *awaiting_ack = None;
+                    }
+                }
+                tracing::debug!(seq, "收到 frame_ack");
+            }
+            reply.new_ack = is_new;
+        }
+        Ok(ControlMessage::Input { event }) => {
+            if let Err(err) = input.apply_input(&event) {
+                tracing::warn!(%err, event = event.kind(), "应用远端输入事件失败");
+            } else {
+                tracing::debug!(event = event.kind(), "已应用远端输入事件");
+            }
+        }
+        Ok(ControlMessage::Config {
+            fps,
+            max_width,
+            quality,
+        }) => {
+            let before = *tuning;
+            tuning.apply(fps, max_width, quality);
+            if *tuning != before {
+                tracing::info!(
+                    fps = tuning.fps,
+                    max_width = tuning.max_width,
+                    quality = tuning.quality,
+                    "已应用主控端串流配置"
+                );
+                reply.config_changed = true;
+            }
+        }
+        Ok(ControlMessage::Ping { ts }) => {
+            reply.pong_ts = Some(ts);
+        }
+        Ok(ControlMessage::Clipboard { text }) => {
+            if !text.is_empty() {
+                reply.remote_clipboard = Some(truncate_clipboard(&text));
+            }
+        }
+        Ok(
+            message @ (ControlMessage::FileOffer { .. }
+            | ControlMessage::FileAccept { .. }
+            | ControlMessage::FileReject { .. }
+            | ControlMessage::FileComplete { .. }
+            | ControlMessage::FileCancel { .. }
+            | ControlMessage::FileResult { .. }),
+        ) => {
+            reply.file_control = Some(message);
+        }
+        Ok(other) => {
+            tracing::debug!(kind = other.kind(), "忽略非主机侧控制消息");
+        }
+        Err(err) => {
+            tracing::debug!(%err, "无法解析文本消息");
+        }
+    }
+    reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mz_core::stream::InputEvent;
+
+    #[test]
+    fn default_options_are_windows_and_lan_friendly() {
+        let opts = WindowsHostOptions::default();
+        assert_eq!(opts.bind, "0.0.0.0:8080");
+        assert_eq!(opts.name, "Windows 工作站");
+        assert_eq!(opts.monitor, MonitorSelector::Primary);
+        assert!(opts.fps >= 1);
+    }
+
+    #[test]
+    fn options_debug_redacts_password() {
+        let opts = WindowsHostOptions {
+            password: "321654".to_string(),
+            ..Default::default()
+        };
+        let debug = format!("{opts:?}");
+        assert!(!debug.contains("321654"));
+        assert!(debug.contains(REDACTED_SECRET));
+        assert!(debug.contains("monitor"));
+    }
+
+    #[test]
+    fn rejects_non_text_messages_without_ack() {
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        let msg = RTCDataChannelMessage {
+            data: BytesMut::from(&b"not used"[..]),
+            is_string: false,
+        };
+        let mut awaiting = None;
+        let mut last_acked = 0;
+        let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
+        let reply = handle_control_message(
+            &input,
+            msg,
+            &mut awaiting,
+            10,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert!(!reply.new_ack);
+        assert!(reply.pong_ts.is_none());
+        assert!(!reply.config_changed);
+        assert!(reply.remote_clipboard.is_none());
+        let _ = InputEvent::MouseMove { x: 0.0, y: 0.0 };
+    }
+
+    #[test]
+    fn ping_and_clipboard_messages_are_replied() {
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        let mut awaiting = None;
+        let mut last_acked = 0;
+        let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
+        let ping = RTCDataChannelMessage {
+            data: BytesMut::from(&br#"{"t":"ping","ts":12345}"#[..]),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            ping,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert_eq!(reply.pong_ts, Some(12345));
+
+        let long_text = "汉".repeat(mz_core::stream::CLIPBOARD_MAX_CHARS + 10);
+        let clipboard = RTCDataChannelMessage {
+            data: BytesMut::from(
+                ControlMessage::Clipboard { text: long_text }.to_json().unwrap().as_bytes(),
+            ),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            clipboard,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        let received = reply.remote_clipboard.expect("应返回待写入的剪贴板文本");
+        assert_eq!(received.chars().count(), mz_core::stream::CLIPBOARD_MAX_CHARS);
+    }
+
+    #[test]
+    fn config_message_updates_tuning_and_requests_ticker_update() {
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        let mut awaiting = None;
+        let mut last_acked = 0;
+        let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
+        let msg = RTCDataChannelMessage {
+            data: BytesMut::from(&br#"{"t":"config","fps":12,"max_width":1600,"quality":78}"#[..]),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            msg,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert!(reply.config_changed);
+        assert_eq!(tuning.fps, 12);
+        assert_eq!(tuning.max_width, 1600);
+        assert_eq!(tuning.quality, 78);
+        assert_eq!(tuning.frame_interval(), Duration::from_millis(83));
+    }
+
+    #[test]
+    fn file_control_messages_are_forwarded_to_file_receiver() {
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        let mut awaiting = None;
+        let mut last_acked = 0;
+        let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
+        let offer = RTCDataChannelMessage {
+            data: BytesMut::from(
+                &br#"{"t":"file_offer","id":"f1","name":"a.pdf","size":12345,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#[..],
+            ),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            offer,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert!(matches!(
+            reply.file_control,
+            Some(ControlMessage::FileOffer { ref id, size: 12345, .. }) if id == "f1"
+        ));
+        let complete = RTCDataChannelMessage {
+            data: BytesMut::from(&br#"{"t":"file_complete","id":"f1"}"#[..]),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            complete,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert!(matches!(
+            reply.file_control,
+            Some(ControlMessage::FileComplete { ref id }) if id == "f1"
+        ));
+    }
+}

@@ -1,0 +1,136 @@
+T6.1 设备身份 Ed25519 与 SDP DTLS 指纹签名 / 验签实测（2026-12-24）
+
+一、实现与规范
+- 身份：Ed25519（32 字节种子持久化为标准 Base64，Unix 文件权限 0600；Windows `%LOCALAPPDATA%\CatClawRemote\identity\device-identity.key`，Linux `~/.config/catclaw-remote/identity/device-identity.key`，Android `filesDir/device-identity.key`）。`hello.pubkey`、`controller.pubkey` 与 `session_started.peer.pubkey` 均为 32 字节原始公钥的标准 Base64。
+- 指纹：从 SDP（原始文本或 JSON 包装 `{"type","sdp"}`）提取 `a=fingerprint:sha-256`，规范化为 64 位小写十六进制（无冒号）。
+- 签名：`fingerprint_sig = "ed25519:" + Base64(Ed25519Sign(privkey, UTF8("mz-fingerprint-v1|<session_id>|<offer|answer>|<fingerprint>")))`；被控端验证 offer、主控端验证 answer，均使用 `session_started.peer.pubkey`，验签失败发送 `session_end{reason:"fingerprint_verify_failed"}`。
+- SAS：将 `(pubkey, fingerprint)` 成对按公钥原始字节升序排列为 `(pk1,fp1),(pk2,fp2)`，`mac = HMAC-SHA256(key=pk1||pk2, message=fp1||fp2)`，`SAS = mac[0..4]` 大端 u32 mod 1_000_000，补零为 6 位；两端输入顺序不同结果一致。
+- 旧占位值 `LAN-POC-HOST-PUBKEY` / `LAN-POC-CONTROLLER-PUBKEY` / `lan-poc-unsigned` / `android-lan-poc` 已全部移除并拒绝。
+
+二、单测 / 集成测试
+- Windows `cargo test -p mz-core -p mz-lan -p mz-win-core --release -- --test-threads=1`：
+  * mz-core 34 passed：identity 8 项（RFC 8032 TEST 1/2 公钥与签名向量、文件持久化/损坏校验、原始/JSON SDP 指纹提取与规范化、签名/验签及篡改 SDP 指纹/跨 session/跨 offer-answer 重放/错误公钥/占位值拒绝、RFC 4231 HMAC-SHA256 向量、SAS 对称性与跨端固定向量 609386）。
+  * mz-lan lib 12 passed。
+  * mz-lan `tests/lan_flow.rs` 5 passed：新增 `host_rejects_offer_signed_by_other_identity_and_accepts_retry`（真实网关中伪造签名 offer 被拒，host 返回 session_end reason=`fingerprint_verify_failed`，随后同一 HostRuntime 仍接受合法主控）与 `controller_rejects_answer_signed_by_other_identity`（伪造签名 answer 被主控拒绝并回发 session_end reason=`fingerprint_verify_failed`）；原有 3 项回归通过并断言两端 SAS 一致。
+  * mz-win-core 16 passed。
+- `cargo clippy -p mz-core -p mz-lan -p mz-win-core -p mz-host --all-targets --release -- -D warnings` 通过；`mz-host` release 重建成功。
+- Android：新增 `Ed25519.kt`（纯 Kotlin/JVM BigInteger RFC 8032 实现，无新增第三方依赖）与 `DeviceIdentity.kt`（身份文件持久化、指纹提取/规范化、签名/验签、SAS）；`DeviceIdentityTest` 4 项通过（RFC 8032 TEST 1/2 向量、SDP 指纹签名与篡改/重放/错误公钥/占位值拒绝、SAS 与 Rust 相同的 609386 向量、身份文件持久化与损坏校验）；`.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` 成功，Android 单测合计 25 passed。
+- Debian：`cargo test -p mz-core --release` 34 passed；`cargo test -p mz-linux --release` 4 passed；`cargo test -p mz-lan --release --test lan_flow` 5 passed；`cargo build -p mz-linux --release` 成功。
+
+三、端到端实测：Android ↔ Windows 直连 WSS（2026-12-24 02:50–02:51，emulator-5554 ↔ Windows 10.0.0.110）
+- 环境：`mz-host --direct --direct-bind 0.0.0.0:8443 --tls-cert-dir ...\t61\tls --device-id MZ-ID-1 --password 123456 --identity ...\t61\host-identity.key`；证书指纹 `f55c1a0c5c76e114af679cb8296a315e86eb3fee71552468a65fcc631839ea90`。
+- 主机身份：启动日志 `主机已注册到局域网网关 device_id=MZ-ID-1 key_id=10ff40ac0b7b02c0 pubkey=mbNnYN8DWkYqBlFWGDE2iXMq7hqSfHcuWcJhYlu9cB4=`；重启后 key_id / pubkey 不变（身份文件持久化）。
+- Android 首次连接（首次确认证书指纹后）：
+  * Android 日志：`加载设备身份公钥: 85NGcwlZs3KLteShzWUlesKGDXWTCSkQn36UafFeOk8=`；`发送 offer（SDP 4220 字符，已签名 DTLS 指纹）`；`主机 answer DTLS 指纹验签通过 fp=77987373b1a11e40186b84a27acd31d22d9c35f55f616c92c8c956f2b2462329`；`SAS 确认码: 558196`；`已连接 Windows 工作站`；`H.264 视频首帧已渲染`。
+  * 主机日志：`offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 558196） session_id=7329f183-295b-4cbb-bc84-517faa5ac663 peer=Android 手机 sas=558196 local_key=10ff40ac0b7b02c0`；随后 `被控端 DataChannel 已打开，使用 H.264 视频轨推送 Windows 屏幕画面`、`已发送首帧 H.264 视频（含 SPS/PPS/IDR） width=1280 height=592 bytes=60198`。
+  * 说明：主机运行的是加入 peer_key 日志前的构建，故该行无 peer_key 字段；双方 SAS 均为 558196。
+- Android 应用重启后重连（TOFU 命中，不弹确认）：
+  * Android 日志：`证书指纹已信任（TOFU 命中）: 10.0.0.110:8443`；`加载设备身份公钥: 85NGcwlZs3KLteShzWUlesKGDXWTCSkQn36UafFeOk8=`（重启后身份公钥一致）；`主机 answer DTLS 指纹验签通过 fp=bc8d88dc850d91a2376bce6c20f06f210b641acc944f7678e2ad10773bb1b50c`；`SAS 确认码: 009187`；`已连接 Windows 工作站`；`H.264 视频首帧已渲染`。
+  * 主机日志：`offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 009187） session_id=1fa07cac-a43b-40a9-b498-6299311e0977 peer=Android 手机 sas=009187 local_key=10ff40ac0b7b02c0`。
+  * 截图：android-windows/android-identity-sas-session.png（签名握手通过后的 H.264 实时桌面会话）。
+
+四、端到端实测：Linux 被控端 ↔ Linux 主控端（2026-12-24 02:54，Debian 10.0.0.108，Xvfb :97）
+- 命令：`mz-linux-host --bind 0.0.0.0:18080 --device-id MZ-ID-LX --password 123456 --identity /tmp/t61_host.key --fps 10 --max-width 1280 --quality 65`；`mz-linux-controller --url ws://127.0.0.1:18080/ws --device-id MZ-ID-LX --password 123456 --headless --seconds 3 --identity /tmp/t61_ctrl.key`。
+- 身份文件：`/tmp/t61_host.key`、`/tmp/t61_ctrl.key` 均为 `-rw-------`（0600）45 字节（32 字节种子 Base64 44 字符 + 换行）。
+- 主机日志：`主机已注册到局域网网关 device_id=MZ-ID-LX key_id=98b0fbf23364b3fa pubkey=OF8o1QsrsYBu+UboZAjgQA5GzWLWhsDWG/SOYv8mBDA=`；`offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 005080） ... peer=Linux 主控端 peer_key=b38a5a314e51b5ac sas=005080 local_key=98b0fbf23364b3fa`。
+- 主控日志：`answer DTLS 指纹验签通过（SAS 确认码 005080） ... peer=Linux 工作站 peer_key=98b0fbf23364b3fa sas=005080 local_key=b38a5a314e51b5ac`；随后 `收到被控端视频轨，开始 H.264 解码`、`HUD 统计: 模式=H.264 fps≈10.0 kbps≈1 rtt≈0ms 总帧数=20`、`headless 验证完成: 共收到 30 帧`。
+- 同一 `--identity` 文件重启主机后日志仍为 `key_id=98b0fbf23364b3fa pubkey=OF8o1QsrsYBu+UboZAjgQA5GzWLWhsDWG/SOYv8mBDA=`（持久化一致）。
+- 测试结束后清理 `/tmp/t61_*.key` 相关进程与 Xvfb :97。
+
+五、结论
+- 设备长期 Ed25519 身份、SDP DTLS 指纹签名/验签、SAS 6 位码计算在 Rust（Windows/Linux）与 Android 三端一致落地并互通；篡改 SDP 指纹、错误身份签名、跨会话/跨方向重放与旧占位值均被拒绝。
+- 待后续：T6.2 SAS 6 位确认码展示 UI 与配对记录（“信任此设备”/持久化）；当前 SAS 仅计算并记录日志；主机自动确认与明文 ws:// 仍为 PoC 限制。
+
+六、T6.2 首次配对 SAS 确认与配对记录（“信任此设备”）实测（2026-12-24）
+
+1. 实现与规范
+- 配对记录：Rust `mz-core::pairing::PairingStore`（JSON 文件 `paired-devices.json`，`version=1`，按对端 Ed25519 公钥索引，字段 `pubkey/name/platform/first_sas/paired_at_ms/last_sas/last_seen_at_ms`；Unix 0600；原子临时文件替换；`open` 校验版本/公钥/键一致；`trust_peer` 保留首次 SAS 与配对时间，只更新 `last_sas/last_seen_at_ms`；`forget_peer` 删除并落盘）。默认路径 Windows `%LOCALAPPDATA%\CatClawRemote\pairing\paired-devices.json`，Linux `~/.config/catclaw-remote/pairing/paired-devices.json`。
+- Android `net/PairingStore.kt`：`PairingStore` 接口 + `SharedPreferencesPairingStore`（`device_pairings`，键 `peer:<公钥>`，值 `Base64(name).Base64(sas).pairedAt`）+ `InMemoryPairingStore`；`AppState` 持有配对弹层/已配对列表/`confirmPairing(trust)`/`forgetPairedHost(pubkey)`；新增 `ui/screens/PairingSheet.kt` 展示真实 SAS、主机名与公钥短标识（与主机日志 `local_key` 一致），支持「信任此设备」/「取消」（遮罩点击也取消）。
+- 会话接入：`mz-lan` 的 `HostConfig.pairing` / `ControllerConfig.pairing` 透传配对记录（`None` 用默认文件）；配对记录按公钥查询，签名验签仍必须通过后才写入/读取；`HostSession.peer_trusted`、`ControllerSession.peer_trusted`、`HostReport.peer_trusted`、`ControllerReport.peer_trusted` 标记“本会话开始前是否已配对”；日志输出 `peer_trusted` 与“首次配对/已配对设备”。主控端拒绝配对时发送 `session_end{reason:"user_rejected"}`；主机在等待 DataChannel 时同时监听信令 `session_end`，收到后立即关闭 answerer 并回到等待新会话，不写入配对记录。CLI 新增 `--pairing <文件>` 并打印 `配对=首次配对/已配对`。
+- 首次配对等待上限：host `wait_data_channel` 增至 60 秒，覆盖用户核对 SAS 的时间，同时被 `session_end` 提前取消。
+
+2. 单元测试 / 集成测试
+- Rust：`mz-core` 37 passed（新增 pairing 3 项：持久化/重载/更新 last_sas/保留 first_sas/忘记设备；无效公钥与非法 SAS/损坏文件/版本不符/键不一致拒绝；克隆共享内存记录）；`mz-lan` lib 12 + `tests/lan_flow.rs` 6 passed（新增 `pairing_records_persist_and_second_session_is_trusted`：首轮双方 `peer_trusted=false`、磁盘文件含双方公钥与 first_sas、重开记录第二轮双方 `peer_trusted=true`、`last_sas` 更新且 `first_sas` 保持不变；`host_rejects_offer_signed_by_other_identity_and_accepts_retry` 断言验签失败的公钥不进入配对记录且仅合法主控被记录）；`mz-win-core` 16 passed；`cargo clippy -p mz-core -p mz-lan -p mz-win-core -p mz-host --all-targets --release -- -D warnings` 通过，`mz-host` 重建。
+- Android：`.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` 成功，单测 33 passed（DeviceIdentityTest 5、DirectTlsTest 9、PairingStoreTest 3、AppStateTest 16）；新增 PairingStore 编解码往返/非法记录拒绝/内存存储，以及 `confirmPairing(trust=true)` 保存记录与 Toast、`confirmPairing(false)` 清空弹层回首页且不落盘、`forgetPairedHost` 删除记录并刷新列表。
+- Debian：`mz-core` 37 passed；`mz-linux` 4 passed；`mz-lan --test lan_flow` 6 passed；`mz-linux` release 构建成功。
+
+3. Linux ↔ Linux 配对记录实测（2026-12-24 03:13，Debian 10.0.0.108，Xvfb :97）
+- 命令：`mz-linux-host --bind 0.0.0.0:18080 --device-id MZ-PAIR-LX --password 123456 --identity /tmp/t62_host.key --pairing /tmp/t62_host_pairing.json --fps 10 --max-width 1280 --quality 65`；`mz-linux-controller --url ws://127.0.0.1:18080/ws --device-id MZ-PAIR-LX --password 123456 --identity /tmp/t62_ctrl.key --pairing /tmp/t62_ctrl_pairing.json --headless --seconds 3`（执行两轮，复用身份与配对文件）。
+- 首轮：host 日志 `offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 482758，首次配对） ... peer_key=480d8c30eabea3a0 peer_trusted=false sas=482758 local_key=4b58c22dc8075bba` → `首次配对已完成：已记录主控端公钥与首次 SAS`；controller 日志 `answer DTLS 指纹验签通过（SAS 确认码 482758，首次配对） ... peer_key=4b58c22dc8075bba peer_trusted=false local_key=480d8c30eabea3a0` → `首次配对已完成：已记录被控端公钥与首次 SAS`；H.264 30 帧/3 秒；两端配对 JSON 均含对端公钥、`first_sas=482758`、`last_sas=482758`。
+- 第二轮：host/controller 日志均为 `...（SAS 确认码 770163，已配对设备） ... peer_trusted=true`；H.264 30 帧/3 秒；两端配对 JSON 更新 `last_sas=770163`，`first_sas` 仍为 `482758`，`peer_key` 不变。
+
+4. Android ↔ Windows 直连 WSS 实测（2026-12-24 03:14–03:17，emulator-5554 ↔ Windows 10.0.0.110，`mz-host --direct --device-id MZ-PAIR-1 --password 123456 --tls-cert-dir ...\t61\tls --identity ...\t61\host-identity.key --pairing ...\t62\host-pairing.json`）
+- 身份：host `key_id=10ff40ac0b7b02c0` / `pubkey=mbNnYN8DWkYqBlFWGDE2iXMq7hqSfHcuWcJhYlu9cB4=`；Android `pubkey=85NGcwlZs3KLteShzWUlesKGDXWTCSkQn36UafFeOk8=`（`peer_key=b0eb51c076e1cbd3`，由主机日志确认）；证书指纹 TOFU 命中（`f55c1a0c...`）。
+- 首次连接（清除 Android `device_pairings` 后）：Android 日志 `主机 answer DTLS 指纹验签通过`、`SAS 确认码: 365955`、`等待配对确认: peer=Windows 工作站 sas=365955`、`首次配对，等待用户核对 SAS: ... key=mbNnYN8DWkYq…`；主机日志 `offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 365955，首次配对） ... peer_key=b0eb51c076e1cbd3 peer_trusted=false sas=365955`。界面弹出「首次配对 · 核对确认码」底部弹层，显示 `365 955`、主机名 Windows 工作站、`主机公钥标识 10ff40ac0b7b02c0 · DTLS 指纹签名已校验通过`（截图 `android-pairing-sas-sheet.png`），与主机 SAS/公钥标识一致。
+- 点击「信任此设备」：Android 日志 `已信任此设备并保存配对记录: Windows 工作站 sas=365955 key=mbNnYN8DWkYq…` → `收到 answer，设置远端 SDP` → `DataChannel 状态变化: OPEN` → `已连接 Windows 工作站` → `H.264 视频首帧已渲染`；主机日志 `首次配对已完成：已记录主控端公钥与首次 SAS ... sas=365955`、`被控端 DataChannel 已打开`、`已发送首帧 H.264 视频 ... width=1280 height=592 bytes=89329`。落盘：Android `device_pairings.xml` 出现 `peer:mbNnYN8...` 记录；主机 `host-pairing.json` 含 Android 公钥、`platform=android`、`first_sas=365955`。
+- 二次连接（强杀并重启应用后）：Android 日志 `已配对主机，跳过 SAS 确认: Windows 工作站 sas=933984 key=mbNnYN8DWkYq…`（未弹配对弹层），随后 `已连接 Windows 工作站`、`H.264 视频首帧已渲染`；主机日志 `offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 933984，已配对设备） ... peer_trusted=true sas=933984`；主机配对文件 `first_sas=365955` 保持不变、`last_sas=933984` 更新。
+- 取消配对流程（重启主机并删除 host 配对文件，清除 Android `device_pairings`）：首次连接弹层显示 SAS `491 195`（host/Android 日志一致）；点击「取消」后 Android 日志 `用户拒绝配对: Windows 工作站 sas=491195`、`用户未信任对端设备，取消配对会话`、`PeerConnection 状态: CLOSED`，返回首页；`shared_prefs` 仅剩 `direct_tls_tofu.xml`（未写入配对记录）；主机日志约 0.4 秒内记录 `接受主控会话失败，继续等待新连接 error=主控端在建立 DataChannel 前结束会话（user_rejected）` 并 `ws disconnected`，`host-pairing.json` 未创建。随后再次连接并点击「信任此设备」成功（SAS `539810`，`首次配对已完成`，H.264 渲染，`host-pairing.json` 与 Android `device_pairings.xml` 均写入 `539810`），证明取消后主机立即恢复可接受新配对。
+- 「我的」页新增「已配对设备」列表（截图 `android-paired-devices-settings.png`）：显示 Windows 工作站、`SAS 539810 · 公钥 mbNnYN8DWkYq…` 与「忘记」按钮；点击忘记可移除记录，下次连接重新核对 SAS。
+
+5. 截图
+- android-pairing-sas-sheet.png              首次配对 SAS 确认弹层（365 955、主机名、公钥标识 10ff40ac0b7b02c0）
+- android-paired-devices-settings.png       「我的」页已配对设备列表与忘记按钮（SAS 539810 · 公钥 mbNnYN8DWkYq…）
+
+七、T6.3 一次性密码、被控端确认与错误次数限制联调实测（2026-12-24）
+
+1. 实现与规范
+- `mz-lan::host`：`HostConfig.require_confirmation`（真实被控端默认 true，`--auto-accept` 设为 false）；新增 `HostIncoming { session_id, controller, password_ok }` 与 `wait_incoming(timeout)` / `accept_incoming(incoming, enable_video, initial_video_bitrate)` / `reject_incoming(session_id, reason)`，供终端确认与后续 GUI/Flutter 复用；`prompt_connection_confirmation` 打印主控名称、平台、公钥短标识、设备码（如有）与一次性密码校验状态并从标准输入读取 y/N 一行（`y`/`yes` 大小写不敏感接受，其余/EOF 拒绝，`parse_connection_confirmation` 单测覆盖）；拒绝时发送 `connection_rejected{reason:"user_rejected"}` 并返回错误，被控端循环继续等待后续连接；`accept_session*` 在 `require_confirmation=true` 时自动走交互提示。
+- 忙碌拒绝：新增 `HostRuntime::reject_new_requests_while_busy()`，会话进行期间由 `mz-win-core::host` / `mz-linux::host` 的 `serve_loop` 通过 `tokio::select!` 与会话任务并行轮询；收到新的 `incoming_connection` 即回复 `connection_rejected{reason:"busy"}`（Android 显示「主机正忙」），其余信令消息忽略；会话结束即取消该 future。
+- 上层接入：`WindowsHostOptions.require_confirmation`（默认 true）、`LinuxHostOptions.require_confirmation`（默认 true）、`mz-host` / `mz-linux-host` / `mz-lan-host` 新增 `--auto-accept`；启动输出「连接确认: 终端交互确认 / 自动接受」。
+- Android：`RemoteSession.kt` 抽出 `translateConnectionFailureReason(reason)`（`bad_password`→临时密码错误、`password_expired`→临时密码已过期、`user_rejected`→主机拒绝了连接、`busy`→主机正忙、`rate_limited`→尝试过于频繁请稍后再试、`peer_offline`→主机不在线、`fingerprint_verify_failed`→主机身份验签失败；未知原因透传/空值为未知原因）并新增 `ConnectionReasonTest` 2 项。
+- 信令服务 T1.2/T1.5 既有实现复核：一次性密码哈希校验、每连接连续 5 次密码错误后指数退避（30s 起、每次翻倍、封顶 5 分钟），退避期间返回 `connect_failed{reason:"rate_limited"}`；既有 `mz-signaling` 测试 `repeated_bad_passwords_trigger_backoff` 通过。
+
+2. 单元测试 / 集成测试
+- Windows：`mz-core` 37 passed；`mz-lan` lib 13 passed（新增 `host::tests::parses_connection_confirmation_answers`）；`mz-lan` `tests/lan_flow.rs` 9 passed（新增 `host_rejects_incoming_request_and_recovers`：`wait_incoming` → `reject_incoming(user_rejected)` → 主控收到 `连接失败: user_rejected` → 同一 HostRuntime 接受下一合法主控；`wrong_passwords_trigger_rate_limited_on_same_signaling_connection`：同一信令连接 5 次错误密码均返回 `bad_password`，第 6 次即使密码正确返回 `rate_limited`，新连接使用正确密码仍可完成握手 ping/pong；`busy_rejects_second_controller_while_session_active`：第一会话进行中第二主控收到 `busy`，第一会话不受影响）；`mz-win-core` 16 passed；`mz-signaling` 测试通过（含 `repeated_bad_passwords_trigger_backoff`）；`cargo clippy -p mz-core -p mz-lan -p mz-win-core -p mz-host --all-targets --release -- -D warnings` 通过并重建 `mz-host`。
+- Android：`.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` 成功，单测 35 passed（DeviceIdentityTest 5、DirectTlsTest 9、PairingStoreTest 3、ConnectionReasonTest 2、AppStateTest 16）。
+- Debian：`mz-core` 37 passed；`mz-linux` 4 passed；`mz-lan --test lan_flow` 9 passed；`mz-linux` release 构建成功。
+
+3. Linux ↔ Linux 联调实测（2026-12-24 03:28，Debian 10.0.0.108，Xvfb :97）
+- 被控端：`printf 'n\ny\n' | mz-linux-host --bind 0.0.0.0:18080 --device-id MZ-CONF-LX --password 123456 --identity /tmp/t63_host.key --pairing /tmp/t63_host_pairing.json --fps 10 --max-width 1280 --quality 65`；启动日志 `连接确认: 终端交互确认（输入 y 接受，其他拒绝）`，主机 key_id=`c2f2e92a2dfd98b5`；主控 key_id=`13068a33d84bdc01`。
+- 错误密码：`mz-linux-controller --password 000000` → 退出码 1，`Error: 连接失败: bad_password`（未触达 host 确认提示，不产生会话）。
+- 主机拒绝：第一次正确密码连接，host 终端输出 `收到主控连接请求：Linux 主控端（linux，公钥标识 13068a33d84bdc01）` / `一次性密码校验：通过` / `允许对方控制本机？输入 y 接受，其他输入拒绝 [y/N]: 已拒绝主控连接请求`，日志 `已拒绝主控连接请求 reason="user_rejected"` → 主控退出码 1，`Error: 连接失败: user_rejected`。
+- 主机接受：第二次连接读取 stdin `y`，输出 `已接受主控连接请求` → `offer DTLS 指纹验签通过，answer 已签名（SAS 确认码 108347，首次配对）` → 主控 `HUD 统计: 模式=H.264 fps≈10.9 kbps≈1 rtt≈0ms 总帧数=30`、`headless 验证完成: 共收到 40 帧`；两端配对文件 `paired-devices.json` 落盘（0600）。
+- 忙碌拒绝：上述会话进行中启动第三主控 → 退出码 1，`Error: 连接失败: busy`；host 日志 `主机正忙，拒绝新主控连接请求`，第一会话继续正常出帧。
+
+4. Android ↔ Windows 直连 WSS 联调实测（2026-12-24 03:29，emulator-5554 ↔ Windows 10.0.0.110）
+- 环境：`mz-host.exe --direct --direct-bind 0.0.0.0:8443 --tls-cert-dir ...\t61\tls --device-id MZ-CONF-1 --password 123456 --identity ...\t61\host-identity.key --pairing ...\t63\host-pairing.json`，通过 Python `Popen(stdin=PIPE)` 预置 `n\ny\n` 模拟终端两次确认；主机启动日志 `连接确认: 终端交互确认（输入 y 接受，其他拒绝）`；Android 保留 TOFU 与已配对主机记录（host pubkey `mbNnYN8DWkYq...`）。
+- 错误密码：Android 输入密码 `000000` 连接 → 日志 `收到信令: connect_failed`，界面返回首页并提示「连接失败：临时密码错误」（截图 `android-password-error.png`）；主机日志无 `收到主控连接请求`（密码在信令网关即被拒绝）。
+- 主机拒绝：Android 使用正确密码连接，host 终端输出 `收到主控连接请求：Android 手机（android，公钥标识 b0eb51c076e1cbd3）` / `一次性密码校验：通过` / `允许对方控制本机？... 已拒绝主控连接请求`，日志 `已拒绝主控连接请求 reason="user_rejected"`；Android 日志 `收到信令: connect_failed`，界面提示「连接失败：主机拒绝了连接」（截图 `android-host-rejected.png`）。
+- 主机接受：Android 再次连接，host 读取 stdin `y`，日志 `已接受主控连接请求，等待会话启动 session_id=49eb0adf-... controller=Android 手机` → Android 日志 `主机 answer DTLS 指纹验签通过`、`SAS 确认码: 960999`、`已配对主机，跳过 SAS 确认`、`DataChannel 状态变化: OPEN`、`已连接 Windows 工作站`、`H.264 视频首帧已渲染`；host 日志 `offer DTLS 指纹验签通过（SAS 确认码 960999，首次配对）`、`首次配对已完成`、`被控端 DataChannel 已打开`、`已发送首帧 H.264 视频（含 SPS/PPS/IDR）bytes=91088`；`t63\host-pairing.json` 写入 Android 公钥与 `first_sas=960999`（截图 `host_accept_android.png` 为会话 H.264 HUD）。
+
+5. 截图
+- android-password-error.png        Android 输入错误一次性密码 → 首页 Toast「连接失败：临时密码错误」
+- android-host-rejected.png         Android 连接被主机终端拒绝（y/N 输入 n）→ 首页 Toast「连接失败：主机拒绝了连接」
+
+八、T6.4/T6.5 安全评审、依赖审计、日志脱敏与防诈骗提示实测（2026-12-24）
+
+1. 威胁建模、安全评审与隐私说明
+- 新增 `docs/security-review.md`：系统数据流与信任边界 TB1–TB6（主控↔信令、主控↔被控媒体、被控↔信令、本地存储、带外人工确认、依赖供应链）；资产清单；STRIDE 18 项威胁与处置证据；残余风险 M1–M4/L1–L5（均已有缓解或部署约束，**未闭环高危项 0**）；发布合规检查表。结论：未发现未闭环高危安全问题。
+- 新增 `docs/privacy.md`：不采集业务数据/无遥测/无账号；本机保存的身份种子、配对记录、直连证书/TOFU、一次性密码、日志、会话媒体/剪贴板的位置/用途/删除方式；网络通信与第三方服务（Cloudflare Tunnel/TURN、可选 DoH、系统 DNS）；Android 权限清单；防诈骗提示与用户删除权利。
+- 本地存储加固：`apps/android/app/src/main/AndroidManifest.xml` 设置 `android:allowBackup="false"`，身份种子/配对记录/TOFU 不进入系统云备份；`DeviceIdentity`/`HostConfig`/`HostInfo`/`ControllerConfig`/`WindowsHostOptions`/`LinuxHostOptions`/`LinuxControllerOptions` 的 `Debug` 均不输出种子或密码。
+- 文档同步：`README.md`、`docs/architecture.md`、`docs/protocol.md`、`crates/mz-lan/README.md`、`crates/mz-linux/README.md`、`apps/android/README.md` 链接安全评审、隐私说明与防诈骗提示。
+
+2. 依赖漏洞修复与许可审计
+- `cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）。
+- `cargo audit` → `Loaded 1689 security advisories`、`Scanning Cargo.lock for vulnerabilities (364 crate dependencies)`，exit 0（0 漏洞告警）。
+- 漏洞修复：`crates/mz-core/Cargo.toml` 将 `hickory-resolver 0.25.2 → 0.26.4`（`hickory-net`/`hickory-proto` 0.26.4；features `tokio,system-config,https-ring,tls-ring,rustls-platform-verifier`，移除 `webpki-roots`），修复 hickory-proto 多个 RUSTSEC 漏洞；`crates/mz-core/src/resolver.rs` 适配 0.26 API（`TokioRuntimeProvider`、`ResolverConfig::https`、`ConnectionConfig::udp` + `NameServerConfig::new` + `ResolverConfig::from_name_servers`、`Message::response` 等），resolver 8 项单测（含 mock DNS A/AAAA 缓存/TTL/强制刷新/AAAA-only/link-local 过滤/DoH builder）通过。
+- 移除 unmaintained 的 `rustls-pemfile 2.2.0`（RUSTSEC-2025-0134）：`crates/mz-lan/Cargo.toml` 改依赖 `rustls-pki-types = "1"`，`crates/mz-lan/src/tls.rs` 使用 `CertificateDer::pem_slice_iter` 与 `PrivateKeyDer::from_pem_slice`；`mz-lan` TLS 单测（证书持久化/指纹稳定、指纹固定客户端）通过。
+- 许可核对：`deny.toml` 白名单新增 `IJG`（`jpeg-encoder 0.7.1` 的 `(MIT OR Apache-2.0) AND IJG`，BSD 风格，分发需保留 IJG 致谢）与 `CDLA-Permissive-2.0`（`webpki-root-certs 1.0.12`，经 `rustls-platform-verifier 0.7.1` 供 hickory DoH 校验 CA 根证书；仅数据许可、无 copyleft），`unused-allowed-license="allow"`；内部 path 依赖补 `version = "0.1.0"` 通过 `wildcards="deny"`；无 GPL/AGPL/SSPL；`THIRD_PARTY_LICENSES.md` 更新 hickory 0.26.4 / rustls-pki-types / rustls-platform-verifier / rustls-native-certs / webpki-root-certs 与核对结果；`.github/workflows/ci.yml` 增加 `cargo-audit` 步骤。
+
+3. 日志脱敏与测试结果
+- 脱敏实现：`mz-core` `REDACTED_SECRET = "<redacted>"`，对 `IceServer.credential`、`HostRegisterPayload.one_time_password_hash`、`ConnectRequestPayload.password`、`TurnCredentialsPayload.credential` 与 `ControlMessage`（剪贴板文本、输入事件明细）手工 `Debug` 脱敏，新增 `ControlMessage::kind()` / `InputEvent::kind()`；`mz-lan`/`mz-win-core`/`mz-linux` 配置与信息结构 `Debug` 隐藏密码，日志改用 `event.kind()` / `other.kind()`；`webrtc_lan` 未知 DataChannel 消息只记录 `len`；`mz-signaling` `TurnConfig` 的 `shared_secret`/`static_credential` `Debug` 脱敏。
+- Windows（release）：`mz-core` 39 passed（含 `sensitive_payload_debug_is_redacted`、`debug_output_redacts_clipboard_text_and_input_details`、resolver 8 项、identity/pairing/stream 等）；`mz-lan` lib 15 passed（含 `host_config_debug_redacts_password`、`controller_config_debug_redacts_password` 与 bitrate/webrtc/tls 等）+ `lan_flow` 9 passed；`mz-signaling` 5 unit（含 `turn_config_debug_redacts_secrets`）+ 5 `session_flow` + 1 `ws_flow` passed；`mz-win-core` 13/17 passed（`capture` 3 项与 `mouse_move_updates_cursor_position` 因当前 RDP 会话断开、无交互桌面，`BitBlt/GetCursorPos` 失败，属环境限制；会话活跃时此前 17/17 通过）；`cargo clippy -p mz-core -p mz-lan -p mz-win-core -p mz-host --all-targets --release -- -D warnings` 通过并重建 `mz-host`。
+- Debian：`mz-core` 39 passed；`mz-linux` 5 passed（含 `linux_options_debug_redacts_password`）；`cargo build -p mz-linux --release --bins` 成功并更新 `/opt/mz-linux-test/mz-linux-host`、`mz-linux-controller`。
+- Android：`.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` 成功，单元测试 35 passed（DeviceIdentityTest 5、DirectTlsTest 9、PairingStoreTest 3、ConnectionReasonTest 2、AppStateTest 16）。
+- 防诈骗与安全提示：`mz-host` / `mz-linux-host` / `mz-lan-host` 启动打印防诈骗提示；非 `--direct` 模式额外打印“安全提示：当前为明文 ws:// 局域网模式，仅限隔离/受信网络；真实网络请使用 --direct（WSS + 证书指纹固定校验）”；`prompt_connection_confirmation` 增加“防诈骗提醒：如非本人预期，或对方要求转账、提供验证码，请拒绝并立即挂断。”
+- Debian 冒烟（`DISPLAY=:99 timeout 3 /opt/mz-linux-test/mz-linux-host --bind 127.0.0.1:18099 --device-id MZ-T65 --password 123456 --identity /tmp/t65_host.key --pairing /tmp/t65_pair.json --auto-accept`）实际输出：`猫爪远程 · Linux 被控端（X11，局域网直连）` / `安全提示：当前为明文 ws:// 局域网模式，仅限隔离/受信网络；真实网络请使用带 TLS 的信令网关或后续直连 WSS。` / `连接确认: 自动接受（--auto-accept）` / `防诈骗提示：仅在本人知情并同意时允许远程控制；公检法/客服不会要求您开启远程控制、共享屏幕或转账。`（测试后已清理 `/tmp/t65_host.key`、`/tmp/t65_pair.json`）。
+
+4. Android 防诈骗提示截图实测（2026-12-24 03:55–03:57，emulator-5554）
+- 将 `apps/android/app/build/outputs/apk/debug/app-debug.apk` 推送到 Debian 并 `adb -s emulator-5554 install -r /tmp/app-debug.apk` → `Performing Streamed Install / Success`；`am force-stop com.maozhua.remote` 后启动 `am start -n com.maozhua.remote/.MainActivity`。
+- 首页（`android-antifraud-banner.png`）：Hero 连接卡片下方显示琥珀色「防诈骗提示」横幅，文案为“公检法、客服、银行不会要求你开启远程控制或共享屏幕；凡要求转账、提供验证码、下载不明 App 的，请立即停止并拨打 96110。”；设备码/密码/连接按钮与最近使用设备列表正常显示。
+- 「我的」页（`android-antifraud-settings.png`）：点击底部「我的」并向下滚动，完整显示「已配对设备」（Windows 工作站 / SAS 539810 / 公钥前缀 / 忘记）、「防诈骗提示」卡片三条要点（公检法/客服/银行/刷单投资平台不会要求开启远程控制或屏幕共享；要求转账/短信验证码/下载不明 App/保持通话的立即挂断并拨打 96110；仅本人知情同意时点击「信任此设备」，SAS 不一致切勿信任）以及「隐私与安全：端到端加密 · 本地保存身份/配对 · 不采集业务数据」与「关于猫爪远程 v0.1.0 概念演示」。
+- 截图文件：`docs/screenshots/android-windows/android-antifraud-banner.png`、`android-antifraud-settings.png`。
+
+5. 截图
+- android-antifraud-banner.png        Android 首页防诈骗提示横幅（96110）
+- android-antifraud-settings.png      「我的」页防诈骗提示卡片与「隐私与安全」文案

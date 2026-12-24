@@ -1,0 +1,828 @@
+package com.maozhua.remote.ui.screens
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isBackPressed
+import androidx.compose.ui.input.pointer.isForwardPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.maozhua.remote.state.AppState
+import com.maozhua.remote.state.RemoteScrollBridge
+import com.maozhua.remote.ui.components.MzTextButton
+import com.maozhua.remote.ui.components.RealDesktopView
+import com.maozhua.remote.ui.theme.MzColors
+import com.maozhua.remote.ui.theme.MzType
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+
+private val modKeys = listOf("Ctrl", "Alt", "Del", "Win", "Tab", "Esc")
+
+/**
+ * 远程会话页：连接后直接进入横屏沉浸式全屏，整个远端画面就是触控区域。
+ *
+ * 手势：
+ * - 单击：左键单击（立即发送，无双击等待延迟）；
+ * - 双击：两次快速左键点击 → 系统识别为左键双击；
+ * - 长按震动后直接松开：右键单击；
+ * - 长按震动后滑动（超过 touch slop）：左键按下并拖拽，松手抬起；
+ * - 双指上下滑动：远端滚轮；双指捏合：本地缩放画面（1×–4×），放大后双指拖动平移；
+ * - 外接鼠标：悬停移动远端光标，左键/右键/中键/后退/前进按键与滚轮直接转发（不走触摸长按识别）；
+ * - 左键/右键/键盘/修饰键：底部悬浮控制栏（作为备用入口与组合键）。
+ */
+@Composable
+fun SessionScreen(state: AppState) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activity = remember(context) { context.findActivity() }
+
+    // 系统滚轮事件由 MainActivity 转发（当前环境 Compose 的 Scroll 指针事件未送达 pointerInput）
+    DisposableEffect(state) {
+        RemoteScrollBridge.onScroll = { dx, dy -> state.handleSystemScroll(dx, dy) }
+        onDispose { RemoteScrollBridge.onScroll = null }
+    }
+
+    // 会话期间保持屏幕常亮（可在「我的」关闭）
+    DisposableEffect(state.keepAwake) {
+        val window = activity?.window
+        if (state.keepAwake) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // 进入会话：隐藏系统栏并切到横屏，贴合宽屏桌面；退出时恢复竖屏与系统栏。
+    DisposableEffect(Unit) {
+        val window = activity?.window
+        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
+        controller?.apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
+    BackHandler { state.backToHome() }
+
+    // 手势提示：首次进入显示 6 秒
+    var showHint by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(6000)
+        showHint = false
+    }
+
+    fun vibrateOnce() {
+        try {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                vibrator.vibrate(VibrationEffect.createOneShot(28, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        // 远端画面按比例尽量铺满整块屏幕，触控坐标按画面实际显示区域归一化
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val ratio = if (state.remoteWidth > 0 && state.remoteHeight > 0) {
+                state.remoteWidth.toFloat() / state.remoteHeight.toFloat()
+            } else {
+                16f / 9f
+            }
+            val fitsByHeight = maxWidth / maxHeight > ratio
+            val sized = if (fitsByHeight) {
+                Modifier.fillMaxHeight().aspectRatio(ratio)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(ratio)
+            }
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = sized, contentAlignment = Alignment.Center) {
+                val videoTrack = state.videoTrack
+                val eglBase = if (videoTrack != null) state.ensureVideoEglBase() else null
+                if (videoTrack != null && eglBase != null) {
+                    RemoteVideoSurface(
+                        state = state,
+                        track = videoTrack,
+                        eglBase = eglBase,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                RealDesktopView(
+                    state = state,
+                    overlayOnly = state.videoActive,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // 外接鼠标：悬停移动与左/右/中/后退/前进按键（滚轮由 MainActivity 经 RemoteScrollBridge 转发）
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                var prevPrimary = false
+                                var prevSecondary = false
+                                var prevTertiary = false
+                                var prevBack = false
+                                var prevForward = false
+                                var lastHoverAt = 0L
+                                var lastHoverPos: Offset? = null
+
+                                fun emitMouseButton(button: Int, was: Boolean, now: Boolean, nx: Float, ny: Float) {
+                                    if (was == now) return
+                                    state.sendMouseMove(nx, ny)
+                                    state.sendMouseButton(button, now)
+                                }
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
+                                        ?: continue
+                                    val (nx, ny) = state.displayToRemote(
+                                        mouseChange.position.x / size.width,
+                                        mouseChange.position.y / size.height,
+                                    )
+                                    when (event.type) {
+                                        PointerEventType.Press, PointerEventType.Release -> {
+                                            val primary = event.buttons.isPrimaryPressed
+                                            val secondary = event.buttons.isSecondaryPressed
+                                            val tertiary = event.buttons.isTertiaryPressed
+                                            val back = event.buttons.isBackPressed
+                                            val forward = event.buttons.isForwardPressed
+                                            emitMouseButton(1, prevPrimary, primary, nx, ny)
+                                            emitMouseButton(3, prevSecondary, secondary, nx, ny)
+                                            emitMouseButton(2, prevTertiary, tertiary, nx, ny)
+                                            emitMouseButton(4, prevBack, back, nx, ny)
+                                            emitMouseButton(5, prevForward, forward, nx, ny)
+                                            prevPrimary = primary
+                                            prevSecondary = secondary
+                                            prevTertiary = tertiary
+                                            prevBack = back
+                                            prevForward = forward
+                                            mouseChange.consume()
+                                        }
+                                        PointerEventType.Move, PointerEventType.Enter -> {
+                                            val now = System.nanoTime() / 1_000_000
+                                            val moved = lastHoverPos
+                                                ?.let { (mouseChange.position - it).getDistance() }
+                                                ?: Float.MAX_VALUE
+                                            val held = event.buttons.isPrimaryPressed ||
+                                                event.buttons.isSecondaryPressed ||
+                                                event.buttons.isTertiaryPressed ||
+                                                event.buttons.isBackPressed ||
+                                                event.buttons.isForwardPressed
+                                            // 悬停移动限频约 100Hz；按住拖动时每次移动都发送
+                                            if (held || now - lastHoverAt >= 10L || moved >= 12f) {
+                                                lastHoverAt = now
+                                                lastHoverPos = mouseChange.position
+                                                state.sendMouseMove(nx, ny)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 统一手势：短按=左键；双击=左键双击；长按震动后松手=右键；
+                        // 长按震动后滑动=左键拖拽；双指上下滑动=滚轮
+                        .pointerInput(Unit) {
+                            val slop = viewConfiguration.touchSlop
+                            fun normalize(p: Offset): Pair<Float, Float> =
+                                state.displayToRemote(p.x / size.width, p.y / size.height)
+
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                // 外接鼠标按键由上方指针循环单独处理，不进入触摸长按/拖拽手势
+                                if (down.type == PointerType.Mouse) return@awaitEachGesture
+                                val downPos = down.position
+                                val pointerId = down.id
+
+                                var earlyTapPos: Offset? = null
+                                var earlyCanceled = false
+                                var twoFingerScroll = false
+                                var twoFingerLastY = 0f
+                                var twoFingerDistance = 0f
+                                var twoFingerCentroid = Offset.Zero
+                                val endedBeforeLongPress = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                        if (change == null) {
+                                            earlyCanceled = true
+                                            break
+                                        }
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size >= 2) {
+                                            // 第二根手指按下：进入双指手势（滚动/捏合），而不是单击/长按
+                                            twoFingerScroll = true
+                                            twoFingerLastY = pressed.map { it.position.y }.average().toFloat()
+                                            twoFingerDistance =
+                                                (pressed[0].position - pressed[1].position).getDistance()
+                                            twoFingerCentroid = Offset(
+                                                (pressed[0].position.x + pressed[1].position.x) / 2f,
+                                                (pressed[0].position.y + pressed[1].position.y) / 2f,
+                                            )
+                                            break
+                                        }
+                                        if (!change.pressed) {
+                                            earlyTapPos = change.position
+                                            break
+                                        }
+                                        if ((change.position - downPos).getDistance() > slop) {
+                                            earlyCanceled = true
+                                            break
+                                        }
+                                    }
+                                    true
+                                }
+
+                                if (endedBeforeLongPress != null) {
+                                    if (twoFingerScroll) {
+                                        // 双指手势：捏合=本地缩放；已放大时双指拖动=平移；未放大时上下滑动=滚轮
+                                        val scrollStep = 22.dp.toPx()
+                                        var accum = 0f
+                                        var lastY = twoFingerLastY
+                                        var lastDistance = twoFingerDistance
+                                        var lastCentroid = twoFingerCentroid
+                                        var pinchMode = false
+                                        var zoomChanged = false
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.size < 2) break
+                                            val p0 = pressed[0].position
+                                            val p1 = pressed[1].position
+                                            val distance = (p0 - p1).getDistance()
+                                            val centroid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
+                                            if (!pinchMode && lastDistance > 0f && abs(distance - lastDistance) > slop) {
+                                                pinchMode = true
+                                            }
+                                            if (pinchMode) {
+                                                if (lastDistance > 0f && distance > 0f) {
+                                                    val ratio = distance / lastDistance
+                                                    state.zoomAt(ratio, centroid.x / size.width, centroid.y / size.height)
+                                                    zoomChanged = true
+                                                }
+                                            } else if (state.zoom > 1.001f) {
+                                                // 已放大时双指拖动 → 平移画面（不触发滚轮）
+                                                state.panBy(
+                                                    (centroid.x - lastCentroid.x) / size.width,
+                                                    (centroid.y - lastCentroid.y) / size.height,
+                                                )
+                                            } else {
+                                                val y = centroid.y
+                                                accum += y - lastY
+                                                lastY = y
+                                                val notches = (accum / scrollStep).toInt()
+                                                if (notches != 0) {
+                                                    accum -= notches * scrollStep
+                                                    // 手指上滑（y 减小）→ 内容向下滚动 → dy < 0
+                                                    state.sendWheel(0.0, notches.toDouble())
+                                                }
+                                            }
+                                            lastDistance = distance
+                                            lastCentroid = centroid
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                        if (zoomChanged || pinchMode) {
+                                            state.showToast(
+                                                if (state.zoom <= 1.001f) "画面缩放已还原"
+                                                else "画面缩放 ${"%.1f".format(state.zoom)}×",
+                                            )
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    // 短按：抬起前未达到长按阈值 → 左键单击（双击由两次快速单击组成）
+                                    val tapPos = earlyTapPos
+                                    if (tapPos != null && !earlyCanceled) {
+                                        val (nx, ny) = normalize(tapPos)
+                                        state.sendTap(nx, ny)
+                                    }
+                                    return@awaitEachGesture
+                                }
+
+                                // 达到长按阈值：先震动提示，暂不发送鼠标键，等待松手或滑动
+                                vibrateOnce()
+                                var dragged = false
+                                var releasedWithoutDrag = false
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                        val pos = change.position
+                                        if (!change.pressed) {
+                                            releasedWithoutDrag = !dragged
+                                            break
+                                        }
+                                        if (dragged) {
+                                            val (nx, ny) = normalize(pos)
+                                            state.dragTo(nx, ny)
+                                            change.consume()
+                                        } else if ((pos - downPos).getDistance() > slop) {
+                                            dragged = true
+                                            releasedWithoutDrag = false
+                                            val (dx, dy) = normalize(downPos)
+                                            state.startDrag(dx, dy)
+                                            val (nx, ny) = normalize(pos)
+                                            state.dragTo(nx, ny)
+                                            change.consume()
+                                        }
+                                    }
+                                } finally {
+                                    if (dragged) state.endDrag()
+                                }
+                                if (releasedWithoutDrag && !dragged) {
+                                    // 长按震动后未滑动直接松开 → 右键单击
+                                    val (nx, ny) = normalize(downPos)
+                                    state.sendTap(nx, ny, button = 3)
+                                    state.showToast("已发送鼠标右键")
+                                }
+                            }
+                        },
+                )
+                }
+            }
+        }
+
+        // 断线自动重连提示（保持在会话页，重连成功后自动消失）
+        if (state.reconnecting) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xE60A0F18))
+                    .border(1.dp, MzColors.Line, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(
+                    color = MzColors.Accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "连接中断，正在重连（${state.reconnectAttempt}/${AppState.MAX_RECONNECT_ATTEMPTS}）…",
+                    color = Color(0xFFD9E2F0),
+                    fontSize = 11.sp,
+                )
+            }
+        }
+
+        // 左上角真实画面信息（独立覆盖层，避免点击穿透到远端画面）
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color(0xFF060A11).copy(alpha = 0.78f))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(7.dp))
+                .clickable { state.cycleQuality() }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                "${state.deviceName} · ${state.remoteWidth}×${state.remoteHeight} · " +
+                    "${state.fps.toInt()} fps · ${state.bitrateKbps} kbps · " +
+                    "${state.rttMs} ms" +
+                    (if (state.zoom > 1.001f) " · 缩放 ${"%.1f".format(state.zoom)}×" else "") +
+                    (if (state.videoActive) " · H.264 视频" else " · 真实画面") +
+                    "（点此切画质）",
+                style = MzType.mono(size = 9, color = Color(0xFFB8F5E4)),
+            )
+        }
+
+        // 顶部手势提示（短暂显示）
+        if (showHint && !state.keyboardVisible) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 46.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCC060A11))
+                    .border(1.dp, MzColors.Line, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.TouchApp,
+                    contentDescription = null,
+                    tint = MzColors.Accent2,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "点击左键 · 双击双击 · 长按松手右键 · 长按滑动拖拽 · 双指滚轮/捏合缩放",
+                    color = Color(0xFFD9E2F0),
+                    fontSize = 10.sp,
+                )
+            }
+        }
+
+        // 底部悬浮操作栏
+        SessionDock(
+            state = state,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp),
+        )
+
+        // 虚拟键盘（横屏时限制宽度，避免按键过宽）
+        AnimatedVisibility(
+            visible = state.keyboardVisible,
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it }),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                VirtualKeyboard(
+                    state = state,
+                    modifier = Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/** H.264 视频轨渲染层：底层 SurfaceViewRenderer 渲染远端视频，首帧渲染后隐藏 JPEG 回退画面。 */
+@Composable
+private fun RemoteVideoSurface(
+    state: AppState,
+    track: VideoTrack,
+    eglBase: EglBase,
+    modifier: Modifier = Modifier,
+) {
+    var attachedTrack by remember { mutableStateOf<VideoTrack?>(null) }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            SurfaceViewRenderer(ctx).apply {
+                init(
+                    eglBase.eglBaseContext,
+                    object : RendererCommon.RendererEvents {
+                        override fun onFirstFrameRendered() {
+                            Handler(Looper.getMainLooper()).post { state.onVideoFirstFrame() }
+                        }
+
+                        override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {}
+                    },
+                )
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                setMirror(false)
+                setEnableHardwareScaler(true)
+            }
+        },
+        update = { renderer ->
+            if (attachedTrack !== track) {
+                attachedTrack?.removeSink(renderer)
+                track.addSink(renderer)
+                attachedTrack = track
+            }
+        },
+        onRelease = { renderer ->
+            attachedTrack?.removeSink(renderer)
+            attachedTrack = null
+            renderer.release()
+        },
+    )
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return ctx as? Activity
+}
+
+@Composable
+private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xE60A0F18))
+            .border(1.dp, MzColors.Line, RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        DockAction(
+            icon = Icons.Outlined.Mouse,
+            label = "左键",
+            active = state.dragActive,
+            onClick = { state.sendClickAtCursor(1) },
+        )
+        DockAction(
+            icon = Icons.Outlined.Mouse,
+            label = "右键",
+            active = false,
+            onClick = {
+                state.sendClickAtCursor(3)
+                state.showToast("已发送鼠标右键")
+            },
+        )
+        Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
+        modKeys.forEach { mod ->
+            val active = state.mods.contains(mod)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (active) MzColors.Accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.035f))
+                    .border(
+                        1.dp,
+                        if (active) MzColors.Accent.copy(alpha = 0.35f) else MzColors.Line,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .clickable { state.toggleMod(mod) }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    mod,
+                    style = MzType.mono(
+                        size = 10,
+                        color = if (active) Color(0xFFFFD0B5) else MzColors.Muted,
+                        weight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    ),
+                )
+            }
+        }
+        Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
+        DockAction(
+            icon = Icons.Outlined.Keyboard,
+            label = "键盘",
+            active = state.keyboardVisible,
+            onClick = { state.keyboardVisible = !state.keyboardVisible },
+        )
+        DockAction(
+            icon = Icons.Outlined.PowerSettingsNew,
+            label = "断开",
+            active = false,
+            danger = true,
+            onClick = { state.disconnect() },
+        )
+    }
+}
+
+@Composable
+private fun DockAction(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val contentColor = when {
+        danger -> Color(0xFFFFB3BA)
+        active -> Color(0xFFFFD0B5)
+        else -> Color(0xFFD9E2F0)
+    }
+    val bg = when {
+        danger -> MzColors.Red.copy(alpha = 0.1f)
+        active -> MzColors.Accent.copy(alpha = 0.16f)
+        else -> Color.White.copy(alpha = 0.04f)
+    }
+    val border = when {
+        danger -> MzColors.Red.copy(alpha = 0.3f)
+        active -> MzColors.Accent.copy(alpha = 0.3f)
+        else -> MzColors.Line
+    }
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = contentColor, fontSize = 10.5.sp, maxLines = 1)
+    }
+}
+
+private data class VKey(
+    val label: String,
+    val value: String,
+    val weight: Float = 1f,
+    val fn: Boolean = false,
+)
+
+@Composable
+private fun VirtualKeyboard(state: AppState, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    var symbolLayer by remember { mutableStateOf(false) }
+    var fnRow by remember { mutableStateOf(false) }
+    val rows = if (symbolLayer) {
+        listOf(
+            "1234567890".map { VKey(it.toString(), it.toString()) },
+            "!@#$%^&*()".map { VKey(it.toString(), it.toString()) },
+            listOf("-", "_", "=", "+", "/", "\\", ":", ";", "'", "\"").map { VKey(it, it) },
+            listOf(
+                VKey("ABC", "ABC", weight = 2.0f, fn = true),
+                VKey("，", ",", fn = true),
+                VKey("空格", "空格", weight = 4.5f, fn = true),
+                VKey("。", ".", fn = true),
+                VKey("⌫", "Backspace", weight = 1.8f, fn = true),
+                VKey("↵", "Enter", weight = 1.8f, fn = true),
+            ),
+        )
+    } else {
+        listOf(
+            if (fnRow) {
+                (1..12).map { VKey("F$it", "F$it", fn = true) }
+            } else {
+                "qwertyuiop".map { VKey(it.toString(), it.toString()) }
+            },
+            "asdfghjkl".map { VKey(it.toString(), it.toString()) },
+            listOf(
+                VKey("⇧", "Shift", weight = 2.2f, fn = true),
+            ) + "zxcvbnm".map { VKey(it.toString(), it.toString()) } + listOf(
+                VKey("⌫", "Backspace", weight = 2.2f, fn = true),
+            ),
+            listOf(
+                VKey("123", "123", weight = 2.0f, fn = true),
+                VKey("Fn", "Fn", weight = 1.3f, fn = true),
+                VKey("，", ",", fn = true),
+                VKey("空格", "空格", weight = 4.5f, fn = true),
+                VKey("。", ".", fn = true),
+                VKey("↵", "Enter", weight = 2.2f, fn = true),
+            ),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xFF101724))
+            .border(1.dp, MzColors.Line2, shape)
+            .navigationBarsPadding()
+            .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("虚拟键盘", color = MzColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.weight(1f))
+            val comboLabel = buildList {
+                if (state.shiftOn) add("Shift")
+                addAll(state.mods)
+            }.joinToString(" + ")
+            Text(
+                if (comboLabel.isNotEmpty()) "$comboLabel + 按键发送" else "按键发送",
+                color = MzColors.Muted,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(8.dp))
+            MzTextButton(
+                text = "完成",
+                fontSize = 10,
+                color = MzColors.Muted,
+                onClick = { state.keyboardVisible = false },
+            )
+        }
+        rows.forEachIndexed { index, keys ->
+            if (index > 0) Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (index == 1) 12.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                keys.forEach { key ->
+                    val activeKey = (key.value == "Shift" && state.shiftOn) ||
+                        (key.value == "Fn" && fnRow)
+                    Box(
+                        modifier = Modifier
+                            .weight(key.weight)
+                            .height(31.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                when {
+                                    activeKey -> MzColors.Accent.copy(alpha = 0.22f)
+                                    key.fn -> Color.White.copy(alpha = 0.055f)
+                                    else -> Color.White.copy(alpha = 0.09f)
+                                },
+                            )
+                            .clickable {
+                                when (key.value) {
+                                    "123" -> symbolLayer = true
+                                    "ABC" -> symbolLayer = false
+                                    "Fn" -> fnRow = !fnRow
+                                    else -> state.sendKey(key.value)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = key.label,
+                            style = if (key.fn) {
+                                androidx.compose.ui.text.TextStyle(
+                                    color = if (activeKey) Color(0xFFFFD0B5) else MzColors.Muted,
+                                    fontSize = (if (key.label == "空格") 11 else 10).sp,
+                                )
+                            } else {
+                                MzType.mono(size = 12, color = Color.White)
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

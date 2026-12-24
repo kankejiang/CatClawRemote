@@ -1,7 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/mz-acme",
     "crates/mz-core",
+    "crates/mz-ddns",
+    "crates/mz-ffi",
     "crates/mz-lan",
     "crates/mz-linux",
     "crates/mz-win-core",
@@ -15,7 +18,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-mz-core = { path = "crates/mz-core" }
-mz-win-core = { path = "crates/mz-win-core" }
+mz-core = { version = "0.1.0", path = "crates/mz-core" }
+mz-win-core = { version = "0.1.0", path = "crates/mz-win-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

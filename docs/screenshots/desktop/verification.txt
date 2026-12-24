@@ -1,0 +1,40 @@
+T4.5 PC 连接体验与诊断页（Flutter Desktop 前端）验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `apps/desktop/lib/state/session_diagnostics.dart`（新建）：`SessionDiagnostics` 诊断数据模型（RTT、码率、fps、丢包、路径、传输、本地/远端候选、IP 族、编解码、分辨率、重连次数、信令可达、加密、ICE 完成、NAT 类型）、`preview` 预览值、`copyWith` 与 6 条动态排查建议 `tips`。
+- `apps/desktop/lib/widgets/diagnostics_panel.dart`（新建）：`SessionDiagnosticsPanel` 浮动/弹窗面板与 `showDiagnosticsDialog`；展示路径/RTT/码率/fps/丢包 chips、9 行连接明细与「排查建议」列表。
+- `apps/desktop/lib/state/app_state.dart`（修改）：`validateConnectInput`（设备码 trim/大写后 `^[A-Z0-9-]{4,20}$`，临时密码 6 位数字，分别给出中文错误提示）、`tryConnect`（失败写入 `connectError` 并 Toast `无法连接：...`，不进入握手；成功规范化设备码并匹配最近设备名称）、`clearConnectError`、可变 `history` 列表与 `_recordHistory()`（断开时插入「刚刚」记录，含时长/当前 RTT/状态，上限 20 条）、`_startDiagnostics()` 每秒模拟统计更新与断开/`dispose` 清理。
+- `apps/desktop/lib/pages/devices_page.dart`（修改）：连接按钮接入 `tryConnect`，按钮下方显示内联红色错误提示；「查看连接诊断」改为弹出诊断弹窗。
+- `apps/desktop/lib/pages/history_page.dart`（修改）：列表读取动态 `state.history`，保留全部/Windows/Linux/macOS 筛选。
+- `apps/desktop/lib/pages/session_page.dart`（修改）：顶部状态条显示动态路径/RTT/分辨率·fps；工具栏新增「诊断」按钮；诊断开启时右上角显示浮动面板并可关闭。
+- `apps/desktop/test/widget_test.dart`（修改）：保留原有 2 项，新增 2 项连接校验/诊断/历史测试。
+
+二、静态检查与测试（2026-12-24，Windows，`apps/desktop`，Flutter SDK `C:\flutter`）
+- `flutter analyze`：
+  ```
+  Analyzing desktop...
+  No issues found!
+  ```
+  （exit 0）
+- `flutter test`：
+  ```
+  00:01 +4: All tests passed!
+  ```
+  （exit 0）
+  * 原有 `PC 端启动后展示连接页与导航`、`切换导航到本机被控并模拟连接请求，接受后进入远程会话` 保持通过。
+  * 新增 `设备码/密码校验错误提示，合法输入进入会话并打开诊断与历史记录`：输入 `bad code!` 与 `123` 点击「连接设备」后不进入握手，页面内联显示 `设备码格式无效：仅支持字母、数字与连字符（4–20 位）` 且 Toast 含相同错误；改为 `MZ-8F3K-2Q` / `482916` 后 3 秒内进入会话并显示 `P2P 直连`；点击「诊断」显示「连接诊断」「排查建议」「DTLS-SRTP 已启用」及 H.264 编解码信息；点击关闭图标后面板消失；点击「断开」回到连接页，进入「历史记录」断言新增「刚刚」记录。
+  * 新增 `连接页可打开连接诊断弹窗`：点击「查看连接诊断」弹出「连接诊断」弹窗（含 `NAT 类型` 与本地候选 `192.168.1.20:51822`），点击关闭后消失。
+
+三、Windows 桌面构建尝试
+- `flutter build windows --debug` → 失败：
+  ```
+  Unable to find suitable Visual Studio toolchain. Please run flutter doctor for more details.
+  ```
+  说明：本机 Flutter 未识别 Visual Studio 工具链（环境/工具链识别限制，非本次 Dart/UI 代码错误），未生成 Windows 桌面包；需在安装 VS 桌面开发工作负载且 `flutter doctor` 通过的环境重新构建验证。
+
+四、未执行项与说明
+- 未截取运行截图：当前为断开连接的 RDP 会话，无交互桌面可供稳定截图；界面与交互行为通过上述 Flutter widget 测试断言验证。
+- 诊断数据当前为前端模拟：`SessionDiagnostics.preview` 为初始值，会话期间每秒确定性波动 RTT（10–14 ms）、码率（4200–4680 kbps）、fps（59/60）、丢包（0–0.2%）；路径/NAT 类型/候选地址/编解码为固定演示值，非真实 WebRTC 统计。真实 RTT/码率/路径/候选需待 T4.2 接入 `flutter_rust_bridge` 后由 `session.stats`/WebRTC 统计替换。
+- 会话历史仅保存在 Flutter 进程内存（断开后首位插入，上限 20 条，应用重启恢复演示条目），不写入磁盘、不上传服务器；持久化与真实设备记录待接入 Rust 后端后确定。
+- Linux 桌面包构建未在当前 Windows 环境执行验证。

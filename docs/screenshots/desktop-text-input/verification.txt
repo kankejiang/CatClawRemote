@@ -1,0 +1,55 @@
+PC 主控端文本输入面板（本地输入法组合中文/ASCII/符号/换行发送）（T4.4）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- `apps/desktop/lib/state/app_state.dart`：
+  * 新增 `AppState.maxTextInputRunes = 4096` 与 `sendNativeText(String text)`：真实 FFI 会话已连接时将文本逐个 Unicode 标量转换为按键事件经 `sendInput` 发往被控端；`\n` → Return（0xff0d）、`\t` → Tab（0xff09）、`\r` 与其它控制字符忽略；每次发送后 Toast `已发送 N 个字符到远端`（超过 4096 字符时截断为 `文本过长，已发送前 N 个字符到远端`）；未连接返回 0。
+  * `_keyChordsForRune`：ASCII 可打印字符按 US 布局发送；大写字母 A–Z 与需 Shift 的符号（`! " # $ % & ( ) * + : < > ? @ ^ _ { | } ~`）发送 `Shift_L + 未 Shift 键位` 组合（按下顺序 Shift→键，释放逆序），其余 ASCII 直接发送对应 X11 keysym；非 ASCII 标量发送 X11 Unicode keysym（`0x01000000 + 码点`，支持中文全角标点、代理对/emoji）。
+  * 复用既有 `sendInput`（控制 DataChannel 键事件）与 `_sendNativeInput`，不新增 FFI API/协议字段。
+- `apps/desktop/lib/widgets/text_input_dialog.dart`（新建）：
+  * `showTextInputDialog(context, state)` 与 `TextInputDialog`：标题「文本输入」，多行 `TextField`（3–5 行，支持本地系统输入法组合/粘贴，自动聚焦），「发送文本」按钮与「关闭」按钮；空文本提示 `请输入要发送的文本`，未连接提示 `当前会话未连接，无法发送文本`；发送成功后清空输入框并保持焦点；底部说明 ASCII 布局/Shift、中文 Unicode keysym、换行/制表符、发送后清空、单次 4096 字符、Ctrl 组合键仍由实体键盘发送。
+- `apps/desktop/lib/pages/session_page.dart`：底部工具栏「剪贴板」与「诊断」之间新增「文本」按钮（`Icons.text_fields_outlined`），打开文本输入面板。
+- `apps/desktop/lib/widgets/overlays.dart`：快捷键说明「键盘」行补充「文本」面板说明；「尚未支持」更新为远端画面内联输入法组合（候选词上屏，现通过「文本」面板以本地输入法组合后发送）与多指手势，剪贴板/文件传输已可用。
+- 测试（`apps/desktop/test/native_session_test.dart`）：新增「文本输入面板：中文/ASCII/符号/换行逐字符发送到远端」：空文本提示且不发送任何按键；输入 `你好，World!\n` 发送后断言键事件序列（`0x1004f60` 你、`0x100597d` 好、`0x100ff0c` ，各 down/up；`0xffe1` Shift + `0x77` w；`o/r/l/d`；`0xffe1` + `0x31` 1；`0xff0d` Return 各 down/up，共 24 个键事件），Toast `已发送 10 个字符到远端`，输入框清空，关闭弹窗返回会话。
+
+二、验证（Windows，2026-12-24）
+- `flutter analyze` → `No issues found!`。
+- `flutter test --reporter compact`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **42 passed**（11 direct + 4 native_bridge 含 `FFI_BRIDGE_OK` 与 `clipboard` 能力 + 19 native_session + 8 widget）。
+- Rust 本轮无变更（沿用 `cargo test -p mz-ffi` 8 passed、clippy 通过、`mz-ffi.dll` 已构建）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- `flutter build linux --debug` 成功（自动构建并打包 `libmz_ffi.so`）。
+- 环境：远端桌面 `Xvfb :97`（1280x720）运行 `xev` 并获焦点（`xdotool windowfocus`）；被控端 `mz-linux-host --bind 0.0.0.0:18086 --device-id MZ-TEXT-LX --password 123456 ... --fps 10 --max-width 1280 --quality 65 --auto-accept`；主控端 `Xvfb :99` 运行 `mz_desktop`，设置页信令地址 `ws://127.0.0.1:18086/ws`，设备码 `MZ-TEXT-LX` / `123456` 连接成功；点击工具栏「文本」打开文本输入面板（截图 `linux-text-dialog.png`）。
+- ASCII + Shift + 换行：
+  * 使用 `xdotool type 'Hi!'`、`key Return`、`xdotool type 'ok'` 输入，输入框显示 `Hi!` 换行 `ok`（截图 `linux-text-typed.png`）；
+  * 点击「发送文本」后输入框清空、底部 Toast `已发送 5 个字符到远端`（截图 `linux-text-sent-ascii.png`）；
+  * 远端 `xev` 日志按序收到：
+    ```
+    state 0x0, keycode 50 (keysym 0xffe1, Shift_L)
+    state 0x1, keycode 43 (keysym 0x48, H)          # Shift + h
+    state 0x0, keycode 31 (keysym 0x69, i)
+    state 0x0, keycode 50 (keysym 0xffe1, Shift_L)
+    state 0x1, keycode 10 (keysym 0x21, exclam)     # Shift + 1
+    state 0x0, keycode 36 (keysym 0xff0d, Return)
+    state 0x0, keycode 32 (keysym 0x6f, o)
+    state 0x0, keycode 45 (keysym 0x6b, k)
+    ```
+    （每个按键均有对应 KeyRelease，Shift 在键释放后释放）。
+- 中文/全角标点：
+  * 通过系统剪贴板（`DISPLAY=:99 xclip -selection clipboard` 写入 `你好！中文`）在文本输入框 `Ctrl+V` 粘贴，输入框显示 `你好！中文`（截图 `linux-text-paste.png`）；
+  * 点击「发送文本」后输入框清空、底部 Toast `已发送 5 个字符到远端`（截图 `linux-text-sent-zh.png`）；
+  * 远端 `xev` 日志按序收到（Linux 被控端通过空闲 keycode 248 临时映射 X11 Unicode keysym）：
+    ```
+    keycode 248 (keysym 0x1004f60, U4F60)   # 你
+    keycode 248 (keysym 0x100597d, U597D)   # 好
+    keycode 248 (keysym 0x100ff01, UFF01)   # ！
+    keycode 248 (keysym 0x1004e2d, U4E2D)   # 中
+    keycode 248 (keysym 0x1006587, U6587)   # 文
+    ```
+    每个 Unicode 键位均有 KeyPress/KeyRelease。
+- 归档截图：`linux-text-dialog.png`、`linux-text-typed.png`、`linux-text-sent-ascii.png`、`linux-text-paste.png`、`linux-text-sent-zh.png`。
+
+四、未执行项与说明
+- 输入法组合发生在主控端弹窗内（由本地系统输入法/粘贴完成候选词上屏后整段发送）；不支持在远端画面内内联组合输入与候选词窗口，也不支持 Ctrl 组合键文本（继续使用实体键盘）。
+- ASCII 按 US 键盘布局映射（非 US 布局下 Shift 符号可能与本地键盘不同）；中文/非 ASCII 使用 X11 Unicode keysym：Windows 被控端走 `SendInput KEYEVENTF_UNICODE`（已有单测），Linux 被控端通过 XTEST 空闲键位临时映射（本轮 xev 真实日志验证 keysym 到达焦点窗口；具体桌面应用/工具包对 Unicode keysym 的文本解析兼容性未逐一验证）；组合字符按 Unicode 标量逐个发送（emoji 代理对由节点/Rust 按码点处理）；单次上限 4096 字符，超出截断并提示；吞掉 `\r` 与控制字符。
+- 未在 Windows 应用实机 E2E 中重跑（由 Flutter 测试覆盖键位序列，Windows 注入映射由既有 `mz-win-core input` 单测覆盖）；`wss://` 信令与 Wayland 场景未验证。

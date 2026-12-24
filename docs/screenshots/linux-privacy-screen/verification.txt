@@ -1,0 +1,30 @@
+Linux 被控端隐私屏（L9）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- 新增 `crates/mz-linux/src/privacy.rs`（`LinuxPrivacyScreen`，lib.rs 导出）：
+  * `start()`：连接 `$DISPLAY`，在根窗口上创建全屏（屏幕宽高）`override_redirect` 窗口，`background_pixel` 为屏幕黑色像素、`StackMode::ABOVE` 置顶并 `sync()`；无合成器的 X11 下本地显示器显示全黑，根窗口截图（`XGetImage`/`import`）同样为全黑，主控端看不到真实桌面；
+  * 空白光标：尝试打开 `cursor` 字体并创建 1×1 空白 glyph cursor 设置到窗口（隐藏本地指针），字体缺失或创建失败时忽略、不隐藏指针；
+  * `Drop`：销毁覆盖窗口并 `sync()`，恢复本地桌面与截图画面，记录 `隐私屏已关闭`；`is_active()`/`window_id()` 供诊断与测试；
+  * 默认关闭，需被控端显式启用；不改动协议、FFI 或主控端代码。
+- `crates/mz-linux/src/host.rs`：`LinuxHostOptions` 新增 `privacy_screen: bool`（默认 `false`，`Debug` 输出），`handle_session` 在会话建立时按需创建 `LinuxPrivacyScreen`（失败仅 warn 并继续无隐私屏会话），会话结束/异常返回时随作用域 `Drop` 自动关闭；会话日志 `隐私屏已开启（本地显示器黑屏，会话结束自动关闭）` 与 `隐私屏已关闭`。
+- `crates/mz-linux/src/bin/mz-linux-host.rs`：新增 `--privacy-screen` 参数与 `--help` 说明；启动横幅输出 `隐私屏: 已启用（会话期间本地显示器黑屏，会话结束自动关闭）` / `未启用（--privacy-screen 可开启）`。
+- 测试：`privacy.rs` 新增 `privacy_screen_blanks_capture_and_restores_when_display_available`（在可用 X11 显示上先铺白色全屏测试窗口，断言隐私屏前截图非黑、开启期间所有像素为 `[0,0,0]`、`Drop` 后恢复非黑，并清理测试窗口；无 `DISPLAY` 时跳过）。
+
+二、验证（Windows，2026-12-24）
+- `cargo check -p mz-linux --lib` → 通过（`privacy.rs` 在 Windows 目标上亦可编译）；`cargo clippy -p mz-linux --all-targets -- -D warnings` 对 `privacy.rs` 无告警（原有 `x11.rs` 既有 `unnecessary_cast` 等测试告警不在本轮改动范围）。
+- 本轮未改动 Rust 共享 crate/FFI/Flutter 代码：沿用 `mz-core` 56、`mz-lan` 26、`file_transfer_flow` 2、`mz-ffi` 10、`mz-win-core` 40、Flutter `flutter test` 45 passed 回归结果。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- `DISPLAY=:96 cargo test -p mz-linux --lib` → **9 passed**（新增 `privacy::tests::privacy_screen_blanks_capture_and_restores_when_display_available` 通过；含原有 H.264、X11 keysym、剪贴板等测试）；`cargo build -p mz-linux --bin mz-linux-host` 与 `flutter build linux --debug` 成功。
+- 环境：被控端 `Xvfb :97`（1280x720，`xsetroot` 深蓝背景 + `xclock`/`xeyes`/`xlogo`）；`mz-linux-host --bind 0.0.0.0:18090 --device-id MZ-PRIV-LX --password 123456 --identity /tmp/t444_host.key --pairing /tmp/t444_host_pairing.json --fps 10 --max-width 1280 --quality 65 --privacy-screen --auto-accept`；主控端 `Xvfb :99`（1600x900）运行 `mz_desktop` 经设置页信令地址 `ws://127.0.0.1:18090/ws` 与设备码连接成功。
+- 结果：
+  * 连接前被控端根窗口截图为桌面（灰度均值 `0.306063`，截图 `linux-privacy-screen-host-before.png`）；
+  * 会话期间被控端本地屏幕全黑（灰度均值 `0`，截图 `linux-privacy-screen-host-blank.png`），host 日志 `隐私屏已开启（本地显示器黑屏，会话结束自动关闭） width=1280 height=720`；主控端远端画面同样为全黑，仅保留会话顶栏/工具栏与徽标 `Rust FFI · RGBA 纹理 #78 · 1280×720 · 适应窗口`（截图 `linux-privacy-screen-active.png`），证明本地旁观者看不到真实桌面且主控端操作画面一致；
+  * 点击会话工具栏「断开」后，host 日志 `DataChannel 已关闭，会话结束` → `隐私屏已关闭` → `会话结束，等待下一个主控端连接`，被控端本地桌面恢复（灰度均值 `0.306063`，截图 `linux-privacy-screen-restored.png`），host 进程继续等待新连接。
+- 归档截图：`linux-privacy-screen-host-before.png`、`linux-privacy-screen-active.png`、`linux-privacy-screen-host-blank.png`、`linux-privacy-screen-restored.png`。
+
+四、未执行项与说明
+- 仅支持 X11/Xorg（Wayland 随 LX-8 后续）；覆盖窗口为 override-redirect 全屏黑色窗口，未 grab 输入/指针，本地键盘鼠标仍可操作底层桌面（如需完全锁定本地输入需后续扩展）；本地指针隐藏依赖 `cursor` 字体与 glyph cursor，缺失时仍黑屏但不隐藏指针。
+- 会话在握手阶段（`accept_session` 返回后）即开启隐私屏，会话异常结束同样由 `Drop` 恢复；若创建隐私屏失败仅 warn 并继续无隐私屏会话（不阻断连接）。
+- Windows 隐私屏沿用 T3.6 实现（`--privacy-screen`，WDA_EXCLUDEFROMCAPTURE），本轮未重跑 Windows 应用 E2E；Linux 多显示器/多屏幕场景仅覆盖当前 `$DISPLAY` 默认屏幕。

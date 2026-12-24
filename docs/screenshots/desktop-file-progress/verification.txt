@@ -1,0 +1,46 @@
+PC 主控端文件传输进度显示、暂停/继续与取消（保留断点续传）（T4.8/L11）验证记录（2026-12-24）
+==================================================
+
+一、交付资产
+- 协议（`crates/mz-core/src/stream.rs`）：`ControlMessage` 新增 `FileCancel { id }`（`file_cancel`，发送方 → 接收方取消当前文件，已收分片保留用于断点续传）；`kind()` 与脱敏 `Debug` 同步。
+- 发送/接收状态机（`crates/mz-lan/src/file_transfer.rs`、`lib.rs`）：
+  * 新增 `FileTransferControl`（`pause`/`resume`/`cancel`/`is_paused`/`is_cancelled` 与内部 `wait_cancelled` 50ms 轮询）与 `FileSendProgress { total_bytes, sent_bytes, resumed_from, chunks_sent }`；
+  * 新增 `send_file_controlled(control, file_channel, path, file_id, limit, &FileTransferControl, on_progress)`（`send_file` 以默认控制与空回调调用它，保持既有签名）：等待 `FileAccept` 期间用 `select!` 响应取消并发送 `FileCancel`；每个分块发送前检查取消/暂停（暂停时 50ms 循环等待，可被取消打断）；收齐 accept 后立即回调初始进度（`sent_bytes=offset, chunks_sent=0`），每发送一块回调进度，发完检查取消后再发 `FileComplete`；
+  * `FileReceiver::on_control` 处理 `FileCancel`：`handle_cancel` 在 ID 匹配时 `sync_all` 并清除活动传输、保留 `.mz-<hash>.part` 分片与磁盘长度，不写入失败结果，供下次同内容 offer 从 64KB 对齐断点续传；
+  * 导出 `send_file_controlled`/`FileTransferControl`/`FileSendProgress`；Windows 被控端（`mz-win-core/src/host.rs`）与 Linux 被控端（`mz-linux/src/host.rs`）的 `handle_control_message` 将 `FileCancel` 归入文件控制消息交给 `FileReceiver`。
+- Rust FFI（`crates/mz-ffi/src/api.rs`）：
+  * `FfiSessionEvent` 新增 `file_id`、`file_sent_bytes`、`file_total_bytes`、`file_chunks_sent` 字段（仅 `kind == "file_progress"` 有效，不写日志）；
+  * `SessionEntry` 新增 `file_control: Mutex<Option<ActiveFileTransfer { file_id, control }>>`；`send_file` 记录活动控制句柄（同一会话已有传输时拒绝并返回 `已有文件传输进行中`）、向 `FileSendCommand` 传递 `FileTransferControl`、等待结果后清理活动记录（异常也清理）；
+  * 会话文件分支调用 `mz_lan::send_file_controlled`，进度回调按 120ms 节流（首块/末块必发）并发出 `file_progress` 事件；错误文本保留 `文件传输已取消`；
+  * 新增公开同步 API `cancel_file_transfer(session_id, file_id)` 与 `pause_file_transfer(session_id, file_id, paused)`（校验会话/传输 ID 匹配，返回明确中文错误）；FRB 2.13.0 重新生成（Dart `cancelFileTransfer`/`pauseFileTransfer` 与 `FfiSessionEvent` 新字段）。
+- Flutter 主控端（`apps/desktop`）：
+  * `state/native_bridge.dart`：`NativeSessionTransport`/`FrbNativeTransport` 新增 `cancelFileTransfer`、`setFileTransferPaused`，`NativeSessionConnection` 新增同名方法（无会话/已关闭抛 `StateError`）；
+  * `state/app_state.dart`：`FileTransferEntry` 新增 `sentBytes` 与 `cancelled` 状态；`sendFileToHost` 使用 `f-<微秒>` 作为文件 ID 传给 FFI 并记录 `_activeFileTransferId`；新增 `fileTransferPaused`、`cancelFileTransfer()`、`toggleFileTransferPause()`（Toast `文件发送已暂停/已继续`）；`file_progress` 事件更新对应 sending 记录的 `size/sentBytes/chunksSent`（首事件 `chunksSent==0` 时记录 `resumedFrom`）；取消错误（包含「取消」）标记为 `cancelled`、Toast `已取消发送文件：<名称>`；断开/新会话/退出清理状态；
+  * `widgets/file_transfer_dialog.dart`：进行中记录显示「发送中 N% / 已暂停」、`已发送 x / total · n 个分块 · 已暂停` 与 `LinearProgressIndicator` 进度条；发送中显示「暂停发送/继续发送」与「取消发送」按钮（`MzButton`）；`cancelled` 记录显示「已取消（接收端保留已收分片，重新发送可断点续传）」；说明文案更新。
+- 测试：
+  * `crates/mz-lan`：新增 `receiver_cancel_keeps_partial_for_resume`（2 块后取消 → 活动清除、`.part` 长度保持 2×64KB、重新 offer 返回 offset=2×64KB 并续传校验成功）与 `transfer_control_flags_pause_resume_and_cancel`；
+  * `crates/mz-ffi`：既有 `sends_file_to_local_host_over_ffi_session` 增加 `file_progress` 事件断言（总字节数一致且末事件 `sent==total, chunks==3`）与未知会话取消/暂停报错；新增 `cancels_pauses_and_resumes_file_transfer_over_ffi_session`：真实本地 `HostRuntime` + `FileReceiver`（逐块延迟 3ms）发送 160 分块 + 4321 字节文件，断言暂停后 350ms 观察窗口无新进度、继续后进度增长、取消后发送返回含「取消」错误且接收端保留 `.part`、随即以新 ID 重发从 `resumed_from>0` 断点续传完成且最终文件 SHA-256 一致；
+  * `apps/desktop/test/native_bridge_test.dart`：断言取消/暂停转发到 FFI 与会话关闭后抛 `StateError`；
+  * `apps/desktop/test/native_session_test.dart`：新增「文件传输面板：进度显示、暂停/继续与取消保留断点续传提示」（`file_progress` 4MB/8MB → `发送中 50%`、`已发送 4.0 MB / 8.0 MB · 64 个分块`、`LinearProgressIndicator.value=0.5`；暂停/继续转发与按钮/Toast 切换；取消请求、失败标记 `cancelled`、显示已取消与续传提示、恢复「发送文件」按钮）。
+
+二、验证（Windows，2026-12-24）
+- `cargo test -p mz-lan --lib` → **24 passed**（新增取消保留分片与暂停/取消控制测试）；`cargo test -p mz-lan --test file_transfer_flow` → **2 passed**（真实 WebRTC 分块与跨会话续传回归）。
+- `cargo test -p mz-ffi` → **9 passed**（含新增暂停/继续/取消/续传真实本地主机集成测试）；`cargo test -p mz-win-core --lib` → **40 passed**（含剪贴板/输入/文件控制消息回归）。
+- `cargo clippy -p mz-core -p mz-lan -p mz-ffi -p mz-win-core --all-targets -- -D warnings` → 通过；FRB 2.13.0 绑定重新生成；`cargo build -p mz-ffi` 重建 `mz_ffi.dll`。
+- `flutter analyze` → `No issues found!`；`flutter test --reporter compact`（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）→ **43 passed**（11 direct + 4 native_bridge + 20 native_session + 8 widget）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 Linux Desktop，双 Xvfb 真实端到端）
+- Rust：`cargo test -p mz-lan --lib` → **24 passed**；`cargo test -p mz-ffi` → **9 passed**（含暂停/取消/续传集成测试）；`DISPLAY=:96 cargo test -p mz-linux --lib` → **8 passed**；`cargo build -p mz-linux --bin mz-linux-host` 与 `flutter build linux --debug` 成功。
+- 环境：远端桌面 `Xvfb :97`（1280x720，`xclock`/`xeyes`/`xlogo`）；`mz-linux-host --bind 0.0.0.0:18087 --device-id MZ-FILE2-LX --password 123456 ... --file-dir /tmp/t441_recv --auto-accept`；主控端 `Xvfb :99` 运行 `mz_desktop`，设置页信令地址 `ws://127.0.0.1:18087/ws`，设备码 `MZ-FILE2-LX` / `123456` 连接成功。
+- 大文件进度/暂停/继续/取消：创建 384 MB 稀疏文件 `/tmp/t441_big.bin`（SHA-256 `3201548f7070f0ae5adf2c869b15df99b5f85ca51feda443c1597c130976619a`）：
+  * 经文件面板发送（打开文件弹窗、输入路径、点击发送，截图 `linux-file-sending.png` 显示「正在发送…」与「暂停发送/取消发送」按钮）；
+  * 进度更新后点击「暂停发送」（截图 `linux-file-paused.png`）：记录显示 `已发送 75.8 MB / 384.0 MB · 1207 个分块 · 已暂停`、状态 `已暂停`、进度条约 20%、Toast `文件发送已暂停`、按钮变为「继续发送」；暂停后接收端 `.part` 大小连续两次采样均为 `79101952` 字节（间隔 1.5 秒稳定）；
+  * 点击「继续发送」后 `.part` 增长（`79101952 → 81395712 → 83623936` 字节），随后点击「取消发送」（截图 `linux-file-cancelled.png`）：记录变为 `已取消`，详情 `已取消（接收端保留已收分片，重新发送可断点续传）`，底部 Toast `已取消发送文件：t441_big.bin`，恢复「发送文件」按钮；接收端保留 64KB 对齐分片 `.mz-3201548f7070f0ae5adf2c869b15df99.part`（88145920 字节）且未生成最终 `t441_big.bin`；
+- 完整发送与同内容幂等续传：创建 24 MB 文件 `/tmp/t441_resume.bin`（SHA-256 `95aeaae03b56c171cf88753c821630a3c24f1fcf406cec3e17d56781aa3f8369`）：
+  * 经文件面板发送完成，接收端 `/tmp/t441_recv/t441_resume.bin` 大小 25165824 字节、SHA-256 与源完全一致；再次发送同一文件时被接收端按已存在相同内容立即确认（`offset=size`），记录显示 `已完成`、`断点续传 @ 24.0 MB`、`0 个分块`（截图 `linux-file-completed.png`，同屏可见 `t441_resume.bin` 384 分块完成记录、`断点续传 @ 24.0 MB` 幂等完成记录与 `t441_big.bin` 已取消记录）。
+- 归档截图：`linux-file-sending.png`、`linux-file-paused.png`、`linux-file-cancelled.png`、`linux-file-completed.png`。
+
+四、未执行项与说明
+- 暂停/取消控制由主控端 FFI 通过内存原子标志实现，进度事件按 120ms 节流（首块与末块必发）；暂停中的时间计入总超时（默认 120 秒），暂停过久会触发超时失败；同一会话同一时刻仅允许一个文件发送；文件发送期间会话循环仍独占控制通道 `poll()`（既有行为，未在本次改动）。
+- 取消时主控端尽力发送 `FileCancel`（1 秒超时）；接收端保留已收分片供后续同内容续传，临时分片不会自动清理，需用户或后续成功传输清理；Debug 构建下 384 MB 文件实测传输约 2–3 MB/s，因此大文件 UI 级取消后未等待其续传完成（断点续传完成由 `mz-ffi` 真实本机集成测试与 24 MB 幂等续传 UI 记录覆盖）。
+- Windows 应用实机 E2E 未重跑（Windows 侧通过 `mz-lan`、`mz-win-core`、`mz-ffi` 测试与 clippy 验证）；Windows 被控端与 Linux 被控端已把 `FileCancel` 交由 `FileReceiver`；图形文件选择器、被控端到主控端文件回传与 Android 文件面板仍待后续（见 `docs/security-review.md` L11/L16）。

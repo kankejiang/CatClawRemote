@@ -1,0 +1,1019 @@
+package com.maozhua.remote.state
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.maozhua.remote.net.DirectEndpoint
+import com.maozhua.remote.net.DirectTls
+import com.maozhua.remote.net.DnsResolution
+import com.maozhua.remote.net.Keysyms
+import com.maozhua.remote.net.PairedHost
+import com.maozhua.remote.net.PairingStore
+import com.maozhua.remote.net.RemoteSession
+import com.maozhua.remote.net.SharedPreferencesPairingStore
+import com.maozhua.remote.net.SharedPreferencesTofuStore
+import com.maozhua.remote.net.TofuDecision
+import com.maozhua.remote.net.TofuStore
+import okhttp3.Dns
+import org.webrtc.EglBase
+import org.webrtc.VideoTrack
+
+/** Android 端主控页面。 */
+enum class MzScreen { Home, Devices, Settings, Scanner, Connecting, Session }
+
+/** 远程会话输入模式。 */
+data class ToastMsg(val id: Long, val text: String)
+
+data class DeviceItem(
+    val name: String,
+    val id: String,
+    val sub: String,
+    val os: String,
+    val online: Boolean,
+)
+
+/** 画质档位对应的被控端串流参数。 */
+data class StreamPreset(
+    val key: String,
+    val label: String,
+    val width: Int,
+    val jpegQuality: Int,
+    val fps: Int,
+)
+
+fun streamPreset(key: String): StreamPreset = when (key) {
+    "hd" -> StreamPreset("hd", "高清", width = 1600, jpegQuality = 78, fps = 12)
+    "smooth" -> StreamPreset("smooth", "流畅", width = 960, jpegQuality = 50, fps = 8)
+    else -> StreamPreset("auto", "自动", width = 1280, jpegQuality = 65, fps = 10)
+}
+
+/** 直连 WSS 首次连接 / 指纹变化时展示的证书确认弹层状态。 */
+sealed class DirectCertDialog {
+    abstract val endpoint: DirectEndpoint
+    abstract val resolution: DnsResolution
+    abstract val actualFingerprint: String
+
+    data class Confirm(
+        override val endpoint: DirectEndpoint,
+        override val resolution: DnsResolution,
+        override val actualFingerprint: String,
+        val targetCode: String,
+        val password: String,
+    ) : DirectCertDialog()
+
+    data class Mismatch(
+        override val endpoint: DirectEndpoint,
+        override val resolution: DnsResolution,
+        override val actualFingerprint: String,
+        val expectedFingerprint: String,
+    ) : DirectCertDialog()
+}
+
+/** 首次配对时展示的 6 位 SAS 确认弹层状态。 */
+data class PairingDialog(
+    val sasCode: String,
+    val peerName: String,
+    val peerPubkey: String,
+) {
+    val formattedSas: String
+        get() = if (sasCode.length == 6) "${sasCode.substring(0, 3)} ${sasCode.substring(3)}" else sasCode
+}
+
+/** 一次真实连接所需的参数（重连复用同一组参数与已固定证书指纹）。 */
+private data class ConnectParams(
+    val url: String,
+    val code: String,
+    val password: String,
+    val tlsFingerprint: String?,
+)
+
+/**
+ * Android 端界面状态。
+ *
+ * 首页「连接电脑」走真实链路：OkHttp 信令 → WebRTC DataChannel → 接收 Windows 被控端
+ * JPEG 帧并发送鼠标/键盘输入。设备列表、扫码与连接请求弹层仍保留演示数据。
+ *
+ * `wss://` 直连模式先解析 A/AAAA 并探测服务器证书指纹：首次连接弹出确认，用户信任后
+ * 按 `host:port` 持久化（TOFU）；后续连接静默固定校验，指纹变化直接拒绝。
+ */
+class AppState(
+    private val appContext: Context? = null,
+    private val dns: Dns = Dns.SYSTEM,
+    private val tofuStoreOverride: TofuStore? = null,
+    private val pairingStoreOverride: PairingStore? = null,
+) {
+    var screen by mutableStateOf(MzScreen.Home)
+
+    // 连接页输入
+    var hostUrl by mutableStateOf("ws://10.0.0.110:8080/ws")
+    var code by mutableStateOf("MZ-8F3K-2Q")
+    var pass by mutableStateOf("")
+
+    // 直连 WSS：DNS A/AAAA 解析结果、探测进度与证书确认弹层
+    var lastResolution by mutableStateOf<DnsResolution?>(null)
+    var directProbing by mutableStateOf(false)
+    var directCertDialog by mutableStateOf<DirectCertDialog?>(null)
+    private val tofuStore: TofuStore? by lazy {
+        tofuStoreOverride ?: appContext?.let { SharedPreferencesTofuStore(it) }
+    }
+
+    // 首次配对 SAS 确认弹层与已配对主机列表（T6.2）
+    var pairingDialog by mutableStateOf<PairingDialog?>(null)
+    var pairedHosts by mutableStateOf<List<PairedHost>>(emptyList())
+    private val pairingStore: PairingStore? by lazy {
+        pairingStoreOverride ?: appContext?.let { SharedPreferencesPairingStore(it) }
+    }
+
+    init {
+        refreshPairedHosts()
+    }
+
+    // 真实会话（connectRemote 使用；startConnect 保留给演示流程与单测）
+    var realConnecting by mutableStateOf(false)
+    var remoteWidth by mutableStateOf(0)
+    var remoteHeight by mutableStateOf(0)
+    var remoteFrame by mutableStateOf<Bitmap?>(null)
+    var videoTrack by mutableStateOf<VideoTrack?>(null)
+    var videoActive by mutableStateOf(false)
+    var fps by mutableStateOf(0f)
+    var bitrateKbps by mutableStateOf(0)
+    var rttMs by mutableStateOf(0)
+    var shiftOn by mutableStateOf(false)
+    var reconnecting by mutableStateOf(false)
+    var reconnectAttempt by mutableStateOf(0)
+    var clipboardSync by mutableStateOf(true)
+    // 本地画面缩放（1.0–4.0）与平移（归一化偏移），仅影响本地显示与坐标映射
+    var zoom by mutableStateOf(1f)
+    var panX by mutableStateOf(0f)
+    var panY by mutableStateOf(0f)
+    private var session: RemoteSession? = null
+    private var reconnectParams: ConnectParams? = null
+    private var reconnectRunnable: Runnable? = null
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private var clipboardManager: ClipboardManager? = null
+    private var clipboardListener: ClipboardManager.OnPrimaryClipChangedListener? = null
+    private var lastClipboardText: String? = null
+    private var videoEglBase: EglBase? = null
+
+    // 会话
+    var deviceName by mutableStateOf("Windows 工作站")
+    var connectingStep by mutableStateOf(0)
+    var keyboardVisible by mutableStateOf(false)
+    var dragActive by mutableStateOf(false)
+    val mods = mutableStateListOf<String>()
+    var cursorX by mutableStateOf(0.5f)
+    var cursorY by mutableStateOf(0.5f)
+
+    // 设置
+    var quality by mutableStateOf("auto")
+    var inertia by mutableStateOf(true)
+    var autoQuality by mutableStateOf(true)
+    var audio by mutableStateOf(false)
+    var keepAwake by mutableStateOf(true)
+
+    // 连接请求底部弹层
+    var requestSheet by mutableStateOf(false)
+
+    // Toast（单条展示，2.2 秒自动消失）
+    var toast by mutableStateOf<ToastMsg?>(null)
+    private var toastSeq = 0L
+
+    fun showToast(text: String) {
+        toast = ToastMsg(++toastSeq, text)
+    }
+
+    fun navigate(next: MzScreen) {
+        screen = next
+        keyboardVisible = false
+        refreshPairedHosts()
+    }
+
+    fun refreshPairedHosts() {
+        pairedHosts = pairingStore?.list() ?: emptyList()
+    }
+
+    private fun logInfo(message: String) {
+        if (appContext != null) Log.i(TAG, message)
+    }
+
+    /** 首次配对：用户核对 SAS 后选择“信任此设备”（保存配对记录并继续连接）或取消。 */
+    fun confirmPairing(trust: Boolean) {
+        val dialog = pairingDialog ?: return
+        pairingDialog = null
+        val active = session
+        if (trust) {
+            val record = PairedHost(
+                pubkey = dialog.peerPubkey,
+                name = dialog.peerName,
+                lastSas = dialog.sasCode,
+                pairedAt = System.currentTimeMillis(),
+            )
+            pairingStore?.trust(record)
+            refreshPairedHosts()
+            logInfo(
+                "已信任此设备并保存配对记录: ${dialog.peerName} sas=${dialog.sasCode} key=${dialog.peerPubkey.take(12)}…",
+            )
+            showToast("已信任此设备")
+            active?.resolvePairing(true)
+            return
+        }
+        logInfo("用户拒绝配对: ${dialog.peerName} sas=${dialog.sasCode}")
+        if (active != null) {
+            // 先清空当前会话引用，避免 resolvePairing(false) 的 onError 回调再触发自动重连。
+            session = null
+            active.resolvePairing(false)
+        }
+        resetAfterPairingRejected()
+        showToast("已取消：未信任此设备")
+    }
+
+    /** 忘记已配对主机：下次连接需重新核对 SAS 确认码。 */
+    fun forgetPairedHost(pubkey: String) {
+        pairingStore?.forget(pubkey)
+        refreshPairedHosts()
+        logInfo("已移除配对记录: ${pubkey.take(12)}…")
+        showToast("已移除配对记录，下次连接需重新核对 SAS")
+    }
+
+    private fun resetAfterPairingRejected() {
+        cancelReconnect()
+        reconnectParams = null
+        realConnecting = false
+        reconnecting = false
+        reconnectAttempt = 0
+        remoteFrame = null
+        videoTrack = null
+        videoActive = false
+        fps = 0f
+        bitrateKbps = 0
+        rttMs = 0
+        dragActive = false
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        stopClipboardWatch()
+        screen = MzScreen.Home
+        keyboardVisible = false
+        mods.clear()
+        shiftOn = false
+    }
+
+    /** 全应用共享的 EGL 上下文：解码工厂与 SurfaceViewRenderer 必须共享同一共享组才能显示视频。 */
+    fun ensureVideoEglBase(): EglBase? {
+        val ctx = appContext ?: return null
+        videoEglBase?.let { return it }
+        return try {
+            val created = EglBase.create()
+            videoEglBase = created
+            created
+        } catch (t: Throwable) {
+            Log.w(TAG, "创建 EGL 上下文失败", t)
+            null
+        }
+    }
+
+    /** 发起真实连接：ws:// 直接连接；wss:// 先解析 A/AAAA 并探测证书指纹，首次需确认后固定（TOFU）。 */
+    fun connectRemote() {
+        if (screen == MzScreen.Connecting || directProbing) return
+        val rawUrl = hostUrl.trim()
+        val targetCode = code.trim()
+        if (rawUrl.isEmpty() || targetCode.isEmpty() || pass.isEmpty()) {
+            showToast("请填写主机地址、设备码和临时密码")
+            return
+        }
+        val ctx = appContext
+        if (ctx == null) {
+            showToast("当前环境无法建立连接")
+            return
+        }
+        val endpoint = DirectEndpoint.parse(rawUrl)
+        if (endpoint == null) {
+            showToast("主机地址格式无效，请输入 wss://域名:8443/ws 或 ws://IP:8080/ws")
+            return
+        }
+        hostUrl = endpoint.url
+        if (!endpoint.isSecure) {
+            openSession(ConnectParams(endpoint.url, targetCode, pass, null), isReconnect = false)
+            return
+        }
+        startDirectProbe(endpoint, targetCode, pass)
+    }
+
+    /** 后台线程解析域名并探测 wss 证书指纹，再按 TOFU 结果决定直连/弹窗确认/拒绝。 */
+    private fun startDirectProbe(endpoint: DirectEndpoint, targetCode: String, password: String) {
+        directProbing = true
+        Log.i(TAG, "开始直连探测: ${endpoint.url}")
+        showToast("正在解析域名并探测证书指纹…")
+        Thread({
+            val result = runCatching { DirectTls.probe(endpoint, dns) }
+            mainHandler.post {
+                directProbing = false
+                result.onSuccess { probe ->
+                    lastResolution = probe.resolution
+                    Log.i(
+                        TAG,
+                        "直连解析 ${endpoint.authority}: A=${probe.resolution.ipv4} AAAA=${probe.resolution.ipv6}",
+                    )
+                    Log.i(TAG, "TLS 探测完成 ${endpoint.authority} sha256=${probe.fingerprint}")
+                    val stored = tofuStore?.get(endpoint.tofuKey)
+                    when (val decision = DirectTls.evaluateTofu(stored, probe.fingerprint)) {
+                        is TofuDecision.Trusted -> {
+                            Log.i(TAG, "证书指纹已信任（TOFU 命中）: ${endpoint.tofuKey}")
+                            openSession(
+                                ConnectParams(endpoint.url, targetCode, password, decision.fingerprint),
+                                isReconnect = false,
+                            )
+                        }
+                        is TofuDecision.FirstSeen -> {
+                            Log.i(TAG, "首次连接，等待用户确认证书指纹: ${endpoint.tofuKey}")
+                            directCertDialog = DirectCertDialog.Confirm(
+                                endpoint = endpoint,
+                                resolution = probe.resolution,
+                                actualFingerprint = decision.fingerprint,
+                                targetCode = targetCode,
+                                password = password,
+                            )
+                        }
+                        is TofuDecision.Mismatch -> {
+                            Log.w(
+                                TAG,
+                                "证书指纹变化，拒绝连接: ${endpoint.tofuKey} 期望=${decision.expected} 实际=${decision.actual}",
+                            )
+                            directCertDialog = DirectCertDialog.Mismatch(
+                                endpoint = endpoint,
+                                resolution = probe.resolution,
+                                actualFingerprint = decision.actual,
+                                expectedFingerprint = decision.expected,
+                            )
+                        }
+                    }
+                }.onFailure { t ->
+                    Log.w(TAG, "直连探测失败 ${endpoint.authority}", t)
+                    showToast("直连探测失败：${DirectTls.describeError(t)}")
+                }
+            }
+        }, "direct-tls-probe").start()
+    }
+
+    /** 首次连接：用户确认指纹后持久化 TOFU 并继续建立会话。 */
+    fun confirmDirectCertificate() {
+        val dialog = directCertDialog as? DirectCertDialog.Confirm ?: return
+        tofuStore?.put(dialog.endpoint.tofuKey, dialog.actualFingerprint)
+        Log.i(TAG, "已信任并保存证书指纹: ${dialog.endpoint.tofuKey} -> ${dialog.actualFingerprint}")
+        directCertDialog = null
+        openSession(
+            ConnectParams(dialog.endpoint.url, dialog.targetCode, dialog.password, dialog.actualFingerprint),
+            isReconnect = false,
+        )
+    }
+
+    /** 关闭证书确认/不匹配弹层：首次确认为取消连接，不匹配弹层仅关闭。 */
+    fun cancelDirectCertificate() {
+        val dialog = directCertDialog ?: return
+        directCertDialog = null
+        if (dialog is DirectCertDialog.Confirm) showToast("已取消连接")
+    }
+
+    /** 已保存指纹与当前证书不一致时，仅允许用户明确清除旧信任记录后重新连接确认。 */
+    fun clearDirectCertificateTrust() {
+        val dialog = directCertDialog as? DirectCertDialog.Mismatch ?: return
+        tofuStore?.remove(dialog.endpoint.tofuKey)
+        Log.i(TAG, "已清除证书信任记录: ${dialog.endpoint.tofuKey}")
+        directCertDialog = null
+        showToast("已清除 ${dialog.endpoint.authority} 的证书信任记录，请重新连接确认")
+    }
+
+    private fun openSession(
+        params: ConnectParams,
+        isReconnect: Boolean,
+    ) {
+        val ctx = appContext ?: return
+        if (!isReconnect) {
+            reconnectParams = params
+            cancelReconnect()
+        }
+        session?.disconnect()
+        session = null
+        realConnecting = true
+        if (!isReconnect) {
+            deviceName = "Windows 工作站"
+            requestSheet = false
+            pairingDialog = null
+            keyboardVisible = false
+            connectingStep = 0
+            cursorX = 0.5f
+            cursorY = 0.5f
+            remoteWidth = 0
+            remoteHeight = 0
+            remoteFrame = null
+            videoTrack = null
+            videoActive = false
+            fps = 0f
+            bitrateKbps = 0
+            rttMs = 0
+            shiftOn = false
+            dragActive = false
+            mods.clear()
+            zoom = 1f
+            panX = 0f
+            panY = 0f
+            screen = MzScreen.Connecting
+            reconnecting = false
+            reconnectAttempt = 0
+        }
+        var wasConnected = false
+        val eglContext = ensureVideoEglBase()?.eglBaseContext
+        lateinit var created: RemoteSession
+        created = RemoteSession(ctx.applicationContext, object : RemoteSession.Listener {
+            override fun onStep(step: Int) {
+                if (session !== created) return
+                if (screen == MzScreen.Connecting && !reconnecting) connectingStep = step
+            }
+
+            override fun onConnected(peerName: String, remoteWidth: Int, remoteHeight: Int) {
+                if (session !== created) return
+                wasConnected = true
+                val recovered = reconnecting
+                reconnecting = false
+                reconnectAttempt = 0
+                realConnecting = false
+                deviceName = peerName.ifBlank { "Windows 工作站" }
+                this@AppState.remoteWidth = remoteWidth.takeIf { it > 0 } ?: 1920
+                this@AppState.remoteHeight = remoteHeight.takeIf { it > 0 } ?: 1080
+                cursorX = 0.5f
+                cursorY = 0.5f
+                keyboardVisible = false
+                screen = MzScreen.Session
+                applyStreamConfig()
+                startClipboardWatch()
+                Log.i(TAG, if (recovered) "重连成功 $deviceName" else "已连接 $deviceName")
+                showToast(if (recovered) "已重新连接 $deviceName" else "已连接 $deviceName · 局域网直连")
+            }
+
+            override fun onFrame(bitmap: Bitmap, fps: Float, kbps: Int) {
+                if (session !== created) return
+                remoteFrame = bitmap
+                this@AppState.fps = fps
+                bitrateKbps = kbps
+            }
+
+            override fun onVideoTrack(track: VideoTrack) {
+                if (session !== created) return
+                videoTrack = track
+                videoActive = false
+                Log.i(TAG, "收到远端 H.264 视频轨: ${track.id()}")
+            }
+
+            override fun onVideoStats(fps: Float, kbps: Int) {
+                if (session !== created) return
+                if (videoActive || videoTrack != null) {
+                    this@AppState.fps = fps
+                    bitrateKbps = kbps
+                }
+            }
+
+            override fun onRtt(rttMs: Int) {
+                if (session !== created) return
+                this@AppState.rttMs = rttMs
+            }
+
+            override fun onClipboard(text: String) {
+                if (session !== created) return
+                applyRemoteClipboard(text)
+            }
+
+            override fun onClosed(reason: String) {
+                if (session !== created) return
+                handleDrop(created, reason, wasConnected || isReconnect)
+            }
+
+            override fun onError(message: String) {
+                if (session !== created) return
+                if (wasConnected || isReconnect) {
+                    handleDrop(created, message, true)
+                } else {
+                    failInitial(created, message)
+                }
+            }
+
+            override fun onSasReady(sasCode: String, peerName: String, peerPubkey: String) {
+                if (session !== created) return
+                val displayName = peerName.ifBlank { "Windows 工作站" }
+                if (pairingStore?.find(peerPubkey) != null) {
+                    logInfo("已配对主机，跳过 SAS 确认: $displayName sas=$sasCode key=${peerPubkey.take(12)}…")
+                    created.resolvePairing(true)
+                } else {
+                    logInfo("首次配对，等待用户核对 SAS: $displayName sas=$sasCode key=${peerPubkey.take(12)}…")
+                    pairingDialog = PairingDialog(
+                        sasCode = sasCode,
+                        peerName = displayName,
+                        peerPubkey = peerPubkey,
+                    )
+                }
+            }
+        }, eglContext)
+        session = created
+        created.connect(params.url, params.code, params.password, params.tlsFingerprint, dns)
+    }
+
+    /** 已连接会话意外断开：保持会话页并自动重连（最多 [MAX_RECONNECT_ATTEMPTS] 次）。 */
+    private fun handleDrop(created: RemoteSession, reason: String, wasConnected: Boolean) {
+        if (session !== created) return
+        session = null
+        pairingDialog = null
+        realConnecting = false
+        remoteFrame = null
+        videoTrack = null
+        videoActive = false
+        fps = 0f
+        bitrateKbps = 0
+        rttMs = 0
+        dragActive = false
+        mods.clear()
+        shiftOn = false
+        stopClipboardWatch()
+        val params = reconnectParams
+        if (!wasConnected || params == null || appContext == null ||
+            reconnectAttempt >= MAX_RECONNECT_ATTEMPTS
+        ) {
+            val failedRetries = reconnectAttempt
+            reconnecting = false
+            reconnectAttempt = 0
+            screen = MzScreen.Home
+            keyboardVisible = false
+            showToast(
+                if (failedRetries > 0) "重连失败：$reason"
+                else if (wasConnected) "连接已断开：$reason"
+                else "连接失败：$reason",
+            )
+            return
+        }
+        reconnectAttempt += 1
+        reconnecting = true
+        screen = MzScreen.Session
+        keyboardVisible = false
+        val attempt = reconnectAttempt
+        Log.i(TAG, "连接中断（$reason），准备第 $attempt/$MAX_RECONNECT_ATTEMPTS 次重连")
+        showToast("连接中断：$reason，正在重连（$attempt/$MAX_RECONNECT_ATTEMPTS）…")
+        scheduleReconnect(attempt)
+    }
+
+    private fun failInitial(created: RemoteSession, message: String) {
+        if (session !== created) return
+        session = null
+        pairingDialog = null
+        realConnecting = false
+        remoteFrame = null
+        videoTrack = null
+        videoActive = false
+        fps = 0f
+        bitrateKbps = 0
+        rttMs = 0
+        dragActive = false
+        screen = MzScreen.Home
+        keyboardVisible = false
+        mods.clear()
+        shiftOn = false
+        reconnecting = false
+        reconnectAttempt = 0
+        showToast(message)
+    }
+
+    private fun scheduleReconnect(attempt: Int) {
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = minOf(1500L * attempt, 5000L)
+        val runnable = Runnable {
+            reconnectRunnable = null
+            if (!reconnecting) return@Runnable
+            val params = reconnectParams ?: return@Runnable
+            openSession(params, isReconnect = true)
+        }
+        reconnectRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelReconnectTimer() {
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
+    private fun cancelReconnect() {
+        cancelReconnectTimer()
+        reconnecting = false
+        reconnectAttempt = 0
+    }
+
+    /** 网络恢复（ConnectivityManager 回调）：若在等待重连则立即重试。 */
+    fun onNetworkAvailable() {
+        if (!reconnecting || realConnecting) return
+        val params = reconnectParams ?: return
+        cancelReconnectTimer()
+        Log.i(TAG, "网络已恢复，立即尝试重连")
+        openSession(params, isReconnect = true)
+    }
+
+    /** 网络断开提示（会话进行中）。 */
+    fun onNetworkLost() {
+        if (screen == MzScreen.Session) {
+            Log.i(TAG, "网络已断开")
+            showToast("网络已断开，等待恢复后自动重连")
+        }
+    }
+
+    /** 回到前台：恢复剪贴板监听；若正在等待重连则立即重试。 */
+    /** 首个 H.264 视频帧已渲染：切换为视频画面显示（隐藏 JPEG 回退画面）。 */
+    fun onVideoFirstFrame() {
+        if (videoTrack != null && !videoActive) {
+            videoActive = true
+            Log.i(TAG, "H.264 视频首帧已渲染")
+        }
+    }
+
+    fun onAppForeground() {
+        session?.setForeground(true)
+        if (screen == MzScreen.Session && session != null && !reconnecting) {
+            startClipboardWatch()
+        }
+        if (reconnecting && !realConnecting) {
+            val params = reconnectParams ?: return
+            cancelReconnectTimer()
+            Log.i(TAG, "回到前台，立即尝试重连")
+            openSession(params, isReconnect = true)
+        }
+    }
+
+    /** 进入后台：暂停剪贴板监听与心跳超时判定（保持连接）。 */
+    fun onAppBackground() {
+        session?.setForeground(false)
+        stopClipboardWatch()
+    }
+
+    private fun ensureClipboardManager(): ClipboardManager? {
+        clipboardManager?.let { return it }
+        val ctx = appContext ?: return null
+        val manager = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+        clipboardManager = manager
+        return manager
+    }
+
+    private fun readLocalClipboard(): String? {
+        val manager = ensureClipboardManager() ?: return null
+        val ctx = appContext ?: return null
+        return try {
+            val clip = manager.primaryClip ?: return null
+            if (clip.itemCount <= 0) return null
+            clip.getItemAt(0).coerceToText(ctx)?.toString()
+        } catch (t: Throwable) {
+            Log.w(TAG, "读取手机剪贴板失败", t)
+            null
+        }
+    }
+
+    private fun startClipboardWatch() {
+        if (appContext == null) return
+        val manager = ensureClipboardManager() ?: return
+        lastClipboardText = readLocalClipboard()
+        if (clipboardListener != null) return
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { onLocalClipboardChanged() }
+        clipboardListener = listener
+        try {
+            manager.addPrimaryClipChangedListener(listener)
+        } catch (t: Throwable) {
+            Log.w(TAG, "注册剪贴板监听失败", t)
+            clipboardListener = null
+        }
+    }
+
+    private fun stopClipboardWatch() {
+        val manager = clipboardManager ?: return
+        clipboardListener?.let {
+            try {
+                manager.removePrimaryClipChangedListener(it)
+            } catch (_: Throwable) {
+            }
+        }
+        clipboardListener = null
+    }
+
+    private fun onLocalClipboardChanged() {
+        if (!clipboardSync) return
+        if (screen != MzScreen.Session || reconnecting) return
+        val text = readLocalClipboard()?.takeIf { it.isNotBlank() } ?: return
+        if (text == lastClipboardText) return
+        lastClipboardText = text
+        val outbound = if (text.length > CLIPBOARD_MAX_CHARS) text.substring(0, CLIPBOARD_MAX_CHARS) else text
+        session?.sendClipboard(outbound)
+        Log.i(TAG, "已发送手机剪贴板到电脑 chars=${outbound.length}")
+        showToast("已发送手机剪贴板到电脑")
+    }
+
+    /** 收到电脑剪贴板：写入 Android 剪贴板并记录去回声。 */
+    private fun applyRemoteClipboard(text: String) {
+        if (!clipboardSync) return
+        if (text == lastClipboardText) return
+        lastClipboardText = text
+        try {
+            ensureClipboardManager()?.setPrimaryClip(ClipData.newPlainText("猫爪远程", text))
+        } catch (t: Throwable) {
+            Log.w(TAG, "写入手机剪贴板失败", t)
+        }
+        Log.i(TAG, "已应用电脑剪贴板到手机 chars=${text.length}")
+        showToast("已同步电脑剪贴板到手机")
+    }
+
+    /** 设置页开关：剪贴板同步（开启时以当前手机剪贴板为基线，避免误发旧内容）。 */
+    fun updateClipboardSync(enabled: Boolean) {
+        clipboardSync = enabled
+        if (enabled && screen == MzScreen.Session) {
+            lastClipboardText = readLocalClipboard()
+        }
+        showToast(if (enabled) "剪贴板同步已开启" else "剪贴板同步已关闭")
+    }
+
+    /** 演示流程/单测用模拟连接：进入连接动画，由根组件按步骤推进到会话页。 */
+    fun startConnect(name: String) {
+        if (screen == MzScreen.Connecting) return
+        realConnecting = false
+        deviceName = name.ifBlank { "Windows 工作站" }
+        requestSheet = false
+        keyboardVisible = false
+        connectingStep = 0
+        cursorX = 0.5f
+        cursorY = 0.5f
+        fps = 0f
+        bitrateKbps = 0
+        rttMs = 0
+        screen = MzScreen.Connecting
+    }
+
+    fun disconnect() {
+        val name = deviceName
+        val active = session
+        session = null
+        pairingDialog = null
+        active?.disconnect()
+        cancelReconnect()
+        reconnectParams = null
+        stopClipboardWatch()
+        realConnecting = false
+        remoteFrame = null
+        videoTrack = null
+        videoActive = false
+        fps = 0f
+        bitrateKbps = 0
+        rttMs = 0
+        dragActive = false
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        screen = MzScreen.Home
+        keyboardVisible = false
+        mods.clear()
+        shiftOn = false
+        showToast("已断开与 $name 的连接")
+    }
+
+    /** 会话左上角返回：断开并回到连接页，不弹断开提示。 */
+    fun backToHome() {
+        val active = session
+        session = null
+        pairingDialog = null
+        active?.disconnect()
+        cancelReconnect()
+        reconnectParams = null
+        stopClipboardWatch()
+        realConnecting = false
+        remoteFrame = null
+        videoTrack = null
+        videoActive = false
+        fps = 0f
+        bitrateKbps = 0
+        rttMs = 0
+        dragActive = false
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        screen = MzScreen.Home
+        keyboardVisible = false
+        mods.clear()
+        shiftOn = false
+    }
+
+    /** 把画面显示区域内的归一化坐标换算为远端归一化坐标（考虑本地缩放/平移）。 */
+    fun displayToRemote(dx: Float, dy: Float): Pair<Float, Float> {
+        val z = zoom
+        if (z <= 1.0001f) {
+            return dx.coerceIn(0f, 1f) to dy.coerceIn(0f, 1f)
+        }
+        val rx = (dx - 0.5f - panX) / z + 0.5f
+        val ry = (dy - 0.5f - panY) / z + 0.5f
+        return rx.coerceIn(0f, 1f) to ry.coerceIn(0f, 1f)
+    }
+
+    /**
+     * 双指捏合缩放：factor > 1 放大、< 1 缩小；以显示区域内的焦点 (focusX, focusY) 为中心，
+     * 保持焦点下的远端内容不跳动。缩到 1.0 时自动还原平移。
+     */
+    fun zoomAt(factor: Float, focusX: Float, focusY: Float) {
+        val oldZoom = zoom
+        val target = (oldZoom * factor).coerceIn(1f, 4f)
+        if (target <= 1.001f) {
+            zoom = 1f
+            panX = 0f
+            panY = 0f
+            return
+        }
+        val fx = focusX - 0.5f
+        val fy = focusY - 0.5f
+        val maxPan = (target - 1f) / 2f
+        panX = (fx - (target / oldZoom) * (fx - panX)).coerceIn(-maxPan, maxPan)
+        panY = (fy - (target / oldZoom) * (fy - panY)).coerceIn(-maxPan, maxPan)
+        zoom = target
+    }
+
+    /** 放大状态下双指拖动平移（dx/dy 为显示区域归一化位移）。 */
+    fun panBy(dx: Float, dy: Float) {
+        val maxPan = (zoom - 1f) / 2f
+        if (maxPan <= 0f) return
+        panX = (panX + dx).coerceIn(-maxPan, maxPan)
+        panY = (panY + dy).coerceIn(-maxPan, maxPan)
+    }
+
+    /** 直接触摸远端画面：移动到归一化坐标并点击。 */
+    fun sendTap(x: Float, y: Float, button: Int = 1) {
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        val active = session ?: return
+        active.sendMouseMove(nx, ny)
+        active.sendMouseButton(button, true)
+        active.sendMouseButton(button, false)
+    }
+
+    /** 移动远端鼠标到归一化坐标。 */
+    fun sendMouseMove(x: Float, y: Float) {
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        session?.sendMouseMove(nx, ny)
+    }
+
+    /** 在当前虚拟光标处点击（底栏右键/左键按钮使用）。 */
+    fun sendClickAtCursor(button: Int = 1) {
+        val active = session ?: return
+        active.sendMouseButton(button, true)
+        active.sendMouseButton(button, false)
+    }
+
+    /** 外接鼠标按键按下/抬起（1 左键、2 中键、3 右键、4 后退、5 前进；位置由 sendMouseMove 定位）。 */
+    fun sendMouseButton(button: Int, down: Boolean) {
+        session?.sendMouseButton(button, down)
+    }
+
+    /** 长按进入拖拽：在触点按下鼠标左键并保持。 */
+    fun startDrag(x: Float, y: Float) {
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        dragActive = true
+        val active = session ?: return
+        active.sendMouseMove(nx, ny)
+        active.sendMouseButton(1, true)
+    }
+
+    /** 拖拽中移动手指：仅移动光标，左键保持按下。 */
+    fun dragTo(x: Float, y: Float) {
+        if (!dragActive) return
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        session?.sendMouseMove(nx, ny)
+    }
+
+    /** 结束拖拽：抬起鼠标左键。 */
+    fun endDrag() {
+        if (!dragActive) return
+        dragActive = false
+        session?.sendMouseButton(1, false)
+    }
+
+    /** 发送滚轮事件（双指滚动/外接鼠标滚轮使用）；dy > 0 向上，单位格。 */
+    fun sendWheel(dx: Double, dy: Double) {
+        if (dx == 0.0 && dy == 0.0) return
+        session?.sendWheel(dx, dy)
+    }
+
+    /** 转发系统滚轮事件到当前会话（dx > 0 向右、dy > 0 向上）；非会话状态返回 false。 */
+    fun handleSystemScroll(dx: Float, dy: Float): Boolean {
+        if (screen != MzScreen.Session || session == null) return false
+        if (dx == 0f && dy == 0f) return false
+        sendWheel(dx.toDouble(), dy.toDouble())
+        return true
+    }
+
+    /** 把当前画质档位下发到已连接的被控端。 */
+    private fun applyStreamConfig() {
+        val preset = streamPreset(quality)
+        session?.sendConfig(preset.fps, preset.width, preset.jpegQuality)
+    }
+
+    /** 设置画质档位；会话进行中立即下发到被控端。 */
+    fun selectQuality(key: String) {
+        quality = key
+        val preset = streamPreset(key)
+        val active = session ?: return
+        active.sendConfig(preset.fps, preset.width, preset.jpegQuality)
+        showToast("画质：${preset.label} · ${preset.width} 宽 · ${preset.fps} fps")
+    }
+
+    /** 会话中点击 HUD 循环切换画质档位：自动 → 高清 → 流畅。 */
+    fun cycleQuality() {
+        val next = when (quality) {
+            "auto" -> "hd"
+            "hd" -> "smooth"
+            else -> "auto"
+        }
+        selectQuality(next)
+    }
+
+    fun toggleMod(mod: String) {
+        if (mods.contains(mod)) mods.remove(mod) else mods.add(mod)
+    }
+
+    fun sendKey(key: String) {
+        if (key == "Shift") {
+            shiftOn = !shiftOn
+            showToast(if (shiftOn) "Shift 已开启" else "Shift 已关闭")
+            return
+        }
+        val combo = if (mods.isNotEmpty()) mods.joinToString(" + ") + " + " else ""
+        showToast("发送按键：$combo$key")
+        val active = session
+        if (active != null) {
+            val modifierSyms = mods.mapNotNull { Keysyms.modifiers[it] }
+            var keysym = Keysyms.forVirtualKey(key)
+            if (keysym != null) {
+                if (shiftOn && keysym in 'a'.code..'z'.code) {
+                    keysym -= 32
+                }
+                modifierSyms.forEach { active.sendKey(it, true) }
+                active.sendKey(keysym, true)
+                active.sendKey(keysym, false)
+                modifierSyms.reversed().forEach { active.sendKey(it, false) }
+            }
+            if (shiftOn) shiftOn = false
+        }
+        if (mods.isNotEmpty()) mods.clear()
+    }
+
+    fun openRequestSheet() {
+        requestSheet = true
+    }
+
+    fun closeRequestSheet(accepted: Boolean) {
+        requestSheet = false
+        if (accepted) {
+            startConnect("Windows 工作站")
+        } else {
+            showToast("已拒绝连接请求")
+        }
+    }
+
+    val recentDevices: List<DeviceItem> = listOf(
+        DeviceItem("Windows 工作站", "MZ-8F3K-2Q", "刚刚还连过", "win", true),
+        DeviceItem("Ubuntu 开发机", "MZ-LNX-9D", "昨天 22:14", "linux", false),
+    )
+
+    val allDevices: List<DeviceItem> = listOf(
+        DeviceItem("Windows 工作站", "MZ-8F3K-2Q", "Windows 11 · 局域网 · 10.0.0.108", "win", true),
+        DeviceItem("Ubuntu 开发机", "MZ-LNX-9D", "Debian 13 · 局域网 · 10.0.0.120", "linux", true),
+        DeviceItem("设计部 iMac", "MZ-MAC-3A", "上次连接：昨天 18:22", "mac", false),
+    )
+
+    companion object {
+        private const val TAG = "MzRemote"
+        const val MAX_RECONNECT_ATTEMPTS = 3
+        private const val CLIPBOARD_MAX_CHARS = 8000
+    }
+}
+
+/**
+ * 会话页挂载期间接收 MainActivity 转发的系统滚轮事件（外接鼠标/触控板 ACTION_SCROLL），
+ * 离开会话页时清空。
+ */
+object RemoteScrollBridge {
+    @Volatile
+    var onScroll: ((dx: Float, dy: Float) -> Boolean)? = null
+}

@@ -1,0 +1,66 @@
+PC 主控端平台纹理渲染（T4.3 阶段三）、Linux 被控端直连 WSS 与 runner 自动构建验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- Rust FFI C ABI（`crates/mz-ffi/src/c_api.rs`、`src/api.rs`、`src/lib.rs`）：
+  * 新增 `#[repr(C)] MzFfiFrameInfo { width, height, seq, bytes: usize }` 与 `#[no_mangle] pub unsafe extern "C" fn mz_ffi_copy_latest_rgba(session_id_ptr, session_id_len, dst_ptr, dst_len, info) -> i32`：返回 `0` 成功、`1` 暂无 RGBA 帧、`-1` 参数非法、`-2` 缓冲区不足（`info` 返回所需宽高/序号/字节数）；校验空指针/非 UTF-8 会话 ID，不跨 FFI 抛出 panic。
+  * `api.rs` 新增 `copy_latest_rgba_into` / `FrameCopyOutcome` 供 C ABI 映射；`init_app()` 能力新增 `platform-texture`。
+  * 新增单测 `c_abi_copies_latest_rgba_frame_and_reports_errors`：小缓冲区返回 -2 并报告所需尺寸、足量缓冲区拷贝像素与元数据、`info` 允许空指针、空/非法 UTF-8 会话 ID 与空目标指针返回 -1、缺失会话/JPEG 帧/关闭后返回 1。
+- Dart 平台纹理桥与视图（`apps/desktop/lib/state/native_texture.dart`、`app_state.dart`、`widgets/native_remote_view.dart`、`state/native_bridge.dart`）：
+  * `NativeTextureBridge` / `MethodChannelNativeTextureBridge`：通道 `catclaw/texture`，方法 `registerTexture({sessionId}) -> int?`、`markFrame({textureId})`、`unregisterTexture({textureId})`；通道缺失（`MissingPluginException`）或平台异常时注册返回 `null`、其余调用安全忽略。
+  * `AppState` 构造可注入 `textureBridge`（默认 MethodChannel 实现）；首个 RGBA 帧后按事件 `sessionId` 尝试注册平台纹理；成功后将 `nativeTextureId` 置位、清空 `nativeFrameBytes`、更新诊断 codec 为 `H.264 (FFI 平台纹理)`，后续 RGBA 帧**不再调用 `readLatestFrame`**（仅更新序号/宽高并 `markFrame`）；注册失败保留 `RawImage` 软件回退；断开/关闭/新会话时注销纹理并重置单会话状态；debug 日志输出 `MZ_PLATFORM_TEXTURE register session=... id=...` / `unregister id=...` / `unavailable, fallback to software frame`。
+  * `NativeRemoteView`：平台纹理激活时以 `Texture(textureId, filterQuality: low)` 占据适应/铺满内容区域，释放旧 `ui.Image`，徽标显示 `Rust FFI · RGBA 纹理 #seq · 宽×高 · 适应窗口/铺满窗口`；键鼠 `Listener`/`Focus` 采集逻辑不变且继续作用于纹理画面；无纹理时沿用 `RawImage`/`Image.memory`。
+  * `native_bridge.dart`：`locateNativeLibrary` 在非 Windows 平台增加 `可执行文件目录/lib/libmz_ffi.so` 候选（优先于同目录），与 runner 打包布局及原生纹理桥的 `dlopen` 顺序一致。
+- Linux runner 平台纹理与自动构建（`apps/desktop/linux/runner/mz_texture_bridge.{h,c}`、`my_application.cc`、`linux/runner/CMakeLists.txt`、`linux/CMakeLists.txt`）：
+  * `mz_texture_bridge.c`：`FlPixelBufferTexture` 子类实现 `copy_pixels`，经 `dlopen`/`dlsym` 解析 `mz_ffi_copy_latest_rgba`（顺序：`MZ_FFI_LIB_PATH` → 可执行文件 `lib/libmz_ffi.so` → 可执行文件 `libmz_ffi.so` → `libmz_ffi.so`），按 `-2` 自动扩容缓冲区，拉取失败复用上一帧，尚无帧时返回 1×1 透明占位；`GMutex` 同步渲染线程与平台线程；`catclaw/texture` 方法通道实现注册/通知/注销并校验参数；`my_application.cc` 在 `fl_register_plugins` 后注册该桥。
+  * CMake：runner 启用 C 语言并编译 `mz_texture_bridge.c`、链接 `${CMAKE_DL_LIBS}`；顶层 `linux/CMakeLists.txt` 新增 `mz_ffi_build` 自定义目标（`cargo build -p mz-ffi`，Debug→debug、其余→`--release`，尊重 `CARGO_TARGET_DIR`）并 `install` `libmz_ffi.so` 到 `bundle/lib`。
+- Windows runner 平台纹理与自动构建（`apps/desktop/windows/runner/mz_texture_bridge.{h,cpp}`、`flutter_window.cpp`、`windows/runner/CMakeLists.txt`、`windows/CMakeLists.txt`、`windows/mz_ffi_build.cmake`）：
+  * 使用 Flutter Windows C API `FlutterDesktopTextureRegistrarRegisterExternalTexture`（`kFlutterDesktopPixelBufferTexture`）/`MarkExternalTextureFrameAvailable`/`UnregisterExternalTexture` 实现与 Linux 等价的像素缓冲纹理，`LoadLibraryW`/`GetProcAddress` 解析 `mz_ffi_copy_latest_rgba`（`MZ_FFI_LIB_PATH` → 可执行文件目录 `mz_ffi.dll` → 默认搜索）；C++ `MethodChannel<EncodableValue>` 实现 `catclaw/texture`；`FlutterWindow::OnCreate` 在 `RegisterPlugins` 后注册。
+  * CMake 新增 `mz_ffi_build` 目标经 `mz_ffi_build.cmake` 按配置构建 `mz_ffi` 并复制 `mz_ffi.dll` 到可执行文件目录。**Windows runner 仅完成 `cl.exe /W4 /WX` 语法/类型检查（同一编译选项），未执行完整 Flutter Windows 构建与运行验证。**
+- Linux 被控端直连 WSS（`crates/mz-linux/src/host.rs`、`bin/mz-linux-host.rs`）：
+  * `LinuxHostOptions` 新增 `direct_bind` / `tls_cert_dir` / `tls_extra_sans`；`--direct` 时经 `HostRuntime::start_direct` 启动 TLS 自签证书网关（默认 `0.0.0.0:8443`，证书目录默认 `$XDG_CONFIG_HOME/catclaw-remote/direct-tls` 或 `~/.config/catclaw-remote/direct-tls`）；CLI 新增 `--direct`/`--direct-bind`/`--tls-cert-dir`/`--tls-san`，启动打印 WSS 地址与 TLS SHA-256 指纹。
+- 测试：
+  * Dart：`native_bridge_test.dart` 新增 `MethodChannelNativeTextureBridge 通过 catclaw/texture 通道注册/通知/注销`（mock 通道验证参数、平台异常与通道缺失回退），真实 DLL 冒烟断言 `platform-texture` 能力与动态库导出符号 `mz_ffi_copy_latest_rgba`；`native_session_test.dart` 新增 `平台纹理模式：RGBA 帧改用 Texture 显示并停止 Dart 字节拷贝`（注册、`Texture` 显示、后续帧不调用 `readLatestFrame`、markFrame、断开注销）与 `原生平台纹理不可用时回退 RGBA 软件显示`。
+
+二、验证（Windows，2026-12-24，cargo 1.100.1，VS dev shell，`OPENH264_NO_ASM=1`，`CARGO_TARGET_DIR=...\cargo-target`）
+- Rust：`cargo test -p mz-ffi` → **6 passed; 0 failed**（新增 C ABI 测试）；`cargo clippy -p mz-ffi --all-targets -- -D warnings` → 通过；`cargo build -p mz-ffi` → 产出更新后的 `mz_ffi.dll`。
+- Windows C++ 语法检查（VS Dev Shell）：
+  ```
+  cl /nologo /c /std:c++17 /EHsc /W4 /WX /wd4100 /DUNICODE /D_UNICODE /DNOMINMAX /D_HAS_EXCEPTIONS=0 \
+     /I <flutter engine windows-x64> /I <cpp_client_wrapper/include> /I apps/desktop/windows/runner \
+     apps/desktop/windows/runner/mz_texture_bridge.cpp
+  ```
+  → 无警告/错误（产出 `mz_texture_bridge.obj`）。本机无 `cmake.exe` 且 `flutter doctor` 报 VS 缺少 “Desktop development with C++（MSVC v142 + C++ CMake tools）”，未执行 `flutter build windows` 与 `mz_ffi_build.cmake` 实跑。
+- Flutter（`MZ_FFI_LIB_PATH=...\debug\mz_ffi.dll`）：`flutter analyze` → `No issues found!`；`flutter test --reporter expanded` → **29 passed**（11 `direct_endpoint_test` + 4 `native_bridge_test` + 6 `native_session_test` + 8 `widget_test`，含真实 DLL 加载冒烟 `FFI_BRIDGE_OK`）。
+- 依赖检查：`cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`；`cargo audit` → 扫描 401 个依赖，0 漏洞（本轮无 Cargo 依赖变更）。
+
+三、验证（Debian 10.0.0.108，2026-12-24，Flutter 3.50.4 / Linux Desktop，Xvfb）
+- Rust：`cargo test -p mz-ffi` → **6 passed**；`cargo build -p mz-linux --bin mz-linux-host` 成功；`DISPLAY=:97 cargo test -p mz-linux --lib` → **5 passed**。
+- Flutter Linux 构建：`flutter build linux --debug` → `✓ Built build/linux/x64/debug/bundle/mz_desktop`；CMake 自动构建并打包 `bundle/lib/libmz_ffi.so`；`mz_texture_bridge.c` 在 `-Wall -Werror` 下编译通过。
+- 真实端到端（双 Xvfb：`:97` 1280×720 被控端桌面 xclock/xeyes/xlogo/xev，`:99` 1600×900 PC 主控 Flutter 应用；`--direct` 自签 TLS + TOFU 首次确认）：
+  - 被控端：`mz-linux-host --direct --direct-bind 0.0.0.0:18443 --device-id MZ-TEX-LX --password 123456 --tls-cert-dir /tmp/t434_tls --tls-san 127.0.0.1 --tls-san localhost --fps 10 --max-width 1280 --quality 65 --auto-accept`；启动打印 `直连 WSS: wss://10.0.0.108:18443/ws`、`TLS 证书 SHA-256 指纹: 6511aeb5598888550f43c57c425c6c58cc9bf4a56d9b5c9241877f5a76887716`；会话日志：
+    ```
+    INFO 收到主控连接请求  session_id=53fbf806-8c9d-43f6-91a1-18dfb7890556  controller=猫爪远程 PC 主控  password_ok=true
+    INFO 已接受主控连接请求，等待会话启动
+    INFO Linux H.264 视频轨已就绪（OpenH264）  width=1280 height=720 fps=10 bitrate=2600000 ssrc=429965023 payload_type=102
+    DEBUG 已应用远端输入事件 event="mouse_move"
+    DEBUG 已应用远端输入事件 event="mouse_button"
+    DEBUG 已应用远端输入事件 event="key"
+    INFO DataChannel 已关闭，会话结束
+    ```
+  - 主控端应用日志：
+    ```
+    MZ_PLATFORM_TEXTURE register session=db17dbf8-953a-452b-8c29-cc701911ffcf id=107692681711696
+    MZ_PLATFORM_TEXTURE unregister id=107692681711696
+    ```
+  - 主控端窗口截图（`linux-session-texture.png`）：远程桌面真实画面（xclock/xeyes/xlogo/xev）经 `Texture` 合成显示，右上角徽标 `Rust FFI · RGBA 纹理 #109 · 1280×720 · 适应窗口`，顶部统计 `P2P 直连 · 56 ms · 1280×720 · 10 fps`；控制端鼠标移至 (620,310) 后远程指针位置 `DISPLAY=:97 xdotool getmouselocation` → `x:600 y:235`（按内容区域 1280×720 映射）。
+  - 断开后（`linux-after-disconnect.png`）：应用返回连接设备页并继续运行（`pgrep` 可见 `./mz_desktop`），日志输出 `MZ_PLATFORM_TEXTURE unregister`，被控端记录 `会话结束，等待下一个主控端连接`。
+  - TOFU 持久化与指纹变化拒绝复核（`linux-tofu-mismatch.png`）：清空信任文件前一次启动中，被控端重新生成证书后主控端从用户目录 `~/.config/catclaw-remote/direct-trust.json` 载入旧指纹并弹出「证书指纹已变化，已拒绝连接」（展示已保存期望指纹 `7fc716b7...` 与实际指纹 `87213967...`，仅可取消/清除信任记录），未建立被控连接；删除信任文件后首次确认流程正常。
+
+四、未执行项与说明
+- 本轮完成 **T4.3 阶段三（Linux 平台纹理实测 + Windows 软件像素缓冲纹理桥实现与语法检查 + 运行时数据不再经 Dart 拷贝/解码）**、**FD-6 Linux runner 自动构建/打包 `mz_ffi`（Windows CMake 已配置但未实跑）** 与 **Linux 被控端 `--direct` WSS 入口**。
+- 仍未实现/未验证：
+  * Windows Flutter runner 因本机 VS 工具链组件缺失无法 `flutter build windows`，Windows 平台纹理与 CMake 自动打包仅完成语法/类型检查（`cl /W4 /WX`），未运行验证；Windows 端 `kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle`/D3D11VA 硬件共享纹理仍未实现（当前为软件解码 RGBA → 原生像素缓冲纹理上传，跨平台行为一致）；真实 H.264 硬件解码（D3D11VA/VAAPI）未接入。
+  * Linux 平台纹理为 `FlPixelBufferTexture` 软件像素缓冲（Flutter 合成器上传纹理），非 DMA-BUF/GL 零拷贝硬件纹理；真实被控端长时/1080p+ 帧率、CPU、内存与端到端时延基准未做。
+  * 设备码模式真实会话、IME/Unicode/CapsLock、相对指针/手势、OS 窗口全屏/真实远端显示器枚举、音频播放端（L12）、文件面板（L11）、Wayland（LX-8）、Windows 服务锁屏/UAC 等沿用后续计划。
+- 文档同步：`README.md`、`apps/desktop/README.md`、`apps/linux/README.md`、`crates/mz-linux/README.md`、`docs/privacy.md`、`docs/security-review.md`（§5.19、L16、检查表）、`docs/architecture.md`（§4.5）、`docs/dev-setup.md`、`docs/development-plan.md`（§10.34、FD-4/FD-5/FD-6）。

@@ -1,0 +1,90 @@
+T3.7 音频后端（WASAPI loopback + Opus + WebRTC Audio Track）验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `crates/mz-core/Cargo.toml` / `Cargo.lock`：新增纯 Rust 依赖 `opus-pure 0.2.7`（BSD-3-Clause，零传递依赖，无 C/系统库构建依赖）。
+- `crates/mz-core/src/audio.rs`（新建）：
+  * 常量：`OPUS_SAMPLE_RATE = 48000`、`OPUS_CHANNELS = 2`、`OPUS_FRAME_MS = 20`、`OPUS_FRAME_SAMPLES = 960`、`OPUS_FRAME_PCM_SAMPLES = 1920`、`DEFAULT_AUDIO_BITRATE_BPS = 96000`、`MIN_AUDIO_BITRATE_BPS = 16000`、`MAX_AUDIO_BITRATE_BPS = 128000`。
+  * `PcmSampleFormat::{F32Le, I16Le}`；`AudioPcmConverter::new(sample_rate, channels, format)`：采样率 8–192 kHz、声道 1–8；支持任意字节切分/跨帧余量；单声道复制、双声道直通、多声道奇偶声道平均降混；非 48 kHz 流式线性重采样（1 个源样本前瞻延迟）；48 kHz 直接量化；按 960 样本/声道切出 20ms 立体声 i16 帧。
+  * `OpusAudioEncoder::new(bitrate_bps)`（码率限制 16–128 kbps、48 kHz 双声道 `Application::Audio`、complexity=5、`encode_frame(&[i16; 1920]) -> Vec<u8>`）；`OpusAudioDecoder::new()` / `decode_frame(&[u8]) -> Vec<i16>`（拒绝空包与超过 `MAX_PACKET_BYTES` 的包）。
+  * `lib.rs` 导出 `pub mod audio`。
+- `crates/mz-lan/src/webrtc_lan.rs`：
+  * `build_lan_peer(want_incoming_channel, enable_video, enable_audio, initial_video_bitrate)`：视频或音频启用时注册默认媒体引擎（含 `audio/opus` 48 kHz 2 声道）与默认拦截器；仅视频时继续安装 GCC/Twcc/Pacer/KeyframeObserver。
+  * `LanAnswerer`：新增 `new_with_audio()`、`new_with_video_and_audio(initial_bitrate)`、内部 `new_with_tracks(enable_video, enable_audio, initial_bitrate)`；`add_track` 顺序为视频后音频（与 offer m-line 对应）；`AudioSampleSender { ssrc, payload_type, write_opus(data, duration) }`，`has_audio()` / `audio_sender()`；`new_with_video_bitrate` 保持仅视频行为。
+  * `LanOfferer`：新增 `new_with_audio()`、`new_with_media(enable_video, enable_audio)`（按需添加 recvonly Video/Audio transceiver，视频先于音频）；`take_media_tracks()`（`take_video_tracks()` 保留为等价别名）。
+- `crates/mz-lan/src/controller.rs`：新增 `connect_session_with_media(config, enable_video, enable_audio)`，`connect_session` / `connect_session_with_video` 委托；`ControllerSession::take_media_tracks()`（`take_video_tracks()` 保留别名）。
+- `crates/mz-lan/src/host.rs`：`HostRuntime::accept_session_with_media(incoming_timeout, enable_video, enable_audio, initial_video_bitrate)`、`accept_incoming_with_media(...)`；根据 offer 是否含 `m=video`/`m=audio` 选择 `LanAnswerer::new_with_video_and_audio` / `new_with_video_bitrate` / `new_with_audio` / `new`；`HostSession::has_audio()` / `audio_sender()`；既有方法保持 `enable_audio=false`。
+- `crates/mz-lan/src/lib.rs`：导出 `AudioSampleSender`、`connect_session_with_media`。
+- `crates/mz-lan/tests/audio_flow.rs`（新建）：真实 WebRTC 音频轨端到端测试 2 项。
+- `crates/mz-win-core/Cargo.toml`：`windows 0.62.2` 新增 feature `Win32_Media_Audio`、`Win32_System_Com_StructuredStorage`（同一依赖，无新增 crate）。
+- `crates/mz-win-core/src/audio.rs`（新建）：
+  * `AudioStreamFormat { sample_rate, channels, bits_per_sample, block_align, is_float }`：`bytes_per_frame()`、`sample_format()`、`to_pcm_converter()`。
+  * `parse_wave_format` / `parse_mix_format`：支持 `WAVE_FORMAT_PCM(1)` 16 位、`WAVE_FORMAT_IEEE_FLOAT(3)` 32 位、`WAVE_FORMAT_EXTENSIBLE(0xFFFE)` + PCM/IEEE_FLOAT 子格式 GUID；拒绝其他标签、24 位 PCM、64 位浮点、非法声道/采样率、block_align 不匹配。
+  * `WindowsAudioLoopback::start()`：独立线程 COM MTA → `IMMDeviceEnumerator` → 默认渲染端点 `eRender/eConsole` → `IAudioClient::GetMixFormat`（`CoTaskMemFree` 释放）→ 共享模式 `AUDCLNT_STREAMFLAGS_LOOPBACK` 1 秒缓冲 → `GetService::<IAudioCaptureClient>` → `Start`；10ms 轮询 `GetNextPacketSize`/`GetBuffer`/`ReleaseBuffer`，`AUDCLNT_BUFFERFLAGS_SILENT` 或空指针补零；原始 PCM 经 64 块有界 tokio 通道（满则丢弃并告警，防内存膨胀）；`Drop` 置停止位、join 线程并 `CoUninitialize`；初始化失败同步返回带上下文的错误（如无默认输出端点）。
+- `crates/mz-win-core/src/host.rs`：
+  * `WindowsHostOptions.audio: bool`（默认 `false`，`Debug` 输出）；`serve_loop` 改用 `accept_session_with_media(24h, true, options.audio, initial_video_bitrate)`。
+  * 会话内当 `options.audio` 且协商到 `AudioSampleSender` 时，在 `control` DataChannel `OnOpen` 后启动 `run_audio_pipeline`：`spawn_blocking(WindowsAudioLoopback::start)` → `AudioStreamFormat::to_pcm_converter()` → `OpusAudioEncoder(96000)` → 每 20ms 帧 `sender.write_opus(packet, 20ms)`；WASAPI 启动失败或无默认音频端点仅 `warn`，不影响画面/控制会话；`AudioPipelineHandle` 正常结束通过 watch 取消并 2 秒超时等待任务，异常退出 `Drop` 取消/中止；未协商音频轨时仅记录 info。
+- `crates/mz-win-core/src/lib.rs`：导出 `AudioStreamFormat`、`WindowsAudioLoopback`，模块说明同步。
+- `crates/mz-host/src/main.rs`：新增 `--audio` 开关、帮助文本与启动打印 `系统音频: 已启用（WASAPI loopback → Opus 音频轨，主控需协商音频轨）`（默认关闭）。
+
+二、单元测试与静态检查（Windows，2026-12-24，cargo 1.100.1，dev profile）
+- `cargo test -p mz-core --lib`：
+  ```
+  test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+  ```
+  新增 `audio::tests` 8 项：`converts_48k_stereo_f32_with_split_bytes`、`upmixes_mono_i16_to_stereo`、`downmixes_multichannel_by_even_and_odd_channels`、`resamples_44k1_to_48k_across_chunks`、`rejects_invalid_converter_configuration`、`opus_roundtrip_keeps_sine_audible`、`opus_clamps_bitrate_and_rejects_bad_frames`、`opus_encodes_silence_to_small_packet`。
+- `cargo test -p mz-win-core --lib audio:: -- --nocapture`：
+  ```
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out
+  ```
+  覆盖 `parses_pcm16_and_float32_wave_formats`、`parses_extensible_subformats`、`rejects_unsupported_or_malformed_wave_formats`、`loopback_start_returns_format_or_clear_device_error`；本机输出 `WASAPI loopback 启动失败（可能无音频端点）: 启动 WASAPI loopback 失败: 未找到默认音频输出端点（WASAPI loopback 不可用）: 找不到元素。 (0x80070490)`。
+- `cargo test -p mz-win-core --lib -- --skip capture::tests --skip mouse_move_updates_cursor_position`：
+  ```
+  test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out
+  ```
+  完整运行 `cargo test -p mz-win-core --lib` 为 30 项中 26 passed / 4 failed，失败项均为断开的 RDP 会话下无交互桌面导致的环境限制（`capture::tests::captures_screen_and_encodes_jpeg`、`captures_screen_with_preferred_backend`、`gdi_fallback_backend_still_captures` 报 `BitBlt 截屏失败`；`input::tests::mouse_move_updates_cursor_position` 报 `GetCursorPos 失败`），与 T3.4/T3.9 记录一致。
+- `cargo clippy -p mz-core -p mz-lan -p mz-win-core --all-targets -- -D warnings` → 通过（exit 0）。
+- `cargo clippy -p mz-win-core --all-targets -- -D warnings` → 通过（exit 0）。
+- `cargo clippy -p mz-host --all-targets -- -D warnings` → 通过（exit 0）。
+
+三、端到端集成测试（真实 WebRTC 音频轨 + Opus 编解码）
+- `cargo test -p mz-lan --test audio_flow`：
+  ```
+  test negotiates_and_streams_video_and_audio_together ... ok
+  test streams_opus_audio_track_end_to_end ... ok
+  test result: ok. 2 passed; 0 failed
+  ```
+  * `streams_opus_audio_track_end_to_end`：`HostRuntime::accept_session_with_media(..., false, true, 0)` 协商出 `screen-audio` Opus 发送轨；被控端在控制 DataChannel 打开后以 20ms 间隔向 `AudioSampleSender::write_opus` 写入 440Hz 立体声正弦波 Opus 包；主控端 `connect_session_with_media(..., false, true)` 经 `take_media_tracks()` 收到 `kind() == Audio` 的远端轨，校验 label 含 `audio`、codec 为 `audio/opus`（48000 Hz、2 声道）与 SSRC；用 `OpusAudioDecoder` 解码至少 5 帧，校验每帧 1920 个 i16 且峰值 `> 2000`（非静音）；`!has_video()` 确认未启用视频时不创建视频轨。
+  * `negotiates_and_streams_video_and_audio_together`：被控端与主控端同时启用视频 + 音频（与 Windows `mz-host --audio` 生产路径一致），同一会话同时协商出 H.264 视频轨与 Opus 音频轨并发送最小 Annex-B 视频样本与 Opus 音频帧；主控端 `take_media_tracks()` 同时收到 `video/H264` 与 `audio/opus` 两路远端轨，音频解码至少 3 帧且峰值 `> 2000`。
+- 回归：`cargo test -p mz-lan` → lib `22 passed`、`audio_flow` `2 passed`、`file_transfer_flow` `2 passed`、`lan_flow` `9 passed`（Doc-tests 0）；`cargo test -p mz-core --lib` 55 passed。既有视频/文件/信令/身份/配对用例全部通过。
+
+四、Windows 被控端 CLI 冒烟（2026-12-24）
+- `cargo build -p mz-host` → `Finished dev profile`（exit 0）。
+- `mz-host.exe --help`（节选）：
+  ```
+  [--file-dir 接收目录] [--audio] [--auto-accept] ...
+  --audio 启用系统声音采集：WASAPI loopback 采集默认播放设备（48kHz 立体声 Opus 20ms，96kbps）经 WebRTC 音频轨发送（默认关闭；需要 Windows 默认音频输出端点）。
+  ```
+- `mz-host.exe --bind 127.0.0.1:0 --password 123456 --auto-accept --device-id MZ-AUDIO-SMOKE --audio` 启动 4 秒冒烟（脚本终止）：
+  ```
+  系统音频: 已启用（WASAPI loopback → Opus 音频轨，主控需协商音频轨）
+  ... 等待主控连接... 按 Ctrl+C 退出
+  ```
+  日志显示 `Windows 被控端就绪 ... audio=true`；WGC 初始化失败后回退 GDI（本机 RDP 断开的环境限制）。
+
+五、Debian 验证（2026-12-24，10.0.0.108，rustc/cargo 1.100.1）
+- 同步 `Cargo.toml`/`Cargo.lock`/`crates`/`server` 后：
+  * `cargo test -p mz-core --lib` → `55 passed; 0 failed`（含 `audio::tests` 8 项）；
+  * `cargo test -p mz-lan` → lib `22 passed`、`audio_flow` `2 passed`、`file_transfer_flow` `2 passed`、`lan_flow` `9 passed`。
+- 依赖下载：`opus-pure v0.2.7` 正常从镜像下载并编译（纯 Rust，无 libopus/pkg-config 要求）。
+- `cargo clippy` 未运行：该机工具链未安装 clippy 组件。
+
+六、许可与漏洞检查（2026-12-24）
+- `cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）；`opus-pure 0.2.7` 为 BSD-3-Clause（已在 `deny.toml` 白名单内），`THIRD_PARTY_LICENSES.md` 已登记。
+- `cargo audit` → 扫描 **375** 个 crate 依赖，0 漏洞（exit 0）。
+
+七、未执行项与限制
+- 当前 Windows 环境为断开连接的 RDP 会话且无默认音频输出端点：`WindowsAudioLoopback::start()` 返回 `未找到默认音频输出端点（WASAPI loopback 不可用）: 找不到元素。 (0x80070490)`。真实 WASAPI loopback 采集（系统正在播放声音时的 PCM 包/格式/静音补零/停止清理）与 mz-host 真实主控会话端到端音频尚未在本机验证；`mz-win-core::audio` 以格式解析/错误路径单测与 `loopback_start` 双路径测试覆盖，WebRTC 音频轨与 Opus 编解码由 `mz-lan` 真实集成测试覆盖（Windows 与 Debian 均通过）。
+- Android/Flutter Desktop/Linux 主控端尚未接入远端音频轨接收、Opus 解码播放与音频开关 UI；当前仅 `mz-lan` 提供音频 transceiver/发送/接收 API 与测试接收端。
+- 未实现音频设备选择、音量控制、麦克风采集、静音/关闭音频控制消息；Opus 未启用 in-band FEC/DTX 与动态码率自适应；未做弱网/长时间/音画同步压力测试。
+- 残余风险见 `docs/security-review.md` §6 L12。

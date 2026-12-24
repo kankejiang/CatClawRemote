@@ -1,0 +1,52 @@
+T4.6 / T4.7 PC 前端：多显示器/全屏/分辨率适配 + 域名/IP 直连入口验证记录（2026-12-24）
+================================================
+
+一、交付资产
+- `apps/desktop/lib/state/direct_endpoint.dart`（新建，T4.7）：
+  * `DirectEndpoint.parse`：解析 `wss://主机:端口/路径`（默认端口 8443、默认路径 `/ws`；支持裸域名、IPv4、方括号 IPv6；拒绝空输入、非 `wss://` 协议、用户名密码、查询参数/片段、非法主机/端口）；提供 `url`、`hostKey`、`displayAddress`、`isIpLiteral`。
+  * `HostResolution.resolve`：`InternetAddress.lookup`（可注入 `HostLookup` 测试替身，4 秒超时）；IP 字面量不查 DNS；过滤 IPv6 link-local（`fe80:`）、去重；输出 `ipv4/ipv6/ipv4Label/ipv6Label/summary/ipFamilyLabel/preferredAddress`；无记录/查询错误抛出中文 `FormatException`。
+  * `probeCertificateFingerprint`：通过 `SecureSocket.connect(..., onBadCertificate: (_) => true)` 只读 TLS 握手读取叶证书 `der` 并用纯 Dart SHA-256 计算指纹（不发送应用数据；5 秒超时；可注入 `CertificateProbe` 测试替身）。
+  * 纯 Dart `sha256Hex`（FIPS 180-4，通过空串/`abc`/多块已知向量测试，避免新增 `crypto` 依赖）；`normalizeFingerprint`（接受大写/冒号/空格/连字符）、`fingerprintRows`（每 8 位分组，每行 4 组）、`evaluateTofu`（firstSeen/trusted/mismatch）、`DirectSessionInfo`、`DirectPrompt`/`DirectPromptKind`。
+- `apps/desktop/lib/state/app_state.dart`（修改）：
+  * 构造注入 `HostLookup? hostLookup`、`CertificateProbe? certificateProbe`；`connectMode`（`code`/`direct`）、`directBusy`、`directResolution`、`directPrompt`、`activeDirect`、`directTrusted`（内存 TOFU 记录 `host:port -> fingerprint`）。
+  * `setConnectMode`、`tryDirectConnect`（解析 → A/AAAA → TLS 指纹探测 → TOFU 判定：命中直接开始握手并 Toast `证书指纹已信任（TOFU 命中）`；首次弹出确认弹窗；指纹变化弹拒绝弹窗并 Toast）；`confirmDirectTrust`（写入信任、Toast `已信任主机证书指纹` 并启动握手）；`cancelDirectPrompt`、`clearDirectTrustAndClose`（清除信任并提示重新连接核对）；`validatePassword` 拆分；`_startDiagnostics` 使用直连解析的 IP 族/远端地址与当前显示器分辨率；断开清理直连状态（保留内存 TOFU 记录）。
+  * T4.6：`RemoteMonitor`/`remoteMonitors`（显示器 1 主显示器 1920×1080、显示器 2 扩展显示器 2560×1440）；`selectedMonitorIndex`、`selectMonitor`/`cycleMonitor`（更新诊断分辨率、重置光标并 Toast）、`fullscreen`/`toggleFullscreen`、`fitMode`（`fit` 保持比例 / `fill` 铺满）/`cycleFitMode`、`fitModeLabel`；新会话重置显示器与全屏状态。
+- `apps/desktop/lib/pages/devices_page.dart`（修改）：连接面板新增「设备码 / 域名/IP 直连」模式切换；直连模式显示主机地址输入（hint `wss://desktop.example.test:8443/ws`）、临时密码、解析结果条（A/AAAA 摘要 + IP 族）；按钮文本 `连接直连主机` / `正在解析并探测证书…`（busy 禁用）；内联错误沿用 `connectError`。
+- `apps/desktop/lib/widgets/direct_prompt_dialog.dart`（新建）：`DirectPromptDialog` 确认/变化拒绝弹窗——展示主机地址、IPv4(A)、IPv6(AAAA)、分组 SHA-256 指纹（确认弹窗）或「已保存期望指纹 / 当前实际指纹」（变化拒绝弹窗）；按钮「取消 / 信任并连接」或「取消 / 清除信任记录」。
+- `apps/desktop/lib/main.dart`（修改）：`MzDesktopApp(state: ...)`/`DesktopShell(state: ...)` 支持注入 `AppState`（默认仍自建并销毁）；根壳叠加 `DirectPromptDialog`。
+- `apps/desktop/lib/pages/session_page.dart`（修改，T4.6）：顶部状态条新增 `_MonitorChip`（`显示器 1 · 主显示器`，点击循环切换显示器并同步诊断分辨率）；全屏时隐藏顶部状态条并去除工作区圆角/内边距；工具栏新增「适配」按钮并显示「全屏/退出全屏」；将所选显示器分辨率/label/fitMode 传入 `RemoteDesktopMock`。
+- `apps/desktop/lib/widgets/remote_desktop.dart`（修改，T4.6）：`RemoteDesktopMock` 支持 `resolutionWidth/resolutionHeight/monitorLabel/fitMode`——`fit` 按显示器宽高比 contain 居中（黑边），`fill` 铺满窗口拉伸；鼠标坐标按实际内容区域映射并显示 `x/y` 实际分辨率坐标；右上角显示 `显示器 … · 分辨率 · 适应窗口/铺满窗口` 徽标；文档演示标签随分辨率显示 `1080p/1440p · 60fps`。
+- `apps/desktop/test/direct_endpoint_test.dart`（新建）：7 项纯逻辑测试（直连地址解析/默认值与拒绝、A/AAAA 分离过滤去重/IP 字面量/错误、SHA-256 已知向量、指纹规范化与分组、TOFU 三态）。
+- `apps/desktop/test/widget_test.dart`（修改）：新增 3 项 widget 测试（多显示器/全屏/适配；域名直连解析/首次确认/TOFU 命中；指纹变化拒绝与清除信任记录），保留原有 4 项。
+
+二、静态检查与测试（2026-12-24，Windows，`apps/desktop`，Flutter SDK `C:\flutter`）
+- `flutter analyze`：
+  ```
+  Analyzing desktop...
+  No issues found! (ran in 7.3s)
+  ```
+  （exit 0）
+- `flutter test`：
+  ```
+  00:00 +7: direct_endpoint_test.dart 7 项通过
+  00:03 +14: All tests passed!
+  ```
+  （exit 0，共 14 项：7 项单元 + 7 项 widget）
+  * `DirectEndpoint parses host, port, path and defaults`：裸域名默认 8443/`/ws`、自定义端口路径、IPv4、IPv6 方括号、`url/hostKey/displayAddress`。
+  * `DirectEndpoint rejects invalid direct addresses with Chinese messages`：空输入、`ws://`/`http://`、用户密码、查询参数、非法主机/端口中文错误。
+  * `HostResolution separates A/AAAA, filters link-local and deduplicates`：`fe80::1` 被过滤、A/AAAA 分离去重、摘要 `解析结果 · A 10.0.0.110 · AAAA 2001:db8::10`、双栈标签与首选地址。
+  * `HostResolution handles IP literals without DNS and reports missing/error`：IP 字面量不调用 lookup；无记录/异常中文错误。
+  * `SHA-256 and fingerprint/TOFU`：空串/`abc`/多块已知向量、冒号大写指纹规范化、分组行、firstSeen/trusted/mismatch。
+  * `远程会话支持多显示器切换、全屏与分辨率适配`：进入会话默认 `显示器 1 · 主显示器`、`1920×1080 · 60 fps` 与徽标 `显示器 1 · 主显示器 · 1920×1080 · 适应窗口`；点击显示器切换为 `显示器 2 · 扩展显示器`、`2560×1440 · 60 fps` 与 Toast `已切换到 显示器 2 · 扩展显示器（2560×1440）`；点击「适配」Toast `分辨率适配：铺满窗口（2560×1440）` 且徽标变为 `铺满窗口`，再次点击回到 `适应窗口`；点击「全屏」后按钮变为 `退出全屏`、顶部状态条（`MZ-8F3K-2Q · 10.0.0.108`）隐藏并 Toast `已进入全屏模式`，点击 `退出全屏` 恢复。
+  * `域名直连：A/AAAA 解析、首次指纹确认、TOFU 命中与连接`：注入 fake lookup/probe；切到 `域名/IP 直连`，输入 `wss://desktop.example.test:8443/ws` + `482916`，点 `连接直连主机` → 页面显示 A `10.0.0.110`/AAAA `2001:db8::10`，弹出 `确认主机证书指纹`（含主机地址与分组指纹 `fcdaca0a 6335345e bbf4ed0b 10a33508`），未开始握手；点 `信任并连接` → 记录 TOFU 并 3 秒后进入会话显示 `P2P 直连`；断开后再次直连同一主机 → 不弹确认框、Toast `证书指纹已信任（TOFU 命中）` 并进入会话。
+  * `证书指纹变化时拒绝直连并支持清除信任记录`：预置旧指纹 `aaaa…`，探测返回不同指纹 → 弹出 `证书指纹已变化，已拒绝连接`，显示 `已保存期望指纹`/`当前实际指纹` 与对应分组指纹，不出现 `信任并连接`、不进入握手；点 `清除信任记录` 后弹窗关闭且信任记录移除；重新连接回到 `确认主机证书指纹`，可取消。
+
+三、Windows 桌面构建尝试
+- 与 T4.5 相同的环境限制：`flutter build windows --debug` 仍受 Flutter 未识别 Visual Studio 工具链影响未重新构建；本次验证通过 `flutter analyze` 与完整的 Flutter widget/单元测试覆盖。
+- 未截取运行截图：当前为断开连接的 RDP 会话，无稳定交互桌面；行为通过 widget 测试断言验证。
+
+四、未执行项与说明
+- 本次为 PC 前端交互/状态层实现（与 T4.5 一致的模拟会话）：直连解析使用真实系统 DNS（测试注入替身），证书探测函数实现只读 TLS 握手 + 叶证书 SHA-256（测试注入替身）；确认信任后的四步握手/会话仍为前端模拟，真实 WSS/TLS 固定指纹连接、配对与 WebRTC 会话需待 T4.2 Rust FFI 接入。
+- PC 直连 TOFU 信任记录当前仅保存在 Flutter 进程内存（应用退出清空）；持久化存储将在 FFI/设置持久化阶段接入并更新隐私说明。
+- T4.6 的显示器列表与切换为前端演示（2 台显示器），真实远端显示器枚举/切换与 OS 级窗口全屏需待 T4.2/T4.3 的 Rust FFI/纹理渲染与桌面窗口控制接入；当前「全屏」为沉浸式会话布局（隐藏顶部状态条、去内边距），「适配」实现保持比例/铺满窗口两种布局；分辨率变化时诊断面板与坐标读数同步更新。
+- 未在 Linux 桌面执行 `flutter test`/构建（本次在 Windows Flutter 环境验证，Dart/Flutter 代码跨平台共用）。

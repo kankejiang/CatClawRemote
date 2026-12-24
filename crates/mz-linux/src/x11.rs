@@ -6,10 +6,12 @@ use crate::image::RgbImage;
 use crate::protocol::InputEvent;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
+use std::sync::Mutex;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Window};
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 const XTEST_KEY_PRESS: u8 = 2;
 const XTEST_KEY_RELEASE: u8 = 3;
@@ -26,6 +28,24 @@ pub struct X11Screen {
     height: u16,
     lsb_first: bool,
     keymap: HashMap<u32, u8>,
+    keysyms_per_keycode: u8,
+    /// 用于临时映射 X11 Unicode/未映射 keysym 的空闲 keycode（全列 keysym 为 0）。
+    spare_keycode: Mutex<Option<u8>>,
+    /// 空闲 keycode 当前保留的 keysym（xev 等客户端按事件 keycode 解析 keysym，映射需保持到下次更新）。
+    spare_mapped_keysym: Mutex<Option<u32>>,
+}
+
+/// 解析 X11 Unicode keysym（`0x01000000 + 码点`）；非 Unicode keysym 或非法码点返回 `None`。
+pub fn unicode_codepoint(keysym: u32) -> Option<u32> {
+    if !(0x0100_0000..=0x0110_FFFF).contains(&keysym) {
+        return None;
+    }
+    let codepoint = keysym - 0x0100_0000;
+    if !(0x20..=0x10FFFF).contains(&codepoint) {
+        return None;
+    }
+    char::from_u32(codepoint)?;
+    Some(codepoint)
 }
 
 impl X11Screen {
@@ -58,11 +78,16 @@ impl X11Screen {
             .context("读取键盘映射失败")?;
         let per = mapping.keysyms_per_keycode as usize;
         let mut keymap = HashMap::new();
+        let mut spare_keycode = None;
         if per > 0 {
             for (i, chunk) in mapping.keysyms.chunks(per).enumerate() {
                 let keycode = min as usize + i;
                 if keycode > u8::MAX as usize {
                     break;
+                }
+                if chunk.iter().all(|&keysym| keysym == 0) {
+                    // 记录最高位的空闲 keycode，用于按需临时映射 Unicode keysym。
+                    spare_keycode = Some(keycode as u8);
                 }
                 for &keysym in chunk {
                     if keysym != 0 {
@@ -80,6 +105,9 @@ impl X11Screen {
             height,
             lsb_first,
             keymap,
+            keysyms_per_keycode: per.min(u8::MAX as usize) as u8,
+            spare_keycode: Mutex::new(spare_keycode),
+            spare_mapped_keysym: Mutex::new(None),
         })
     }
 
@@ -157,15 +185,18 @@ impl X11Screen {
                 )?;
             }
             InputEvent::MouseButton { button, down } => {
-                if button == 0 {
-                    return Ok(());
-                }
+                let native_button = match button {
+                    1 | 2 | 3 => button,
+                    4 => 8, // 后退 → X11 button 8
+                    5 => 9, // 前进 → X11 button 9
+                    _ => return Ok(()),
+                };
                 let kind = if down {
                     XTEST_BUTTON_PRESS
                 } else {
                     XTEST_BUTTON_RELEASE
                 };
-                self.fake_input(kind, button, 0, 0)?;
+                self.fake_input(kind, native_button, 0, 0)?;
             }
             InputEvent::Wheel { dx, dy } => {
                 let (vertical_button, vertical_count) = if dy > 0.0 {
@@ -192,11 +223,16 @@ impl X11Screen {
                 }
             }
             InputEvent::Key { keysym, down } => {
-                let Some(&keycode) = self.keymap.get(&keysym) else {
-                    tracing::debug!(
-                        keysym = format!("0x{keysym:x}"),
-                        "无对应 X11 keycode，忽略按键"
-                    );
+                let mapped_keycode = if unicode_codepoint(keysym).is_some() {
+                    None
+                } else {
+                    self.keymap.get(&keysym).copied()
+                };
+                let Some(keycode) = mapped_keycode else {
+                    // Unicode keysym 或当前键盘映射未覆盖的 keysym（如 F13–F24）：按下时临时映射空闲 keycode。
+                    if down {
+                        self.inject_keysym_via_spare(keysym)?;
+                    }
                     return Ok(());
                 };
                 let kind = if down {
@@ -207,6 +243,42 @@ impl X11Screen {
                 self.fake_input(kind, keycode, 0, 0)?;
             }
         }
+        Ok(())
+    }
+
+    /// 通过空闲 keycode 临时映射 keysym 并经 XTEST 注入一次按下/释放。
+    ///
+    /// 映射保留至下一次不同 keysym 或 `X11Screen` 释放（客户端按事件 keycode 解析 keysym，
+    /// 若立即恢复会看到 NoSymbol）。
+    fn inject_keysym_via_spare(&self, keysym: u32) -> Result<()> {
+        let keycode = *self
+            .spare_keycode
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(keycode) = keycode else {
+            tracing::debug!(
+                keysym = format!("0x{keysym:x}"),
+                "无空闲 X11 keycode，无法注入按键"
+            );
+            return Ok(());
+        };
+        let per = self.keysyms_per_keycode.max(1);
+        {
+            let mut mapped = self
+                .spare_mapped_keysym
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if *mapped != Some(keysym) {
+                let keysyms = vec![keysym; per as usize];
+                self.conn
+                    .change_keyboard_mapping(1, keycode, per, &keysyms)
+                    .context("临时映射 keysym 失败")?;
+                self.conn.sync().context("同步 X11 键盘映射失败")?;
+                *mapped = Some(keysym);
+            }
+        }
+        self.fake_input(XTEST_KEY_PRESS, keycode, 0, 0)?;
+        self.fake_input(XTEST_KEY_RELEASE, keycode, 0, 0)?;
         Ok(())
     }
 
@@ -228,5 +300,97 @@ impl X11Screen {
             .reply()
             .context("读取指针位置失败")?;
         Ok((reply.root_x, reply.root_y))
+    }
+}
+
+impl Drop for X11Screen {
+    fn drop(&mut self) {
+        let keycode = match self.spare_keycode.get_mut() {
+            Ok(option) => *option,
+            Err(error) => *error.into_inner(),
+        };
+        let Some(keycode) = keycode else {
+            return;
+        };
+        let per = self.keysyms_per_keycode.max(1);
+        let cleared = vec![0u32; per as usize];
+        let _ = self.conn.change_keyboard_mapping(1, keycode, per, &cleared);
+        let _ = self.conn.sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_unicode_keysyms() {
+        assert_eq!(unicode_codepoint(0x0061), None);
+        assert_eq!(unicode_codepoint(0x0100_0000 + 0x4F60), Some(0x4F60));
+        assert_eq!(unicode_codepoint(0x0100_0000 + 0x1F600), Some(0x1F600));
+        assert_eq!(unicode_codepoint(0x0100_0000 + 0x0a), None);
+        assert_eq!(unicode_codepoint(0x0110_0000), Some(0x100000));
+        assert_eq!(unicode_codepoint(0x0111_0000), None);
+    }
+
+    /// 在可用 X11 显示（Xvfb）上验证 Unicode keysym 经临时键位映射注入到焦点窗口。
+    #[test]
+    fn injects_unicode_keysym_when_display_available() {
+        if std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        let Ok(screen) = X11Screen::connect() else {
+            return;
+        };
+        let (conn, screen_num) = x11rb::connect(None).expect("连接 X11 失败");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("生成窗口 ID 失败");
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT as u8,
+            win,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            x11rb::protocol::xproto::WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT as u32,
+            &x11rb::protocol::xproto::CreateWindowAux::new()
+                .event_mask(x11rb::protocol::xproto::EventMask::KEY_PRESS)
+                .override_redirect(1),
+        )
+        .expect("创建测试窗口失败");
+        conn.map_window(win).expect("映射测试窗口失败");
+        conn.set_input_focus(
+            x11rb::protocol::xproto::InputFocus::PARENT,
+            win,
+            x11rb::CURRENT_TIME,
+        )
+        .expect("设置输入焦点失败");
+        conn.sync().expect("同步 X11 失败");
+
+        screen
+            .apply_input(&InputEvent::Key {
+                keysym: 0x0100_0000 + '你' as u32,
+                down: true,
+            })
+            .expect("注入 Unicode keysym 失败");
+
+        let mut received = false;
+        for _ in 0..50 {
+            while let Some(event) = conn.poll_for_event().expect("读取 X11 事件失败") {
+                if let x11rb::protocol::Event::KeyPress(press) = event {
+                    if press.event == win {
+                        received = true;
+                    }
+                }
+            }
+            if received {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(received, "焦点窗口应收到 Unicode keysym 注入的 KeyPress");
     }
 }

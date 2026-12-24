@@ -1,0 +1,58 @@
+T1.8 ACME 自动证书与续期验证记录（2026-12-24）
+================================================
+
+一、实现摘要
+- 新 crate `crates/mz-acme`（workspace 成员）：
+  * `config.rs`：`AcmeConfig` JSON（`directory_url`、`domains`、`contact_email`、`http_challenge_bind`、`renew_before_days`、`poll_timeout_secs`、`poll_interval_ms`、`renewal_check_secs`）；`deny_unknown_fields`；域名规范化/禁止通配符；默认 Let's Encrypt 目录 `https://acme-v02.api.letsencrypt.org/directory`、HTTP-01 绑定 `0.0.0.0:80`、续期阈值 30 天、检查周期 12 小时。
+  * `jws.rs`：账户密钥（ES256 / P-256，PKCS#8 PEM）生成/加载；RFC 7638 JWK thumbprint；flattened JWS（`protected.payload.signature`，64 字节 R||S 签名）；`Debug` 隐藏密钥；PEM 编解码。
+  * `http01.rs`：轻量 HTTP-01 响应服务器（`/.well-known/acme-challenge/<token>`），仅在签发期间启动，返回 keyAuthorization，其他路径 404；支持 `Http01Responder::start` 绑定任意地址。
+  * `client.rs`：`AcmeClient` 完整 RFC 8555 流程：目录 → `newNonce`（HEAD）→ `newAccount`（`termsOfServiceAgreed`、可选 `mailto:`）→ `newOrder`（全部域名标识）→ 每个授权选择 `http-01` 质询、写入 `token.thumbprint`、触发并轮询至 valid → 等待订单 ready → 生成证书 ECDSA P-256 私钥与 CSR → `finalize` → 等待 valid → 下载 `application/pem-certificate-chain`；`badNonce` 自动重试（最多 3 次）；HTTP 错误 `without_url()`。
+  * `manager.rs`：账户状态 `acme-account.json`（version/目录 URL/账户 URL/密钥 PEM，0600 原子写入）；证书 `direct-cert.pem`（叶+中间链）/`direct-key.pem`（0600）原子写入；已有证书用 `x509-parser` 解析 notAfter，剩余有效期 > `renew_before_days` 则复用；过期/近过期/损坏/私钥异常触发重新签发；`run_renewal_loop` 启动检查一次并按周期续期（失败 15 分钟内重试）；`certificate_not_after`/`days_remaining`。
+  * `bin/mz-acme.rs`：`validate` / `issue` / `run` CLI。
+- `mz-lan` 集成：
+  * `tls.rs`：`DirectTlsIdentity::server_config` 改为发送完整 PEM 证书链（解析所有 `CERTIFICATE` 块；叶证书指纹仍为 SHA-256 指纹）；新增证书链加载/rustls 配置单测。
+  * `gateway.rs`：新增 `start_lan_gateway_tls_reloadable`（默认 30 秒检测 `direct-cert.pem`/`direct-key.pem` 变化并热重载 rustls 配置；热重载失败保留旧证书并 warn；旧 `start_lan_gateway_tls` 保持兼容）；`HostRuntime::start_direct` 使用可热重载入口。
+  * `mz-lan-host` 与 Windows `mz-host` 新增 `--acme-config <acme.json>`（需与 `--direct`/`--direct-bind` 同用）：启动前 `ensure_certificate` 申请/复用并打印 `ACME 证书: 新签发/复用有效证书（域名 ...，剩余 N 天，目录 ...）`；后台运行 `run_renewal_loop`，退出时取消。
+
+二、Windows 测试与构建（release，cargo 1.100.1）
+- `cargo test -p mz-acme --release -- --test-threads=1`：
+  * lib 6 passed：`config` 2、`http01` 1、`jws` 3。
+  * `tests/acme_flow.rs` 5 passed：
+    - `issues_chain_reuses_valid_certificate_and_persists_account`（mock CA 逐请求验证 JWS ES256 签名、实际 GET HTTP-01 质询校验 keyAuthorization、解析 CSR 并由模拟 CA 签发叶+中间链；验证账户/私钥 0600、证书链 2 张、可用 rustls 构造 ServerConfig；二次复用零 ACME 请求）
+    - `renews_certificate_within_renew_window_and_reuses_account_key`（10 天有效期 + 30 天阈值 → 重新签发、新证书私钥；账户密钥复用 `new_accounts=1, certs_issued=2`）
+    - `existing_corrupt_certificate_triggers_reissue`
+    - `cli_validate_prints_summary_without_secrets`
+    - `certificate_not_after_parses_generated_certificate`
+- `cargo clippy -p mz-acme -p mz-lan -p mz-host --all-targets --release -- -D warnings` → 通过（exit 0）。
+- `cargo test -p mz-lan --release gateway::tests -- --test-threads=1` → `reloads_certificate_files_for_new_tls_connections` 通过（30ms 检测周期写入新证书后，新指纹连接成功、旧指纹握手失败）。
+- `cargo build -p mz-acme -p mz-lan -p mz-host --release` → 成功。
+- CLI 冒烟：
+  * `mz-acme validate --config ...\t18\acme-example.json` → `配置有效: domains=pc.example.com directory=https://acme-v02.api.letsencrypt.org/directory challenge_bind=0.0.0.0:80 renew_before_days=30`
+  * `mz-host --help` 显示 `[--acme-config ACME配置JSON]` 与说明行
+  * `mz-lan-host --help` 显示 `[--acme-config ACME配置JSON]` 与说明行
+  * `mz-lan-host --bind 127.0.0.1:0 --acme-config ...`（未加 `--direct`）→ 退出码 1，`Error: --acme-config 需要与 --direct 或 --direct-bind 一起使用`
+
+三、Debian 测试与构建（10.0.0.108，release）
+- `cargo test -p mz-acme --release -- --test-threads=1`：lib 6 passed + `acme_flow` 5 passed。
+- `cargo test -p mz-lan --release -- --test-threads=1`：lib 17 passed（含 `acme_style_certificate_chain_is_loaded_for_tls_server`、`reloads_certificate_files_for_new_tls_connections` 等）+ `lan_flow` 9 passed。
+- `cargo build -p mz-lan --release --bins` 成功；更新 `/opt/mz-linux-test/{mz-acme,mz-lan-host}`；`/opt/mz-linux-test/mz-acme validate --config /tmp/acme-example.json` 输出与 Windows 一致；`mz-lan-host --help | grep -i acme` 显示参数与说明。
+
+四、本地模拟 ACME CA 验证场景
+1. `GET /directory` 返回 newNonce/newAccount/newOrder；客户端 `HEAD /new-nonce` 获取初始 Replay-Nonce；每个 ACME 响应都返回新 nonce，服务端拒绝重复/未知 nonce（`badNonce` 路径由客户端重试）。
+2. `POST /new-account`：mock CA 解码 flattened JWS，校验 `alg=ES256`、`url` 与请求 URL 一致、nonce 未使用；从 `protected.jwk` 还原 P-256 未压缩公钥并用 `ECDSA_P256_SHA256_FIXED` 验证签名；返回 201 + `Location: /acct/1`。
+3. `POST /new-order`：使用 `kid` 验证 JWS，创建订单与 HTTP-01 质询 token。
+4. `POST /challenge/<id>`：mock CA 实际向客户端的 HTTP-01 响应服务器请求 `GET /.well-known/acme-challenge/<token>`，校验响应体等于 `token.<jwk_thumbprint>`；成功后授权/订单置为 valid/ready。
+5. `POST /finalize/<id>`：mock CA 解码 CSR DER，使用 `rcgen::CertificateSigningRequestParams::from_der` 解析 SAN 并用预生成 CA 证书/私钥签发叶证书（有效期按测试配置 60 天或 10 天）；返回订单 valid + certificate URL。
+6. `POST /cert/<id>`（POST-as-GET，空 payload）：返回 `application/pem-certificate-chain`（叶证书 + CA 证书 2 张 PEM）；客户端用 `x509-parser` 解析 notAfter 并校验；测试验证该链与私钥能直接构造 rustls ServerConfig。
+7. 复用/续期：60 天有效期 + 30 天阈值时第二次 `ensure_certificate_with_responder` 直接复用且 mock 请求数不增加；10 天有效期 + 30 天阈值时第二次重新签发且账户密钥复用（`new_accounts=1, new_orders=2, certs_issued=2`）；损坏证书文件触发重新签发。
+8. 热重载：`mz-lan` 网关在证书目录写入新证书/私钥后（30ms 检查周期）新指纹握手成功、旧指纹握手失败，验证 ACME 续期文件可无需重启生效。
+
+五、依赖与许可复核（2026-12-24）
+- `cargo deny check licenses advisories bans` → `advisories ok, bans ok, licenses ok`（exit 0）。
+- `cargo audit` → `Loaded 1689 security advisories`、`Scanning Cargo.lock for vulnerabilities (374 crate dependencies)`，exit 0（0 漏洞）。
+- 新增依赖：`x509-parser 0.18.1`（MIT OR Apache-2.0，直接依赖 + rcgen `x509-parser` feature）、`nom 7.1.3`（MIT 传递依赖）；其余复用 `reqwest`/`ring`/`rustls`/`sha2`/`base64`/`rcgen`。已登记 `THIRD_PARTY_LICENSES.md`。
+
+六、待真实环境验证事项
+- 真实 Let's Encrypt（或 staging）签发需要用户提供可公网解析域名，并允许 80 端口入站；当前环境无域名/账号（计划 T0.4 待确认），因此以本地模拟 ACME CA 完成协议级端到端验证。获得域名后可执行：
+  `mz-acme issue --config acme.json --cert-dir ./direct-tls`
+  以及 `mz-lan-host --direct --tls-cert-dir ./direct-tls --acme-config acme.json`，并将真实结果追加到本文件。
