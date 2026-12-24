@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'direct_endpoint.dart';
+import 'host_state.dart';
 import 'native_bridge.dart';
 import 'native_file_picker.dart';
 import 'native_texture.dart';
@@ -152,7 +153,7 @@ const _asciiShiftedKey = <int, int>{
   0x7E: 0x60, // ~ -> `
 };
 
-/// PC 端界面状态：连接页只接收 IP/域名 + 6 位连接码，不预置任何演示记录。
+/// PC 端界面状态：连接页只接收 IP/域名 + 连接码（6 位临时码或 MZP1. 永久长码），不预置任何演示记录。
 class AppState extends ChangeNotifier {
   AppState({
     HostLookup? hostLookup,
@@ -164,6 +165,7 @@ class AppState extends ChangeNotifier {
     Future<String?> Function()? readClipboard,
     Future<void> Function(String text)? writeClipboard,
     NativeFilePicker? filePicker,
+    Future<HostRuntimeState?> Function()? readHostState,
   }) : _hostLookup = hostLookup ?? systemHostLookup,
        _certificateProbe = certificateProbe ?? probeCertificateFingerprint,
        _trustStore = trustStore ?? MemoryDirectTrustStore(),
@@ -171,7 +173,8 @@ class AppState extends ChangeNotifier {
            textureBridge ?? const MethodChannelNativeTextureBridge(),
        _readClipboard = readClipboard ?? _defaultReadClipboard,
        _writeClipboard = writeClipboard ?? _defaultWriteClipboard,
-       _filePicker = filePicker ?? const MethodChannelNativeFilePicker() {
+       _filePicker = filePicker ?? const MethodChannelNativeFilePicker(),
+       _readHostState = readHostState ?? readDefaultHostState {
     directTrusted.addAll(_trustStore.load());
   }
 
@@ -183,6 +186,7 @@ class AppState extends ChangeNotifier {
   final Future<String?> Function() _readClipboard;
   final Future<void> Function(String text) _writeClipboard;
   final NativeFilePicker _filePicker;
+  final Future<HostRuntimeState?> Function() _readHostState;
 
   /// 意外断开后首次重连的等待时间（仅测试可注入更短值）。
   final Duration reconnectDelay;
@@ -196,6 +200,11 @@ class AppState extends ChangeNotifier {
   bool hostAllowed = true;
   bool remember = true;
   String historyFilter = 'all';
+
+  // 本机被控端实时状态（读取被控端发布的本机状态文件）：真实连接码只来自状态文件。
+  HostRuntimeState? hostState;
+  Timer? _hostStateTimer;
+  bool _hostStateReadInFlight = false;
 
   // 连接握手状态
   bool connecting = false;
@@ -302,7 +311,46 @@ class AppState extends ChangeNotifier {
   void setView(PcView next) {
     if (view == next) return;
     view = next;
+    if (next == PcView.host) {
+      _startHostStatePolling();
+    } else {
+      _stopHostStatePolling();
+    }
     notifyListeners();
+  }
+
+  /// 进入「本机被控」页时立即读取状态文件并每 2 秒刷新，离开时停止轮询。
+  void _startHostStatePolling() {
+    if (_hostStateTimer != null) return;
+    unawaited(refreshHostState());
+    _hostStateTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(refreshHostState()),
+    );
+  }
+
+  void _stopHostStatePolling() {
+    _hostStateTimer?.cancel();
+    _hostStateTimer = null;
+  }
+
+  /// 重新读取被控端发布的状态文件；内容变化时才通知界面刷新。
+  Future<void> refreshHostState() async {
+    if (_hostStateReadInFlight) return;
+    _hostStateReadInFlight = true;
+    HostRuntimeState? next;
+    try {
+      next = await _readHostState();
+    } catch (_) {
+      next = null;
+    } finally {
+      _hostStateReadInFlight = false;
+    }
+    if (_disposed) return;
+    if (next != hostState) {
+      hostState = next;
+      notifyListeners();
+    }
   }
 
   void setField(VoidCallback mutate) {
@@ -310,19 +358,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 校验连接码格式（被控端显示的 6 位数字，永久或临时均可）。
-  static String? validateConnectCode(String code) {
-    final normalized = code.trim();
-    if (normalized.isEmpty) {
-      return '请输入连接码（被控端显示的 6 位数字）';
-    }
-    if (!RegExp(r'^\d{6}$').hasMatch(normalized)) {
-      return '连接码应为 6 位数字';
-    }
-    return null;
-  }
+  /// 校验连接码格式：6 位临时连接码，或 `MZP1.` 开头的加密永久长令牌。
+  static String? validateConnectCode(String code) =>
+      validateConnectionCode(code);
 
-  /// 统一连接入口：被控电脑的 IP/域名 + 6 位连接码（永久或临时）。
+  /// 统一连接入口：被控电脑的 IP/域名 + 连接码（永久长令牌或临时 6 位码）。
   ///
   /// `ws://` 局域网直连直接发起会话；`wss://` 先解析 A/AAAA 并探测叶证书指纹做 TOFU。
   Future<bool> tryConnect(String rawAddress, String code) =>
@@ -434,12 +474,7 @@ class AppState extends ChangeNotifier {
     deviceName = endpoint.host;
     deviceCode = endpoint.displayAddress;
     if (nativeBridge != null) {
-      _startNativeDirectSession(
-        endpoint,
-        resolution,
-        fingerprint,
-        code,
-      );
+      _startNativeDirectSession(endpoint, resolution, fingerprint, code);
     } else {
       startConnect(endpoint.host);
     }
@@ -462,9 +497,7 @@ class AppState extends ChangeNotifier {
     directResolution = prompt.resolution;
     final persisted = _persistDirectTrust();
     notifyListeners();
-    addToast(
-      persisted ? '已信任主机证书指纹' : '已信任主机证书指纹（本地持久化失败，仅本次运行有效）',
-    );
+    addToast(persisted ? '已信任主机证书指纹' : '已信任主机证书指纹（本地持久化失败，仅本次运行有效）');
     _beginDirectConnection(
       prompt.endpoint,
       prompt.resolution,
@@ -500,9 +533,7 @@ class AppState extends ChangeNotifier {
     _pendingDirectCode = null;
     final persisted = _persistDirectTrust();
     notifyListeners();
-    addToast(
-      persisted ? '已清除证书信任记录，请重新连接并核对指纹' : '已清除内存中的信任记录，但写入本地信任文件失败',
-    );
+    addToast(persisted ? '已清除证书信任记录，请重新连接并核对指纹' : '已清除内存中的信任记录，但写入本地信任文件失败');
   }
 
   // ---- T4.3：真实 Rust FFI 会话（NativeBridge 事件流） ----
@@ -1182,9 +1213,7 @@ class AppState extends ChangeNotifier {
           message: cancelled ? '已取消' : message,
         );
       }
-      addToast(
-        cancelled ? '已取消发送文件：$name' : '文件发送失败：$message',
-      );
+      addToast(cancelled ? '已取消发送文件：$name' : '文件发送失败：$message');
       return false;
     } finally {
       sendingFile = false;
@@ -1245,8 +1274,7 @@ class AppState extends ChangeNotifier {
     if (index < 0) return;
     final current = fileTransfers[index];
     final total = event.fileTotalBytes;
-    final resumedFrom =
-        event.fileChunksSent == 0 && event.fileSentBytes > 0
+    final resumedFrom = event.fileChunksSent == 0 && event.fileSentBytes > 0
         ? event.fileSentBytes
         : current.resumedFrom;
     fileTransfers[index] = FileTransferEntry(
@@ -1282,11 +1310,7 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
-    addToast(
-      relativePointer
-          ? '相对指针已开启：移动鼠标按位移增量控制远端'
-          : '相对指针已关闭：恢复绝对坐标定位',
-    );
+    addToast(relativePointer ? '相对指针已开启：移动鼠标按位移增量控制远端' : '相对指针已关闭：恢复绝对坐标定位');
   }
 
   /// T4.4：向真实会话发送鼠标按键（1 左/2 中/3 右）。
@@ -1380,9 +1404,7 @@ class AppState extends ChangeNotifier {
       sent++;
     }
     if (sent > 0) {
-      addToast(
-        truncated ? '文本过长，已发送前 $sent 个字符到远端' : '已发送 $sent 个字符到远端',
-      );
+      addToast(truncated ? '文本过长，已发送前 $sent 个字符到远端' : '已发送 $sent 个字符到远端');
     }
     return sent;
   }
@@ -1674,7 +1696,9 @@ class AppState extends ChangeNotifier {
 
   String _guessOs(String name) {
     final lower = name.toLowerCase();
-    if (lower.contains('ubuntu') || lower.contains('linux') || lower.contains('debian')) {
+    if (lower.contains('ubuntu') ||
+        lower.contains('linux') ||
+        lower.contains('debian')) {
       return 'linux';
     }
     if (lower.contains('imac') || lower.contains('mac')) {
@@ -1695,9 +1719,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void copyText(String text) {
-    Clipboard.setData(ClipboardData(text: text));
-    addToast('已复制：$text');
+  /// 复制文本到剪贴板；[toastText] 可自定义提示，避免把长连接码直接显示在 Toast 中。
+  void copyText(String text, {String? toastText}) {
+    unawaited(_writeClipboard(text));
+    addToast(toastText ?? '已复制：$text');
   }
 
   void addToast(String message) {
@@ -1730,6 +1755,7 @@ class AppState extends ChangeNotifier {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _lastConnectRequest = null;
+    _stopHostStatePolling();
     _stopClipboardSync();
     super.dispose();
   }

@@ -57,7 +57,7 @@ class AppStateTest {
     }
 
     @Test
-    fun connectRemote_validatesAddressAndSixDigitCode() {
+    fun connectRemote_validatesAddressAndConnectionCode() {
         val state = AppState()
         state.connectRemote()
         assertEquals("请填写被控电脑的 IP/域名和连接码", state.toast?.text)
@@ -65,9 +65,18 @@ class AppStateTest {
         state.hostAddress = "10.0.0.110"
         state.connectCode = "12345"
         state.connectRemote()
-        assertEquals("连接码为被控端显示的 6 位数字", state.toast?.text)
+        assertEquals("连接码应为 6 位数字，或 MZP1. 开头的加密永久连接码", state.toast?.text)
 
         state.connectCode = "123456"
+        state.connectRemote()
+        assertEquals("当前环境无法建立连接", state.toast?.text)
+
+        val permanent = "MZP1." + "A".repeat(100)
+        assertTrue(AppState.isValidConnectionCode(permanent))
+        assertTrue(AppState.isValidConnectionCode("123456"))
+        assertFalse(AppState.isValidConnectionCode("MZP1.short"))
+        assertFalse(AppState.isValidConnectionCode("MZP1." + "A".repeat(600)))
+        state.connectCode = permanent
         state.connectRemote()
         assertEquals("当前环境无法建立连接", state.toast?.text)
     }

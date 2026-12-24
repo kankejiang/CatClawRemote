@@ -202,7 +202,7 @@ private fun HeroCard(state: AppState) {
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "填写被控电脑的 IP 或域名（支持 IPv4 / IPv6 与 DDNS 域名）和 6 位连接码。永久连接码可重复使用；临时连接码仅本次会话有效，结束后失效。",
+                "填写被控电脑的 IP 或域名（支持 IPv4 / IPv6 与 DDNS 域名）和连接码。永久连接码为 MZP1. 开头的加密长令牌，可重复使用；临时连接码为 6 位数字，仅本次会话有效，结束后失效。",
                 color = MzColors.Muted,
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp,
@@ -233,11 +233,12 @@ private fun HeroCard(state: AppState) {
             Spacer(Modifier.height(9.dp))
             MzInput(
                 value = state.connectCode,
-                onValueChange = { state.connectCode = it.filter(Char::isDigit).take(6) },
-                placeholder = "6 位连接码（永久 / 临时）",
+                onValueChange = {
+                    state.connectCode = it.filterNot(Char::isWhitespace).take(AppState.MAX_CONNECTION_CODE_LENGTH)
+                },
+                placeholder = "连接码（6 位临时码 / MZP1. 永久码）",
                 icon = Icons.Outlined.Lock,
                 password = true,
-                numeric = true,
             )
             Spacer(Modifier.height(9.dp))
             MzButton(

@@ -280,7 +280,7 @@ class AppState(
         }
     }
 
-    /** 发起真实连接：只需被控电脑的 IP/域名与 6 位连接码；wss 仍先解析 A/AAAA 并做证书指纹 TOFU。 */
+    /** 发起真实连接：只需被控电脑的 IP/域名与连接码（6 位临时码或 MZP1. 加密永久长令牌）；wss 仍先解析 A/AAAA 并做证书指纹 TOFU。 */
     fun connectRemote() {
         if (screen == MzScreen.Connecting || directProbing) return
         val rawAddress = hostAddress.trim()
@@ -289,8 +289,8 @@ class AppState(
             showToast("请填写被控电脑的 IP/域名和连接码")
             return
         }
-        if (!targetCode.matches(Regex("\\d{6}"))) {
-            showToast("连接码为被控端显示的 6 位数字")
+        if (!isValidConnectionCode(targetCode)) {
+            showToast("连接码应为 6 位数字，或 MZP1. 开头的加密永久连接码")
             return
         }
         val ctx = appContext
@@ -1007,6 +1007,20 @@ class AppState(
         const val MAX_RECONNECT_ATTEMPTS = 3
         private const val CLIPBOARD_MAX_CHARS = 8000
         const val DEFAULT_DEVICE_NAME = "被控电脑"
+        const val MAX_CONNECTION_CODE_LENGTH = 512
+        private const val PERMANENT_CODE_PREFIX = "MZP1."
+
+        /** 连接码：6 位临时数字码，或 MZP1. 开头、携带设备信息的 base64url 加密长令牌。 */
+        fun isValidConnectionCode(code: String): Boolean {
+            if (code.matches(Regex("\\d{6}"))) return true
+            if (code.length > MAX_CONNECTION_CODE_LENGTH || !code.startsWith(PERMANENT_CODE_PREFIX)) {
+                return false
+            }
+            val payload = code.substring(PERMANENT_CODE_PREFIX.length)
+            // 与 Rust 端一致：密文最短 nonce(12)+version(1)+issued_at(8)+id_len(1)+id(>=1)+name_len(2)+secret(16)+tag(16)=57 字节，
+            // base64url 无填充至少 76 个字符。
+            return payload.length >= 76 && payload.matches(Regex("[A-Za-z0-9_-]+"))
+        }
     }
 }
 

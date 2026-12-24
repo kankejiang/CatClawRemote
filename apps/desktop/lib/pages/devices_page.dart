@@ -5,7 +5,7 @@ import '../theme/mz_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/diagnostics_panel.dart';
 
-/// 连接设备：电脑 IP/域名 + 6 位连接码（永久或临时）表单 + 最近连接 + 核心卖点。
+/// 连接设备：电脑 IP/域名 + 连接码（6 位临时码或 MZP1. 加密永久长令牌）表单 + 最近连接 + 核心卖点。
 class DevicesPage extends StatefulWidget {
   const DevicesPage({super.key, required this.state});
 
@@ -58,7 +58,7 @@ class _DevicesPageState extends State<DevicesPage> {
                     ),
                     SizedBox(height: 5),
                     Text(
-                      '输入被控电脑的 IP 或域名（支持 IPv4 / IPv6 与 DDNS 域名）和 6 位连接码。永久连接码可重复使用；临时连接码仅在本次会话有效，结束后失效。',
+                      '输入被控电脑的 IP 或域名（支持 IPv4 / IPv6 与 DDNS 域名）和连接码。永久连接码为 MZP1. 开头的加密长令牌，可重复使用；临时连接码为 6 位数字，仅在本次会话有效，结束后失效。',
                       style: TextStyle(fontSize: 12.5, color: MzColors.muted),
                     ),
                   ],
@@ -188,7 +188,7 @@ class _ConnectPanel extends StatelessWidget {
           const _FieldLabel('连接码'),
           MzTextField(
             controller: codeController,
-            hint: '被控端显示的 6 位连接码（永久 / 临时）',
+            hint: '6 位临时连接码或 MZP1. 开头的永久连接码',
             icon: Icons.lock_outline,
             obscureText: true,
           ),
@@ -254,7 +254,10 @@ class _ConnectPanel extends StatelessWidget {
             onPressed: state.directBusy
                 ? null
                 : () {
-                    state.tryConnect(addressController.text, codeController.text);
+                    state.tryConnect(
+                      addressController.text,
+                      codeController.text,
+                    );
                   },
           ),
           if (state.connectError != null) ...[
@@ -353,7 +356,9 @@ class _RecentPanel extends StatelessWidget {
 
   String _guessOs(String name) {
     final lower = name.toLowerCase();
-    if (lower.contains('ubuntu') || lower.contains('linux') || lower.contains('debian')) {
+    if (lower.contains('ubuntu') ||
+        lower.contains('linux') ||
+        lower.contains('debian')) {
       return 'linux';
     }
     if (lower.contains('mac') || lower.contains('imac')) {

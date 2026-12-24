@@ -342,10 +342,7 @@ void main() {
     final center = tester.getCenter(find.byType(NativeRemoteView));
     await tester.tapAt(center);
     await tester.pump();
-    expect(
-      transport.inputs.any((event) => event.kind == 'mouse_move'),
-      isTrue,
-    );
+    expect(transport.inputs.any((event) => event.kind == 'mouse_move'), isTrue);
     final buttonEvents = transport.inputs
         .where((event) => event.kind == 'mouse_button' && event.button == 1)
         .toList();
@@ -372,9 +369,7 @@ void main() {
     state.sendNativeMouseButton(3, true);
     await tester.pump();
     expect(
-      transport.inputs.any(
-        (event) => event.kind == 'wheel' && event.dy == 1,
-      ),
+      transport.inputs.any((event) => event.kind == 'wheel' && event.dy == 1),
       isTrue,
     );
     expect(
@@ -414,12 +409,7 @@ void main() {
     await tester.tap(find.text('信任并连接'));
     await tester.pump();
     transport.emit(
-      _event(
-        'connected',
-        peerName: 'H.264 主机',
-        sasCode: '112233',
-        video: true,
-      ),
+      _event('connected', peerName: 'H.264 主机', sasCode: '112233', video: true),
     );
     await tester.pump();
     expect(find.text('P2P 直连'), findsOneWidget);
@@ -492,12 +482,7 @@ void main() {
     await tester.tap(find.text('信任并连接'));
     await tester.pump();
     transport.emit(
-      _event(
-        'connected',
-        peerName: 'H.264 主机',
-        sasCode: '112233',
-        video: true,
-      ),
+      _event('connected', peerName: 'H.264 主机', sasCode: '112233', video: true),
     );
     await tester.pump();
 
@@ -594,9 +579,7 @@ void main() {
     await _openDirectConfirm(tester, state);
     await tester.tap(find.text('信任并连接'));
     await tester.pump();
-    transport.emit(
-      _event('connected', peerName: 'H.264 主机', video: true),
-    );
+    transport.emit(_event('connected', peerName: 'H.264 主机', video: true));
     await tester.pump();
     final rgba = Uint8List.fromList([255, 0, 0, 255, 255, 0, 0, 255]);
     transport.latestFrame = FfiFrame(
@@ -698,12 +681,20 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
-test('IP/域名 + 连接码校验', () {
+  test('IP/域名 + 连接码校验', () {
     expect(AppState.validateConnectCode(''), contains('请输入连接码'));
     expect(AppState.validateConnectCode('12345'), contains('6 位数字'));
     expect(AppState.validateConnectCode('12ab56'), contains('6 位数字'));
     expect(AppState.validateConnectCode('123456'), isNull);
     expect(AppState.validateConnectCode(' 654321 '), isNull);
+    final permanent = 'MZP1.${'A' * 100}';
+    expect(AppState.validateConnectCode(permanent), isNull);
+    expect(AppState.validateConnectCode(' $permanent '), isNull);
+    expect(AppState.validateConnectCode('MZP1.short'), contains('永久连接码格式无效'));
+    expect(
+      AppState.validateConnectCode('MZP1.${'A' * 600}'),
+      contains('永久连接码格式无效'),
+    );
   });
 
   testWidgets('IP + 连接码：通过局域网 ws 地址启动真实 FFI 会话与平台纹理', (tester) async {
@@ -849,7 +840,6 @@ test('IP/域名 + 连接码校验', () {
     expect(find.textContaining('设备码模式'), findsNothing);
   });
 
-  
   test('键盘映射支持扩展功能键、小键盘、锁定键与 Unicode 字符', () {
     int? sym(LogicalKeyboardKey key, {String? character}) =>
         keysymForKeyboardEvent(
@@ -1175,9 +1165,7 @@ test('IP/域名 + 连接码校验', () {
     expect(state.reconnectAttempt, 1);
     await tester.pump(const Duration(milliseconds: 500));
     expect(transport.connectCount, 3);
-    transport.emit(
-      _event('error', label: '连接失败: connection refused'),
-    );
+    transport.emit(_event('error', label: '连接失败: connection refused'));
     transport.emit(_event('closed', label: '连接失败'));
     await tester.pump();
     expect(state.reconnecting, isTrue);
@@ -1186,9 +1174,7 @@ test('IP/域名 + 连接码校验', () {
 
     await tester.pump(const Duration(milliseconds: 500));
     expect(transport.connectCount, 4);
-    transport.emit(
-      _event('error', label: '连接失败: connection refused'),
-    );
+    transport.emit(_event('error', label: '连接失败: connection refused'));
     transport.emit(_event('closed', label: '连接失败'));
     await tester.pump();
     expect(state.reconnectAttempt, 3);
@@ -1330,10 +1316,7 @@ test('IP/域名 + 连接码校验', () {
     localClipboard = '重新开启后的本地文本';
     await tester.pump(const Duration(milliseconds: 700));
     await tester.pump();
-    expect(transport.clipboards, [
-      '来自主控的复制内容',
-      '重新开启后的本地文本',
-    ]);
+    expect(transport.clipboards, ['来自主控的复制内容', '重新开启后的本地文本']);
 
     await tester.tap(find.text('断开').first);
     await tester.pump();
@@ -1383,10 +1366,7 @@ test('IP/域名 + 连接码校验', () {
     );
     await tester.pump();
     expect(find.text('发送中 50%'), findsOneWidget);
-    expect(
-      find.textContaining('已发送 4.0 MB / 8.0 MB · 64 个分块'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('已发送 4.0 MB / 8.0 MB · 64 个分块'), findsOneWidget);
     final progressBar = tester.widget<LinearProgressIndicator>(
       find.byType(LinearProgressIndicator),
     );

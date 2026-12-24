@@ -85,8 +85,8 @@ apps/android/
 ## 连接 Windows 被控端
 
 1. 在 Windows 上启动被控端：
-   - 明文/局域网 PoC：`cargo run -p mz-host --release -- --bind 0.0.0.0:8080 --password 123456`
-   - 直连 WSS（推荐，TLS + TOFU）：`cargo run -p mz-host --release -- --direct --password 123456 --tls-cert-dir <证书目录> --tls-san pc.example.com`（需交互式桌面；首次会生成并持久化自签名证书、尝试添加防火墙规则，终端打印 `wss://<主机IP>:8443/ws` 与「证书指纹 (SHA-256)」）。
+   - 明文/局域网 PoC：`cargo run -p mz-host --release -- --bind 0.0.0.0:8080`（不指定 `--permanent-code` 时自动生成 `MZP1.` 加密永久连接码）
+   - 直连 WSS（推荐，TLS + TOFU）：`cargo run -p mz-host --release -- --direct --tls-cert-dir <证书目录> --tls-san pc.example.com`（需交互式桌面；首次会生成并持久化自签名证书、尝试添加防火墙规则，终端打印 `wss://<主机IP>:8443/ws` 与「证书指纹 (SHA-256)」）。
 2. 安装并打开 Android APK，在首页填写：
    - 主机地址：`ws://<Windows 局域网 IP>:8080/ws`，或直连模式 `wss://<域名或 IP>:8443/ws`
    - 设备码：默认 `MZ-8F3K-2Q`（或被控端 `--device-id` 指定值）
