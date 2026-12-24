@@ -74,7 +74,7 @@ add_custom_target(mz_ffi_build ALL
           "-DMZ_WORKSPACE_DIR=${MZ_WORKSPACE_DIR}"
           "-DMZ_FFI_TARGET_DIR=${MZ_FFI_TARGET_DIR}"
           "-DMZ_CARGO_EXECUTABLE=${CARGO_EXECUTABLE}"
-          "-DMZ_FFI_OUTPUT_DIR=$<TARGET_FILE_DIR:${BINARY_NAME}>"
+          "-DMZ_FFI_OUTPUT_DIR=${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/mz_ffi_build.cmake"
   COMMENT "构建并复制 Rust FFI 动态库 mz_ffi（mz_ffi.dll）"
   VERBATIM)
