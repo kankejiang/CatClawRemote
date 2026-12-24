@@ -337,6 +337,16 @@ impl HostRuntime {
                 }
             },
         };
+        if mz_core::connection_code::is_valid_permanent_code(&config.password) {
+            if let Err(err) = mz_core::connection_code::validate_permanent_code(
+                &identity,
+                &config.device_id,
+                &config.password,
+            ) {
+                gateway_task.abort();
+                return Err(err.context("永久连接码校验失败（需由当前设备身份生成并与设备码一致）"));
+            }
+        }
         let pairing = match config.pairing.clone() {
             Some(store) => store,
             None => match PairingStore::open(default_pairing_path()) {

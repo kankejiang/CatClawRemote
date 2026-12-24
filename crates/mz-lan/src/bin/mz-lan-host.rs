@@ -2,7 +2,11 @@
 
 use anyhow::{bail, Context, Result};
 use mz_acme::{ensure_certificate, run_renewal_loop, AcmeConfig};
-use mz_core::identity::DeviceIdentity;
+use mz_core::connection_code::{
+    default_permanent_code_path, is_valid_permanent_code, load_or_create_permanent_code,
+};
+use mz_core::host_state::{now_unix_ms, publish_host_state, HostRuntimeState, HOST_STATE_VERSION};
+use mz_core::identity::{default_identity_path, DeviceIdentity};
 use mz_core::pairing::PairingStore;
 use mz_lan::{HostConfig, HostHandle};
 use std::sync::Arc;
@@ -38,7 +42,7 @@ async fn main() -> Result<()> {
         match arg.as_str() {
             "--bind" => bind = next("--bind")?,
             "--device-id" => device_id = next("--device-id")?,
-            "--password" => password = Some(next("--password")?),
+            "--permanent-code" | "--password" => password = Some(next("--permanent-code")?),
             "--name" => name = next("--name")?,
             "--direct" => {
                 if direct_bind.is_none() {
@@ -58,8 +62,9 @@ async fn main() -> Result<()> {
             "--auto-accept" => auto_accept = true,
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-lan-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--auto-accept] [--device-id MZ-LAN] [--password 123456] [--name 名称]"
+                    "用法: mz-lan-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--auto-accept] [--device-id MZ-LAN] [--permanent-code MZP1....] [--name 名称]"
                 );
+                println!("默认生成并持久化 MZP1. 开头的加密永久连接码（包含设备信息），启动时另生成 6 位临时连接码。");
                 println!("默认对每个主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--acme-config 在直连模式下通过 ACME HTTP-01 自动申请/续期证书（见 crates/mz-acme/README.md）；无 ACME 时使用自签证书 + 指纹固定。");
                 return Ok(());
@@ -67,23 +72,29 @@ async fn main() -> Result<()> {
             other => bail!("未知参数: {other}（使用 --help 查看用法）"),
         }
     }
+    let identity = match identity_path {
+        Some(path) => {
+            Arc::new(DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?)
+        }
+        None => Arc::new(
+            DeviceIdentity::load_or_create(&default_identity_path())
+                .context("加载或创建被控端设备身份失败")?,
+        ),
+    };
     let password = match password {
         Some(code) => {
-            if !mz_core::connection_code::is_valid_connection_code(&code) {
-                bail!("永久连接码必须为 6 位数字");
+            if !is_valid_permanent_code(&code) {
+                bail!("--permanent-code 需要 MZP1. 开头的加密永久连接码（不指定时自动生成）");
             }
             code
         }
-        None => mz_core::connection_code::load_or_create_permanent_code(
-            &mz_core::connection_code::default_permanent_code_path(),
+        None => load_or_create_permanent_code(
+            &default_permanent_code_path(),
+            &identity,
+            &device_id,
+            &name,
         )
         .context("准备永久连接码失败")?,
-    };
-    let identity = match identity_path {
-        Some(path) => Some(Arc::new(
-            DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?,
-        )),
-        None => None,
     };
     let pairing = match pairing_path {
         Some(path) => Some(PairingStore::open(path).context("加载被控端配对记录失败")?),
@@ -95,7 +106,7 @@ async fn main() -> Result<()> {
         password,
         name,
         platform: mz_core::Platform::Windows,
-        identity,
+        identity: Some(identity),
         pairing,
         require_confirmation: !auto_accept,
     };
@@ -133,6 +144,25 @@ async fn main() -> Result<()> {
             bail!("--acme-config 需要与 --direct 或 --direct-bind 一起使用");
         }
         HostHandle::start(config).await?
+    };
+    let _host_state_guard = match publish_host_state(&HostRuntimeState {
+        version: HOST_STATE_VERSION,
+        pid: std::process::id(),
+        device_id: handle.info.device_id.clone(),
+        name: "局域网被控端".to_string(),
+        platform: std::env::consts::OS.to_string(),
+        lan_ws_url: handle.info.lan_ws_url.clone(),
+        direct_ws_url: handle.info.direct_ws_url.clone(),
+        tls_fingerprint: handle.info.tls_fingerprint.clone(),
+        permanent_code: handle.info.password.clone(),
+        temporary_code: handle.info.temporary_code.clone(),
+        started_at_ms: now_unix_ms(),
+    }) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            eprintln!("发布本机被控状态失败（桌面端将无法读取连接码）: {err:#}");
+            None
+        }
     };
 
     println!("猫爪远程 · 局域网直连 PoC（主机）");

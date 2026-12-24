@@ -195,6 +195,20 @@ impl DeviceIdentity {
         let fingerprint = extract_dtls_fingerprint(sdp)?;
         self.sign_dtls_fingerprint(session_id, kind, &fingerprint)
     }
+
+    /// 从设备身份种子派生用途隔离的 32 字节对称密钥（`SHA-256(context || 0x00 || seed)`）。
+    ///
+    /// 仅限本机被控端使用，不得暴露种子或派生结果（例如用于加密永久连接码）。
+    pub(crate) fn derive_secret_key(&self, context: &[u8]) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(context);
+        hasher.update([0u8]);
+        hasher.update(self.seed);
+        let digest = hasher.finalize();
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&digest);
+        key
+    }
 }
 
 /// 计算 Base64 公钥的短标识（SHA-256 前 8 字节十六进制），用于日志审计对端身份。

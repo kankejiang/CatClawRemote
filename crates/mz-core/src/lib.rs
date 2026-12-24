@@ -10,6 +10,7 @@ use std::fmt;
 pub mod audio;
 pub mod connection_code;
 pub mod file;
+pub mod host_state;
 pub mod identity;
 pub mod image;
 pub mod pairing;

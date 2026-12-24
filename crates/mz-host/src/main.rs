@@ -70,9 +70,13 @@ async fn main() -> anyhow::Result<()> {
     use anyhow::{bail, Context};
     use mz_acme::{ensure_certificate, run_renewal_loop, AcmeConfig};
     use mz_core::connection_code::{
-        default_permanent_code_path, is_valid_connection_code, load_or_create_permanent_code,
+        default_permanent_code_path, generate_permanent_code, is_valid_permanent_code,
+        load_or_create_permanent_code, validate_permanent_code,
     };
-    use mz_core::identity::DeviceIdentity;
+    use mz_core::host_state::{
+        now_unix_ms, publish_host_state, HostRuntimeState, HOST_STATE_VERSION,
+    };
+    use mz_core::identity::{default_identity_path, DeviceIdentity};
     use mz_core::pairing::PairingStore;
     use mz_ddns::{default_secret_store, run_loop, DdnsConfig, DdnsUpdater};
     use mz_win_core::{
@@ -129,8 +133,8 @@ async fn main() -> anyhow::Result<()> {
             }
             "--permanent-code" | "--password" => {
                 let value = next("--permanent-code")?;
-                if !is_valid_connection_code(&value) {
-                    bail!("永久连接码必须为 6 位数字");
+                if !is_valid_permanent_code(&value) {
+                    bail!("--permanent-code 需要 MZP1. 开头的加密永久连接码（不指定时自动生成）");
                 }
                 password = Some(value);
             }
@@ -233,7 +237,7 @@ async fn main() -> anyhow::Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--auto-accept] [--device-id MZ-WIN-8F3K] [--permanent-code 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
+                    "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--auto-accept] [--device-id MZ-WIN-8F3K] [--permanent-code MZP1....] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
                 );
                 println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
@@ -289,8 +293,23 @@ async fn main() -> anyhow::Result<()> {
                 "Windows 服务在后台运行且无终端交互确认界面，请显式添加 --auto-accept（仅受信环境）"
             );
         }
+        let identity = match identity_path.as_ref() {
+            Some(path) => {
+                DeviceIdentity::load_or_create(path).context("加载或创建被控端设备身份失败")?
+            }
+            None => DeviceIdentity::load_or_create(&default_identity_path())
+                .context("加载或创建被控端设备身份失败")?,
+        };
         let generated_password = password.is_none();
-        let password = password.unwrap_or_else(mz_core::connection_code::generate_connection_code);
+        let password = match password {
+            Some(code) => {
+                validate_permanent_code(&identity, &options.device_id, &code)
+                    .context("校验 --permanent-code 失败")?;
+                code
+            }
+            None => generate_permanent_code(&identity, &options.device_id, &options.name)
+                .context("生成加密永久连接码失败")?,
+        };
         let config_path =
             service_config_path.unwrap_or_else(mz_win_core::service::default_service_config_path);
         let config = mz_win_core::service::ServiceConfig::new(agent_args, &password)
@@ -375,10 +394,26 @@ async fn main() -> anyhow::Result<()> {
         std::env::remove_var(mz_win_core::service::SERVICE_PASSWORD_ENV);
         password = Some(env_password);
     }
+    let identity = match identity_path {
+        Some(path) => {
+            DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?
+        }
+        None => DeviceIdentity::load_or_create(&default_identity_path())
+            .context("加载或创建被控端设备身份失败")?,
+    };
     options.password = match password {
-        Some(code) => code,
-        None => load_or_create_permanent_code(&default_permanent_code_path())
-            .context("准备永久连接码失败")?,
+        Some(code) => {
+            validate_permanent_code(&identity, &options.device_id, &code)
+                .context("校验永久连接码失败")?;
+            code
+        }
+        None => load_or_create_permanent_code(
+            &default_permanent_code_path(),
+            &identity,
+            &options.device_id,
+            &options.name,
+        )
+        .context("准备永久连接码失败")?,
     };
     if let Some(bind) = direct_bind {
         options.direct = Some(DirectHostTlsOptions {
@@ -387,11 +422,7 @@ async fn main() -> anyhow::Result<()> {
             extra_sans: tls_sans,
         });
     }
-    if let Some(path) = identity_path {
-        let identity =
-            DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?;
-        options.identity = Some(Arc::new(identity));
-    }
+    options.identity = Some(Arc::new(identity));
     if let Some(path) = pairing_path {
         options.pairing = Some(PairingStore::open(path).context("加载被控端配对记录失败")?);
     }
@@ -434,6 +465,25 @@ async fn main() -> anyhow::Result<()> {
         acme_task = Some((task, cancel_tx));
     }
     let info = &handle.info;
+    let _host_state_guard = match publish_host_state(&HostRuntimeState {
+        version: HOST_STATE_VERSION,
+        pid: std::process::id(),
+        device_id: info.device_id.clone(),
+        name: options.name.clone(),
+        platform: "windows".to_string(),
+        lan_ws_url: info.lan_ws_url.clone(),
+        direct_ws_url: info.direct_ws_url.clone(),
+        tls_fingerprint: info.tls_fingerprint.clone(),
+        permanent_code: info.password.clone(),
+        temporary_code: info.temporary_code.clone(),
+        started_at_ms: now_unix_ms(),
+    }) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            eprintln!("发布本机被控状态失败（桌面端将无法读取连接码）: {err:#}");
+            None
+        }
+    };
     if !agent_mode {
         println!("猫爪远程 · Windows 被控端（WGC/GDI + H.264 + SendInput，局域网直连）");
         println!("目标显示器: {}", selected_monitor.summary());

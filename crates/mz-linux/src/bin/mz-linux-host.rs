@@ -5,9 +5,10 @@
 
 use anyhow::{bail, Context, Result};
 use mz_core::connection_code::{
-    default_permanent_code_path, is_valid_connection_code, load_or_create_permanent_code,
+    default_permanent_code_path, is_valid_permanent_code, load_or_create_permanent_code,
 };
-use mz_core::identity::DeviceIdentity;
+use mz_core::host_state::{now_unix_ms, publish_host_state, HostRuntimeState, HOST_STATE_VERSION};
+use mz_core::identity::{default_identity_path, DeviceIdentity};
 use mz_core::pairing::PairingStore;
 use mz_ddns::{default_secret_store, run_loop, DdnsConfig, DdnsUpdater};
 use mz_linux::{LinuxHostHandle, LinuxHostOptions};
@@ -44,8 +45,8 @@ async fn main() -> Result<()> {
             "--device-id" => options.device_id = next("--device-id")?,
             "--permanent-code" | "--password" => {
                 let value = next("--permanent-code")?;
-                if !is_valid_connection_code(&value) {
-                    bail!("永久连接码必须为 6 位数字");
+                if !is_valid_permanent_code(&value) {
+                    bail!("--permanent-code 需要 MZP1. 开头的加密永久连接码（不指定时自动生成）");
                 }
                 password = Some(value);
             }
@@ -74,14 +75,14 @@ async fn main() -> Result<()> {
             "--auto-accept" => options.require_confirmation = false,
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--permanent-code 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--auto-accept]"
+                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--permanent-code MZP1....] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--auto-accept]"
                 );
                 println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--file-dir 启用文件接收（64KB 分块 + SHA-256 校验 + 断点续传，收齐后原子重命名到该目录）。");
                 println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
                 println!("--privacy-screen 会话期间在本地 X11 屏幕显示全屏黑屏（主控端仍可看到黑色画面并正常操作，会话结束自动关闭）。");
                 println!("--direct 启用直连 WSS 网关（TLS 自签证书 + SHA-256 指纹固定，默认 0.0.0.0:8443）；主控端使用域名/IP 直连并核对终端显示的指纹。");
-                println!("--permanent-code 指定永久连接码（6 位数字，可重复使用；未指定时自动生成并保存到本机，重启保持不变）。");
+                println!("--permanent-code 指定永久连接码（MZP1. 开头的加密长令牌，可重复使用；未指定时自动生成并保存到本机，重启保持不变）。");
                 println!("每台被控端同时显示永久连接码和临时连接码；临时连接码仅可使用一次，本次会话结束后失效，重启被控端生成新码。");
                 println!("--ddns-config 启用 DDNS 后台更新（Cloudflare / DuckDNS / RFC 2136；见 crates/mz-ddns/README.md）。");
                 println!("需要 X11/Xorg 会话（DISPLAY 可用）与 XTEST 扩展。");
@@ -91,27 +92,54 @@ async fn main() -> Result<()> {
             other => bail!("未知参数: {other}（使用 --help 查看用法）"),
         }
     }
+    let identity = match identity_path {
+        Some(path) => {
+            DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?
+        }
+        None => DeviceIdentity::load_or_create(&default_identity_path())
+            .context("加载或创建被控端设备身份失败")?,
+    };
     options.password = match password {
         Some(code) => code,
-        None => load_or_create_permanent_code(&default_permanent_code_path())
-            .context("准备永久连接码失败")?,
+        None => load_or_create_permanent_code(
+            &default_permanent_code_path(),
+            &identity,
+            &options.device_id,
+            &options.name,
+        )
+        .context("准备永久连接码失败")?,
     };
     options.direct_bind = direct_bind;
     options.tls_cert_dir = tls_cert_dir;
     options.tls_extra_sans = tls_sans;
     options.file_transfer_dir = file_dir;
     options.file_confirm = file_confirm_override.unwrap_or(options.require_confirmation);
-    if let Some(path) = identity_path {
-        let identity =
-            DeviceIdentity::load_or_create(&path).context("加载或创建被控端设备身份失败")?;
-        options.identity = Some(Arc::new(identity));
-    }
+    options.identity = Some(Arc::new(identity));
     if let Some(path) = pairing_path {
         options.pairing = Some(PairingStore::open(path).context("加载被控端配对记录失败")?);
     }
 
     let handle = LinuxHostHandle::start(options.clone()).await?;
     let info = &handle.info;
+    let _host_state_guard = match publish_host_state(&HostRuntimeState {
+        version: HOST_STATE_VERSION,
+        pid: std::process::id(),
+        device_id: info.device_id.clone(),
+        name: options.name.clone(),
+        platform: "linux".to_string(),
+        lan_ws_url: info.lan_ws_url.clone(),
+        direct_ws_url: info.direct_ws_url.clone(),
+        tls_fingerprint: info.tls_fingerprint.clone(),
+        permanent_code: info.password.clone(),
+        temporary_code: info.temporary_code.clone(),
+        started_at_ms: now_unix_ms(),
+    }) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            eprintln!("发布本机被控状态失败（桌面端将无法读取连接码）: {err:#}");
+            None
+        }
+    };
     println!("猫爪远程 · Linux 被控端（X11，局域网直连）");
     match &info.tls_fingerprint {
         Some(fingerprint) => {
