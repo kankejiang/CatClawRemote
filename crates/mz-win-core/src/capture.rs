@@ -40,6 +40,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ, SRCCOPY,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+};
 /// 已初始化的屏幕捕获上下文（默认主显示器，可通过 [`WindowsScreen::new_for_monitor`] 选择）。
 ///
 /// 优先使用 Windows.Graphics.Capture（WGC + D3D11，独立捕获线程），初始化失败时回退 GDI。
@@ -652,6 +655,9 @@ impl GdiCapture {
             if ok == 0 {
                 bail!("BitBlt 截屏失败");
             }
+            // BitBlt 不包含硬件光标；把 Windows 当前光标（真实箭头/形状）合成到捕获位图上。
+            // WGC 路径已通过 SetIsCursorCaptureEnabled(true) 让系统捕获光标。
+            draw_cursor_into_dc(self.mem_dc, self.origin_x, self.origin_y, width, height);
             // GetDIBits 要求位图未选入设备上下文。
             SelectObject(self.mem_dc, self.old_obj);
             let lines = GetDIBits(
@@ -676,6 +682,51 @@ impl GdiCapture {
             rgb.extend_from_slice(&[px[2], px[1], px[0]]);
         }
         RgbImage::new(self.width, self.height, rgb)
+    }
+}
+
+/// 把当前 Windows 光标按热点位置绘制到 GDI 捕获位图对应的内存 DC 上。
+///
+/// BitBlt 不会包含硬件光标；不绘制时远端画面虽在移动鼠标却看不到箭头。
+/// 只在光标位于本显示器范围内时绘制，并释放 GetIconInfo 返回的掩码/颜色位图。
+fn draw_cursor_into_dc(mem_dc: HDC, origin_x: i32, origin_y: i32, width: i32, height: i32) {
+    let mut cursor = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetCursorInfo(&mut cursor) } == 0
+        || cursor.flags & CURSOR_SHOWING == 0
+        || cursor.hCursor.is_null()
+    {
+        return;
+    }
+    let x = cursor.ptScreenPos.x - origin_x;
+    let y = cursor.ptScreenPos.y - origin_y;
+    if x < 0 || y < 0 || x >= width || y >= height {
+        return;
+    }
+    let mut info = ICONINFO::default();
+    if unsafe { GetIconInfo(cursor.hCursor, &mut info) } == 0 {
+        return;
+    }
+    unsafe {
+        DrawIconEx(
+            mem_dc,
+            x - info.xHotspot as i32,
+            y - info.yHotspot as i32,
+            cursor.hCursor,
+            0,
+            0,
+            0,
+            null_mut(),
+            DI_NORMAL,
+        );
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask);
+        }
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor);
+        }
     }
 }
 

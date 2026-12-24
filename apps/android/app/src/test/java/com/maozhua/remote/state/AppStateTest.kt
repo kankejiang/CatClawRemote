@@ -217,4 +217,72 @@ class AppStateTest {
         assertTrue(state.pairedHosts.isEmpty())
         assertEquals("已移除配对记录，下次连接需重新核对 SAS", state.toast?.text)
     }
+
+    @Test
+    fun inputMode_defaultsToMouse_andSelectTouchCancelsDragAndShowsToast() {
+        val state = AppState()
+        assertEquals(InputMode.Mouse, state.inputMode)
+        state.dragActive = true
+        state.selectInputMode(InputMode.Touch)
+        assertEquals(InputMode.Touch, state.inputMode)
+        assertFalse(state.dragActive)
+        assertTrue(state.toast?.text?.contains("触屏模式") == true)
+
+        state.selectInputMode(InputMode.Mouse)
+        assertEquals(InputMode.Mouse, state.inputMode)
+        assertTrue(state.toast?.text?.contains("鼠标模式") == true)
+    }
+
+    @Test
+    fun touchInput_tracksDownMoveUpAndIgnoresEventsOutsideAContact() {
+        val state = AppState()
+        state.sendTouchMove(0.9f, 0.9f)
+        assertEquals(0.5f, state.cursorX, 0.0001f)
+        state.sendTouchDown(-1f, 2f)
+        assertEquals(0f, state.cursorX, 0.0001f)
+        assertEquals(1f, state.cursorY, 0.0001f)
+        state.sendTouchMove(0.25f, 0.75f)
+        assertEquals(0.25f, state.cursorX, 0.0001f)
+        assertEquals(0.75f, state.cursorY, 0.0001f)
+        state.sendTouchUp(0.6f, 0.4f)
+        assertEquals(0.6f, state.cursorX, 0.0001f)
+        assertEquals(0.4f, state.cursorY, 0.0001f)
+        // 已抬起后忽略移动，避免重复触点悬空。
+        state.sendTouchMove(0.1f, 0.1f)
+        assertEquals(0.6f, state.cursorX, 0.0001f)
+        assertEquals(0.4f, state.cursorY, 0.0001f)
+    }
+
+    @Test
+    fun touchpadMove_changesCursorRelativelyAndClampsToScreen() {
+        val state = AppState()
+        state.moveCursorBy(0.05f, 0f)
+        val first = state.cursorX
+        assertTrue(first > 0.5f)
+        assertEquals(0.5f, state.cursorY, 0.0001f)
+        state.moveCursorBy(0.05f, 0f)
+        assertTrue(state.cursorX > first)
+        state.moveCursorBy(50f, 50f)
+        assertEquals(1f, state.cursorX, 0.0001f)
+        assertEquals(1f, state.cursorY, 0.0001f)
+        state.moveCursorBy(-99f, -99f)
+        assertEquals(0f, state.cursorX, 0.0001f)
+        assertEquals(0f, state.cursorY, 0.0001f)
+    }
+
+    @Test
+    fun touchpadDrag_pressesAtCurrentCursorWithoutJumpingAndReleases() {
+        val state = AppState()
+        state.moveCursorBy(0.1f, 0.1f)
+        val x = state.cursorX
+        val y = state.cursorY
+        state.beginDragAtCursor()
+        assertTrue(state.dragActive)
+        assertEquals(x, state.cursorX, 0.0001f)
+        assertEquals(y, state.cursorY, 0.0001f)
+        state.moveCursorBy(0.02f, 0f)
+        assertTrue(state.cursorX > x)
+        state.endDrag()
+        assertFalse(state.dragActive)
+    }
 }

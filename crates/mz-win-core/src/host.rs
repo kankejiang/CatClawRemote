@@ -579,6 +579,17 @@ async fn handle_session(
                         let (width, height) = screen.size();
                         let hello = ControlMessage::Hello { width, height }.to_json()?;
                         dc.send_text(&hello).await.context("发送 hello 失败")?;
+                        if let Some((cursor_x, cursor_y)) = input.normalized_cursor_position() {
+                            let cursor = serde_json::json!({
+                                "t": "cursor",
+                                "x": cursor_x,
+                                "y": cursor_y,
+                            })
+                            .to_string();
+                            if let Err(err) = dc.send_text(&cursor).await {
+                                tracing::debug!(%err, "发送初始光标位置失败");
+                            }
+                        }
                         if options.audio && audio_task.is_none() {
                             if let Some(sender) = audio_sender.clone() {
                                 let (cancel_tx, cancel_rx) = watch::channel(false);

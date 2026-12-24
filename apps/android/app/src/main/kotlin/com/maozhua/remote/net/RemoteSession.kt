@@ -77,6 +77,8 @@ class RemoteSession(
         fun onVideoStats(fps: Float, kbps: Int)
         fun onRtt(rttMs: Int)
         fun onClipboard(text: String)
+        /** 被控端在会话开始时上报的真实 Windows 光标位置（归一化 0–1），供触控板相对移动从当前位置继续。 */
+        fun onCursorPosition(x: Float, y: Float) {}
         fun onClosed(reason: String)
         fun onError(message: String)
         /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
@@ -268,6 +270,22 @@ class RemoteSession(
             .put("k", "wheel")
             .put("dx", dx)
             .put("dy", dy)
+        sendInput(event)
+    }
+
+    /**
+     * 触屏模式：发送 Windows 触摸事件。
+     *
+     * id 为触点编号 0–9（当前仅使用 0）；phase 为 down/move/up/cancel。
+     * 坐标与被控屏幕归一化为 0–1，与鼠标事件使用同一坐标系。
+     */
+    fun sendTouch(id: Int, phase: String, x: Float, y: Float) {
+        val event = JSONObject()
+            .put("k", "touch")
+            .put("id", id)
+            .put("phase", phase)
+            .put("x", x.coerceIn(0f, 1f).toDouble())
+            .put("y", y.coerceIn(0f, 1f).toDouble())
         sendInput(event)
     }
 
@@ -644,6 +662,17 @@ class RemoteSession(
                 if (text.isNotEmpty()) {
                     main.post {
                         if (!stopped.get() && connected.get()) listener.onClipboard(text)
+                    }
+                }
+            }
+            "cursor" -> {
+                val x = json.optDouble("x", Double.NaN).toFloat()
+                val y = json.optDouble("y", Double.NaN).toFloat()
+                if (x.isFinite() && y.isFinite()) {
+                    main.post {
+                        if (!stopped.get() && connected.get()) {
+                            listener.onCursorPosition(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+                        }
                     }
                 }
             }

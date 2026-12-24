@@ -3,8 +3,9 @@
 
 use crate::display::{ensure_process_dpi_awareness, resolve_monitor, MonitorInfo, MonitorSelector};
 use anyhow::{bail, Result};
-use mz_core::stream::InputEvent;
-use windows_sys::Win32::Foundation::POINT;
+use mz_core::stream::{InputEvent, TouchPhase};
+use std::sync::{mpsc, OnceLock};
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
@@ -14,9 +15,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN,
     VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
+use windows_sys::Win32::UI::Input::Pointer::{
+    InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+    POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetCursorPos, GetSystemMetrics, PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION,
+    TOUCH_MASK_PRESSURE,
 };
 
 const VK_F1: u16 = 0x70;
@@ -161,7 +168,47 @@ impl WindowsInput {
                 }
                 send_input(&inputs)
             }
+            InputEvent::Touch { id, phase, x, y } => self.inject_touch(id, phase, x, y),
         }
+    }
+
+    /// 用 Windows `InjectTouchInput` 注入单点触摸（触屏模式）。
+    ///
+    /// `InitializeTouchInjection` 和所有 `InjectTouchInput` 都在同一个专用线程上调用：
+    /// 触摸注入状态与线程绑定，host 的 Tokio 任务在不同 worker 线程间迁移时跨线程调用
+    /// 会让后续 Move/Up 返回 ERROR_INVALID_PARAMETER(87)。初始化失败时本次事件返回错误，
+    /// 后续触摸事件会重试，其他鼠标/键盘输入不受影响。
+    fn inject_touch(&self, id: u8, phase: TouchPhase, x: f64, y: f64) -> Result<()> {
+        if u32::from(id) >= TOUCH_MAX_CONTACTS {
+            bail!("触摸触点编号越界：{id}（允许 0–9）");
+        }
+        if !x.is_finite() || !y.is_finite() {
+            bail!("触摸坐标无效");
+        }
+        let (px, py) = self.pixel_from_normalized(x, y);
+        let sender = touch_injection_worker().map_err(anyhow::Error::msg)?;
+        let (reply, response) = mpsc::sync_channel(1);
+        sender
+            .send(TouchRequest {
+                id,
+                phase,
+                px,
+                py,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("触摸注入线程已退出"))?;
+        match response.recv() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => bail!("{message}"),
+            Err(_) => bail!("触摸注入线程无响应"),
+        }
+    }
+
+    /// 把目标显示器上的归一化坐标映射为该显示器内的物理像素坐标（触摸注入用）。
+    fn pixel_from_normalized(&self, x: f64, y: f64) -> (i32, i32) {
+        let px = self.left as f64 + x.clamp(0.0, 1.0) * (self.width - 1).max(1) as f64;
+        let py = self.top as f64 + y.clamp(0.0, 1.0) * (self.height - 1).max(1) as f64;
+        (px.round() as i32, py.round() as i32)
     }
 
     /// 当前鼠标位置（测试与诊断用）。
@@ -174,9 +221,112 @@ impl WindowsInput {
         Ok((point.x, point.y))
     }
 
+    /// 当前系统光标在目标显示器内的归一化位置；光标不在本显示器范围时返回 None。
+    pub fn normalized_cursor_position(&self) -> Option<(f64, f64)> {
+        let (x, y) = Self::cursor_position().ok()?;
+        if x < self.left
+            || y < self.top
+            || x >= self.left + self.width
+            || y >= self.top + self.height
+        {
+            return None;
+        }
+        Some((
+            (x - self.left) as f64 / (self.width - 1).max(1) as f64,
+            (y - self.top) as f64 / (self.height - 1).max(1) as f64,
+        ))
+    }
+
     #[allow(dead_code)]
     pub fn screen_size(&self) -> (i32, i32) {
         (self.width, self.height)
+    }
+}
+
+const TOUCH_MAX_CONTACTS: u32 = 10;
+
+struct TouchRequest {
+    id: u8,
+    phase: TouchPhase,
+    px: i32,
+    py: i32,
+    reply: mpsc::SyncSender<Result<(), String>>,
+}
+
+/// 专用触摸注入线程：`InitializeTouchInjection` 和后续 `InjectTouchInput` 必须同线程。
+fn touch_injection_worker() -> Result<&'static mpsc::Sender<TouchRequest>, String> {
+    static WORKER: OnceLock<Result<mpsc::Sender<TouchRequest>, String>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<TouchRequest>();
+            let spawned = std::thread::Builder::new()
+                .name("mz-touch-inject".to_string())
+                .spawn(move || {
+                    let initialized = unsafe {
+                        InitializeTouchInjection(TOUCH_MAX_CONTACTS, TOUCH_FEEDBACK_NONE)
+                    };
+                    if initialized == 0 {
+                        let error = std::io::Error::last_os_error();
+                        while let Ok(request) = receiver.recv() {
+                            let _ = request
+                                .reply
+                                .send(Err(format!("InitializeTouchInjection 失败：{error}")));
+                        }
+                        return;
+                    }
+                    while let Ok(request) = receiver.recv() {
+                        let _ = request.reply.send(touch_injection_contact(&request));
+                    }
+                });
+            match spawned {
+                Ok(_) => Ok(sender),
+                Err(error) => Err(format!("启动触摸注入线程失败：{error}")),
+            }
+        })
+        .as_ref()
+        .map_err(|error| (*error).clone())
+}
+
+fn touch_injection_contact(request: &TouchRequest) -> Result<(), String> {
+    let (px, py) = (request.px, request.py);
+    let contact = RECT {
+        left: px - 2,
+        top: py - 2,
+        right: px + 2,
+        bottom: py + 2,
+    };
+    let mut info = POINTER_TOUCH_INFO::default();
+    info.pointerInfo.pointerType = PT_TOUCH;
+    info.pointerInfo.pointerId = u32::from(request.id);
+    info.pointerInfo.pointerFlags = touch_pointer_flags(request.phase);
+    info.pointerInfo.ptPixelLocation = POINT { x: px, y: py };
+    // 与 Microsoft InjectTouchPointerInput 示例一致：同时填写接触范围、方向和压力，
+    // 仅设置 CONTACTAREA 时在 Windows 11 上 InjectTouchInput 会返回 ERROR_INVALID_PARAMETER。
+    info.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
+    info.rcContact = contact;
+    info.rcContactRaw = contact;
+    info.orientation = 90;
+    info.pressure = 32000;
+    let ok = unsafe { InjectTouchInput(1, &info) };
+    if ok == 0 {
+        return Err(format!(
+            "InjectTouchInput 失败（{:?} id={} px={} py={}）：{}",
+            request.phase,
+            request.id,
+            px,
+            py,
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn touch_pointer_flags(phase: TouchPhase) -> u32 {
+    match phase {
+        TouchPhase::Down => POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        TouchPhase::Move => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        TouchPhase::Up => POINTER_FLAG_UP,
+        TouchPhase::Cancel => POINTER_FLAG_UP | POINTER_FLAG_CANCELED,
     }
 }
 
@@ -490,5 +640,41 @@ mod tests {
         );
         assert_eq!(mouse_button_flags(0, true), None);
         assert_eq!(mouse_button_flags(9, false), None);
+    }
+
+    #[test]
+    fn touch_input_maps_phases_and_monitor_pixels() {
+        assert_eq!(
+            touch_pointer_flags(TouchPhase::Down),
+            POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
+        );
+        assert_eq!(
+            touch_pointer_flags(TouchPhase::Move),
+            POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
+        );
+        assert_eq!(touch_pointer_flags(TouchPhase::Up), POINTER_FLAG_UP);
+        assert_eq!(
+            touch_pointer_flags(TouchPhase::Cancel),
+            POINTER_FLAG_UP | POINTER_FLAG_CANCELED
+        );
+
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        assert_eq!(
+            input.pixel_from_normalized(0.0, 0.0),
+            (input.left, input.top)
+        );
+        assert_eq!(
+            input.pixel_from_normalized(1.0, 1.0),
+            (input.left + input.width - 1, input.top + input.height - 1)
+        );
+        let err = input
+            .apply_input(&InputEvent::Touch {
+                id: 10,
+                phase: TouchPhase::Down,
+                x: 0.5,
+                y: 0.5,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("越界"), "{err}");
     }
 }

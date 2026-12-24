@@ -34,6 +34,14 @@ import org.webrtc.VideoTrack
 enum class MzScreen { Home, Devices, Settings, Connecting, Session }
 
 /** 远程会话输入模式。 */
+enum class InputMode(val label: String) {
+    /** 鼠标模式：触控手势映射为 Windows 鼠标点击/拖拽/右键/滚轮。 */
+    Mouse("鼠标"),
+
+    /** 触屏模式：单指直接以 Windows 触摸事件（InjectTouchInput）注入。 */
+    Touch("触屏"),
+}
+
 data class ToastMsg(val id: Long, val text: String)
 
 /** 画质档位对应的被控端串流参数。 */
@@ -46,9 +54,11 @@ data class StreamPreset(
 )
 
 fun streamPreset(key: String): StreamPreset = when (key) {
-    "hd" -> StreamPreset("hd", "高清", width = 1600, jpegQuality = 78, fps = 12)
-    "smooth" -> StreamPreset("smooth", "流畅", width = 960, jpegQuality = 50, fps = 8)
-    else -> StreamPreset("auto", "自动", width = 1280, jpegQuality = 65, fps = 10)
+    // 被控端以 2560×1080 为例：此前“自动”只有 1280 宽（半分辨率），手机上放大后发糊。
+    // 现在自动/高清分别给出 1600/2560 宽，流畅档保留低带宽回退；HUD 可实时切换。
+    "hd" -> StreamPreset("hd", "高清", width = 2560, jpegQuality = 92, fps = 15)
+    "smooth" -> StreamPreset("smooth", "流畅", width = 1280, jpegQuality = 65, fps = 10)
+    else -> StreamPreset("auto", "自动", width = 1600, jpegQuality = 80, fps = 12)
 }
 
 /** 直连 WSS 首次连接 / 指纹变化时展示的证书确认弹层状态。 */
@@ -174,12 +184,14 @@ class AppState(
     var connectingStep by mutableStateOf(0)
     var keyboardVisible by mutableStateOf(false)
     var dragActive by mutableStateOf(false)
+    var inputMode by mutableStateOf(InputMode.Mouse)
+    private var touchDown = false
     val mods = mutableStateListOf<String>()
     var cursorX by mutableStateOf(0.5f)
     var cursorY by mutableStateOf(0.5f)
 
     // 设置
-    var quality by mutableStateOf("auto")
+    var quality by mutableStateOf("hd")
     var keepAwake by mutableStateOf(true)
 
     // Toast（单条展示，2.2 秒自动消失）
@@ -256,6 +268,7 @@ class AppState(
         bitrateKbps = 0
         rttMs = 0
         dragActive = false
+        touchDown = false
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -424,6 +437,7 @@ class AppState(
             rttMs = 0
             shiftOn = false
             dragActive = false
+            touchDown = false
             mods.clear()
             zoom = 1f
             panX = 0f
@@ -498,6 +512,12 @@ class AppState(
                 applyRemoteClipboard(text)
             }
 
+            override fun onCursorPosition(x: Float, y: Float) {
+                if (session !== created) return
+                cursorX = x.coerceIn(0f, 1f)
+                cursorY = y.coerceIn(0f, 1f)
+            }
+
             override fun onClosed(reason: String) {
                 if (session !== created) return
                 handleDrop(created, reason, wasConnected || isReconnect)
@@ -548,6 +568,7 @@ class AppState(
         bitrateKbps = 0
         rttMs = 0
         dragActive = false
+        touchDown = false
         mods.clear()
         shiftOn = false
         stopClipboardWatch()
@@ -591,6 +612,7 @@ class AppState(
         bitrateKbps = 0
         rttMs = 0
         dragActive = false
+        touchDown = false
         screen = MzScreen.Home
         keyboardVisible = false
         mods.clear()
@@ -781,6 +803,10 @@ class AppState(
     fun disconnect() {
         val name = deviceName
         val active = session
+        if (touchDown) {
+            active?.sendTouch(0, "cancel", cursorX, cursorY)
+            touchDown = false
+        }
         session = null
         pairingDialog = null
         active?.disconnect()
@@ -808,6 +834,10 @@ class AppState(
     /** 会话左上角返回：断开并回到连接页，不弹断开提示。 */
     fun backToHome() {
         val active = session
+        if (touchDown) {
+            active?.sendTouch(0, "cancel", cursorX, cursorY)
+            touchDown = false
+        }
         session = null
         pairingDialog = null
         active?.disconnect()
@@ -892,11 +922,90 @@ class AppState(
         session?.sendMouseMove(nx, ny)
     }
 
+    /**
+     * 鼠标模式（触控板）：按相对位移移动光标，不把手指位置直接映射成绝对坐标。
+     * dx/dy 是本次移动量占画面宽/高的比例；慢速细调 1.35×，快速滑动最多约 2.1×。
+     */
+    fun moveCursorBy(dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        val speed = kotlin.math.sqrt(dx * dx + dy * dy)
+        val gain = 1.35f * (1f + (speed / 0.06f).coerceIn(0f, 1f) * 0.55f)
+        cursorX = (cursorX + dx * gain).coerceIn(0f, 1f)
+        cursorY = (cursorY + dy * gain).coerceIn(0f, 1f)
+        session?.sendMouseMove(cursorX, cursorY)
+    }
+
+    /** 鼠标模式：长按达到阈值后在当前光标处按下左键（不移动光标、不跳变）。 */
+    fun beginDragAtCursor() {
+        if (dragActive) return
+        dragActive = true
+        session?.sendMouseButton(1, true)
+    }
+
     /** 在当前虚拟光标处点击（底栏右键/左键按钮使用）。 */
     fun sendClickAtCursor(button: Int = 1) {
         val active = session ?: return
         active.sendMouseButton(button, true)
         active.sendMouseButton(button, false)
+    }
+
+    /**
+     * 切换鼠标/触屏输入模式。切换时取消进行中的触摸或拖拽，避免远端触点保持按下。
+     * 模式仅在本次进程内保留，不随连接码或地址持久化。
+     */
+    fun selectInputMode(mode: InputMode) {
+        if (mode == inputMode) return
+        if (touchDown) {
+            session?.sendTouch(0, "cancel", cursorX, cursorY)
+            touchDown = false
+        }
+        endDrag()
+        inputMode = mode
+        showToast(
+            when (mode) {
+                InputMode.Mouse -> "鼠标模式：触控手势模拟 Windows 鼠标"
+                InputMode.Touch -> "触屏模式：直接触摸 Windows 屏幕"
+            },
+        )
+    }
+
+    /** 触屏模式：在归一化坐标处按下 Windows 触摸触点（当前只使用触点 0）。 */
+    fun sendTouchDown(x: Float, y: Float) {
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        if (touchDown) return
+        touchDown = true
+        session?.sendTouch(0, "down", nx, ny)
+    }
+
+    /** 触屏模式：移动当前触摸触点。 */
+    fun sendTouchMove(x: Float, y: Float) {
+        if (!touchDown) return
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        session?.sendTouch(0, "move", nx, ny)
+    }
+
+    /** 触屏模式：抬起当前触摸触点。 */
+    fun sendTouchUp(x: Float, y: Float) {
+        if (!touchDown) return
+        touchDown = false
+        val nx = x.coerceIn(0f, 1f)
+        val ny = y.coerceIn(0f, 1f)
+        cursorX = nx
+        cursorY = ny
+        session?.sendTouch(0, "up", nx, ny)
+    }
+
+    /** 触屏模式：取消当前触摸（例如第二个手指进入双指缩放）。 */
+    fun sendTouchCancel() {
+        if (!touchDown) return
+        touchDown = false
+        session?.sendTouch(0, "cancel", cursorX, cursorY)
     }
 
     /** 外接鼠标按键按下/抬起（1 左键、2 中键、3 右键、4 后退、5 前进；位置由 sendMouseMove 定位）。 */

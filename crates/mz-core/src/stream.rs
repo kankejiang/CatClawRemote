@@ -189,6 +189,16 @@ pub fn truncate_clipboard(text: &str) -> String {
     }
 }
 
+/// 触摸阶段（触屏模式）：按下、移动、抬起、取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
 /// 输入事件；坐标使用相对被控屏幕的 0.0–1.0 归一化值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "k", rename_all = "snake_case")]
@@ -212,6 +222,14 @@ pub enum InputEvent {
         keysym: u32,
         down: bool,
     },
+    /// 触摸屏类输入（触屏模式）：`id` 为触点编号 0–9；Windows 端通过
+    /// `InjectTouchInput` 注入，Linux 端暂不支持并忽略。
+    Touch {
+        id: u8,
+        phase: TouchPhase,
+        x: f64,
+        y: f64,
+    },
 }
 
 impl InputEvent {
@@ -222,6 +240,7 @@ impl InputEvent {
             InputEvent::MouseButton { .. } => "mouse_button",
             InputEvent::Wheel { .. } => "wheel",
             InputEvent::Key { .. } => "key",
+            InputEvent::Touch { .. } => "touch",
         }
     }
 }
@@ -408,6 +427,14 @@ mod tests {
                     down: false,
                 },
             },
+            ControlMessage::Input {
+                event: InputEvent::Touch {
+                    id: 0,
+                    phase: TouchPhase::Down,
+                    x: 0.25,
+                    y: 0.75,
+                },
+            },
         ];
         for msg in msgs {
             let json = msg.to_json().unwrap();
@@ -423,6 +450,18 @@ mod tests {
         .unwrap();
         assert!(json.contains("\"t\":\"input\""));
         assert!(json.contains("\"k\":\"key\""));
+        let touch = ControlMessage::Input {
+            event: InputEvent::Touch {
+                id: 1,
+                phase: TouchPhase::Move,
+                x: 0.5,
+                y: 0.5,
+            },
+        };
+        let json = touch.to_json().unwrap();
+        assert!(json.contains("\"k\":\"touch\""));
+        assert!(json.contains("\"phase\":\"move\""));
+        assert_eq!(ControlMessage::from_json(&json).unwrap(), touch);
 
         let config = ControlMessage::Config {
             fps: Some(10),

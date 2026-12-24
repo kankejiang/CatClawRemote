@@ -1,6 +1,5 @@
 package com.maozhua.remote.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,11 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -43,8 +40,9 @@ import kotlin.math.roundToInt
 /**
  * 真实远端画面：显示 WebRTC DataChannel 收到的 Windows JPEG 帧（H.264 视频轨激活前/回退时）。
  *
- * `overlayOnly = true` 时不绘制背景与 JPEG 帧，仅保留模拟光标、坐标读数与状态点，
- * 让底层 SurfaceViewRenderer 的 H.264 视频画面透出。
+ * `overlayOnly = true` 时不绘制背景与 JPEG 帧，仅保留坐标读数与状态点，
+ * 让底层 SurfaceViewRenderer 的 H.264 视频画面透出。Windows 光标由被控端
+ * 以真实光标形状合成进捕获画面，不再在客户端画圆点。
  */
 @Composable
 fun RealDesktopView(
@@ -62,7 +60,7 @@ fun RealDesktopView(
         val frame = state.remoteFrame
         val drawImage = !overlayOnly && frame != null
         if (drawImage || overlayOnly) {
-            // 缩放/平移只作用于画面与模拟光标；坐标读数、状态点、HUD 保持固定。
+            // 缩放/平移只作用于画面；坐标读数、状态点、HUD 保持固定。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -80,28 +78,6 @@ fun RealDesktopView(
                         contentDescription = "Windows 远端画面",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit,
-                    )
-                }
-                // 模拟鼠标光标：贴在触点/拖动位置；长按拖拽时高亮外圈
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val center = Offset(size.width * state.cursorX, size.height * state.cursorY)
-                    if (state.dragActive) {
-                        drawCircle(
-                            color = MzColors.Accent.copy(alpha = 0.28f),
-                            radius = 17.dp.toPx(),
-                            center = center,
-                        )
-                    }
-                    drawCircle(
-                        color = if (state.dragActive) MzColors.Accent else Color.White.copy(alpha = 0.92f),
-                        radius = 5.dp.toPx(),
-                        center = center,
-                    )
-                    drawCircle(
-                        color = MzColors.Accent,
-                        radius = if (state.dragActive) 13.dp.toPx() else 10.dp.toPx(),
-                        center = center,
-                        style = Stroke(width = 1.6.dp.toPx()),
                     )
                 }
             }

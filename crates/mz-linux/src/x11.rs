@@ -242,6 +242,10 @@ impl X11Screen {
                 };
                 self.fake_input(kind, keycode, 0, 0)?;
             }
+            InputEvent::Touch { .. } => {
+                // 触屏模式目前仅接通 Windows 被控端（InjectTouchInput）；Linux X11 暂不支持。
+                tracing::debug!("Linux X11 被控端暂不支持触摸注入，已忽略 touch 输入事件");
+            }
         }
         Ok(())
     }

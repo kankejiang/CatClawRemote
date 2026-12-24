@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.isBackPressed
 import androidx.compose.ui.input.pointer.isForwardPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
@@ -71,12 +72,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.maozhua.remote.state.AppState
+import com.maozhua.remote.state.InputMode
 import com.maozhua.remote.state.RemoteScrollBridge
 import com.maozhua.remote.ui.components.MzTextButton
 import com.maozhua.remote.ui.components.RealDesktopView
@@ -93,16 +96,79 @@ import kotlin.math.abs
 private val modKeys = listOf("Ctrl", "Alt", "Del", "Win", "Tab", "Esc")
 
 /**
+ * 双指手势：捏合=本地缩放；已放大时双指拖动=平移；未放大时上下滑动=滚轮。
+ *
+ * 鼠标模式与触屏模式共用；调用时传入第二指按下瞬间两指的位置。
+ */
+private suspend fun AwaitPointerEventScope.twoFingerGesture(
+    state: AppState,
+    size: IntSize,
+    slop: Float,
+    scrollStep: Float,
+    first: Offset,
+    second: Offset,
+) {
+    var accum = 0f
+    var lastY = (first.y + second.y) / 2f
+    var lastDistance = (first - second).getDistance()
+    var lastCentroid = Offset((first.x + second.x) / 2f, (first.y + second.y) / 2f)
+    var pinchMode = false
+    var zoomChanged = false
+    while (true) {
+        val event = awaitPointerEvent()
+        val pressed = event.changes.filter { it.pressed }
+        if (pressed.size < 2) break
+        val p0 = pressed[0].position
+        val p1 = pressed[1].position
+        val distance = (p0 - p1).getDistance()
+        val centroid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
+        if (!pinchMode && lastDistance > 0f && abs(distance - lastDistance) > slop) {
+            pinchMode = true
+        }
+        if (pinchMode) {
+            if (lastDistance > 0f && distance > 0f) {
+                state.zoomAt(distance / lastDistance, centroid.x / size.width, centroid.y / size.height)
+                zoomChanged = true
+            }
+        } else if (state.zoom > 1.001f) {
+            state.panBy(
+                (centroid.x - lastCentroid.x) / size.width,
+                (centroid.y - lastCentroid.y) / size.height,
+            )
+        } else {
+            accum += centroid.y - lastY
+            lastY = centroid.y
+            val notches = (accum / scrollStep).toInt()
+            if (notches != 0) {
+                accum -= notches * scrollStep
+                state.sendWheel(0.0, notches.toDouble())
+            }
+        }
+        lastDistance = distance
+        lastCentroid = centroid
+        event.changes.forEach { it.consume() }
+    }
+    if (zoomChanged || pinchMode) {
+        state.showToast(
+            if (state.zoom <= 1.001f) "画面缩放已还原"
+            else "画面缩放 ${"%.1f".format(state.zoom)}×",
+        )
+    }
+}
+
+/**
  * 远程会话页：连接后直接进入横屏沉浸式全屏，整个远端画面就是触控区域。
  *
- * 手势：
- * - 单击：左键单击（立即发送，无双击等待延迟）；
- * - 双击：两次快速左键点击 → 系统识别为左键双击；
- * - 长按震动后直接松开：右键单击；
- * - 长按震动后滑动（超过 touch slop）：左键按下并拖拽，松手抬起；
+ * 鼠标模式（触控板式，不把手指位置当作绝对坐标）：
+ * - 单指滑动：按相对位移移动远端光标（轻度加速）；
+ * - 轻点：当前光标处左键单击；双击：两次快速左键点击；
+ * - 长按震动后直接松开：当前光标处右键单击；
+ * - 长按震动后再滑动：在当前光标处按住左键拖动，松开抬起；
  * - 双指上下滑动：远端滚轮；双指捏合：本地缩放画面（1×–4×），放大后双指拖动平移；
  * - 外接鼠标：悬停移动远端光标，左键/右键/中键/后退/前进按键与滚轮直接转发（不走触摸长按识别）；
  * - 左键/右键/键盘/修饰键：底部悬浮控制栏（作为备用入口与组合键）。
+ *
+ * 触屏模式：单指按下/移动/抬起以 Windows 触摸事件注入（当前实现见下方分支）。
  */
 @Composable
 fun SessionScreen(state: AppState) {
@@ -146,7 +212,8 @@ fun SessionScreen(state: AppState) {
 
     // 手势提示：首次进入显示 6 秒
     var showHint by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(state.inputMode) {
+        showHint = true
         delay(6000)
         showHint = false
     }
@@ -267,53 +334,92 @@ fun SessionScreen(state: AppState) {
                                 }
                             }
                         }
-                        // 统一手势：短按=左键；双击=左键双击；长按震动后松手=右键；
-                        // 长按震动后滑动=左键拖拽；双指上下滑动=滚轮
-                        .pointerInput(Unit) {
+                        // 鼠标模式（触控板）：滑动=相对移动光标；轻点=左键；双击=双击；
+                        // 长按震动后松手=右键；长按震动后滑动=左键拖拽；双指上下滑动=滚轮
+                        .pointerInput(state.inputMode) {
                             val slop = viewConfiguration.touchSlop
                             fun normalize(p: Offset): Pair<Float, Float> =
                                 state.displayToRemote(p.x / size.width, p.y / size.height)
 
-                            awaitEachGesture {
+                            if (state.inputMode == InputMode.Touch) {
+                                // 触屏模式：单指触摸按下/移动/抬起直接注入 Windows 触摸屏；
+                                // 第二指按下时取消远端触点，并复用本地双指缩放/滚动。
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (down.type == PointerType.Mouse) return@awaitEachGesture
+                                    val pointerId = down.id
+                                    var lastPos = down.position
+                                    val (dnx, dny) = normalize(lastPos)
+                                    state.sendTouchDown(dnx, dny)
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter {
+                                            it.pressed && it.type != PointerType.Mouse
+                                        }
+                                        if (pressed.size >= 2) {
+                                            state.sendTouchCancel()
+                                            twoFingerGesture(
+                                                state,
+                                                size,
+                                                slop,
+                                                22.dp.toPx(),
+                                                pressed[0].position,
+                                                pressed[1].position,
+                                            )
+                                            break
+                                        }
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                        if (change == null) {
+                                            state.sendTouchCancel()
+                                            break
+                                        }
+                                        if (!change.pressed) {
+                                            val (ux, uy) = normalize(change.position)
+                                            state.sendTouchUp(ux, uy)
+                                            change.consume()
+                                            break
+                                        }
+                                        if (change.position != lastPos) {
+                                            lastPos = change.position
+                                            val (mx, my) = normalize(lastPos)
+                                            state.sendTouchMove(mx, my)
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            } else awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                // 外接鼠标按键由上方指针循环单独处理，不进入触摸长按/拖拽手势
+                                // 外接鼠标按键由上方指针循环单独处理，不进入触控板手势。
                                 if (down.type == PointerType.Mouse) return@awaitEachGesture
                                 val downPos = down.position
                                 val pointerId = down.id
+                                var lastPos = downPos
+                                var tapped = false
+                                var sliding = false
+                                var twoFingerA: Offset? = null
+                                var twoFingerB: Offset? = null
 
-                                var earlyTapPos: Offset? = null
-                                var earlyCanceled = false
-                                var twoFingerScroll = false
-                                var twoFingerLastY = 0f
-                                var twoFingerDistance = 0f
-                                var twoFingerCentroid = Offset.Zero
                                 val endedBeforeLongPress = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val change = event.changes.firstOrNull { it.id == pointerId }
-                                        if (change == null) {
-                                            earlyCanceled = true
-                                            break
-                                        }
+                                        if (change == null) break
                                         val pressed = event.changes.filter { it.pressed }
                                         if (pressed.size >= 2) {
-                                            // 第二根手指按下：进入双指手势（滚动/捏合），而不是单击/长按
-                                            twoFingerScroll = true
-                                            twoFingerLastY = pressed.map { it.position.y }.average().toFloat()
-                                            twoFingerDistance =
-                                                (pressed[0].position - pressed[1].position).getDistance()
-                                            twoFingerCentroid = Offset(
-                                                (pressed[0].position.x + pressed[1].position.x) / 2f,
-                                                (pressed[0].position.y + pressed[1].position.y) / 2f,
-                                            )
+                                            twoFingerA = pressed[0].position
+                                            twoFingerB = pressed[1].position
                                             break
                                         }
                                         if (!change.pressed) {
-                                            earlyTapPos = change.position
+                                            tapped = true
                                             break
                                         }
                                         if ((change.position - downPos).getDistance() > slop) {
-                                            earlyCanceled = true
+                                            sliding = true
+                                            val delta = change.position - downPos
+                                            lastPos = change.position
+                                            state.moveCursorBy(delta.x / size.width, delta.y / size.height)
+                                            change.consume()
                                             break
                                         }
                                     }
@@ -321,71 +427,32 @@ fun SessionScreen(state: AppState) {
                                 }
 
                                 if (endedBeforeLongPress != null) {
-                                    if (twoFingerScroll) {
-                                        // 双指手势：捏合=本地缩放；已放大时双指拖动=平移；未放大时上下滑动=滚轮
-                                        val scrollStep = 22.dp.toPx()
-                                        var accum = 0f
-                                        var lastY = twoFingerLastY
-                                        var lastDistance = twoFingerDistance
-                                        var lastCentroid = twoFingerCentroid
-                                        var pinchMode = false
-                                        var zoomChanged = false
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val pressed = event.changes.filter { it.pressed }
-                                            if (pressed.size < 2) break
-                                            val p0 = pressed[0].position
-                                            val p1 = pressed[1].position
-                                            val distance = (p0 - p1).getDistance()
-                                            val centroid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
-                                            if (!pinchMode && lastDistance > 0f && abs(distance - lastDistance) > slop) {
-                                                pinchMode = true
-                                            }
-                                            if (pinchMode) {
-                                                if (lastDistance > 0f && distance > 0f) {
-                                                    val ratio = distance / lastDistance
-                                                    state.zoomAt(ratio, centroid.x / size.width, centroid.y / size.height)
-                                                    zoomChanged = true
-                                                }
-                                            } else if (state.zoom > 1.001f) {
-                                                // 已放大时双指拖动 → 平移画面（不触发滚轮）
-                                                state.panBy(
-                                                    (centroid.x - lastCentroid.x) / size.width,
-                                                    (centroid.y - lastCentroid.y) / size.height,
-                                                )
-                                            } else {
-                                                val y = centroid.y
-                                                accum += y - lastY
-                                                lastY = y
-                                                val notches = (accum / scrollStep).toInt()
-                                                if (notches != 0) {
-                                                    accum -= notches * scrollStep
-                                                    // 手指上滑（y 减小）→ 内容向下滚动 → dy < 0
-                                                    state.sendWheel(0.0, notches.toDouble())
-                                                }
-                                            }
-                                            lastDistance = distance
-                                            lastCentroid = centroid
-                                            event.changes.forEach { it.consume() }
-                                        }
-                                        if (zoomChanged || pinchMode) {
-                                            state.showToast(
-                                                if (state.zoom <= 1.001f) "画面缩放已还原"
-                                                else "画面缩放 ${"%.1f".format(state.zoom)}×",
-                                            )
-                                        }
+                                    val a = twoFingerA
+                                    val b = twoFingerB
+                                    if (a != null && b != null) {
+                                        twoFingerGesture(state, size, slop, 22.dp.toPx(), a, b)
                                         return@awaitEachGesture
                                     }
-                                    // 短按：抬起前未达到长按阈值 → 左键单击（双击由两次快速单击组成）
-                                    val tapPos = earlyTapPos
-                                    if (tapPos != null && !earlyCanceled) {
-                                        val (nx, ny) = normalize(tapPos)
-                                        state.sendTap(nx, ny)
+                                    if (sliding) {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (!change.pressed) break
+                                            if (change.position != lastPos) {
+                                                val delta = change.position - lastPos
+                                                lastPos = change.position
+                                                state.moveCursorBy(delta.x / size.width, delta.y / size.height)
+                                                change.consume()
+                                            }
+                                        }
+                                    } else if (tapped) {
+                                        // 触控板轻点：在光标当前位置左键单击；双击由两次轻点组成。
+                                        state.sendClickAtCursor(1)
                                     }
                                     return@awaitEachGesture
                                 }
 
-                                // 达到长按阈值：先震动提示，暂不发送鼠标键，等待松手或滑动
+                                // 长按达到阈值：震动提示；此时不动光标，也不按键。
                                 vibrateOnce()
                                 var dragged = false
                                 var releasedWithoutDrag = false
@@ -393,22 +460,23 @@ fun SessionScreen(state: AppState) {
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                        val pos = change.position
                                         if (!change.pressed) {
                                             releasedWithoutDrag = !dragged
                                             break
                                         }
                                         if (dragged) {
-                                            val (nx, ny) = normalize(pos)
-                                            state.dragTo(nx, ny)
-                                            change.consume()
-                                        } else if ((pos - downPos).getDistance() > slop) {
+                                            if (change.position != lastPos) {
+                                                val delta = change.position - lastPos
+                                                lastPos = change.position
+                                                state.moveCursorBy(delta.x / size.width, delta.y / size.height)
+                                                change.consume()
+                                            }
+                                        } else if ((change.position - downPos).getDistance() > slop) {
+                                            // 长按后再滑动：在当前光标处按住左键，滑动期间相对移光标。
                                             dragged = true
                                             releasedWithoutDrag = false
-                                            val (dx, dy) = normalize(downPos)
-                                            state.startDrag(dx, dy)
-                                            val (nx, ny) = normalize(pos)
-                                            state.dragTo(nx, ny)
+                                            lastPos = change.position
+                                            state.beginDragAtCursor()
                                             change.consume()
                                         }
                                     }
@@ -416,9 +484,8 @@ fun SessionScreen(state: AppState) {
                                     if (dragged) state.endDrag()
                                 }
                                 if (releasedWithoutDrag && !dragged) {
-                                    // 长按震动后未滑动直接松开 → 右键单击
-                                    val (nx, ny) = normalize(downPos)
-                                    state.sendTap(nx, ny, button = 3)
+                                    // 长按震动后未滑动直接松开：在光标当前位置右键单击。
+                                    state.sendClickAtCursor(3)
                                     state.showToast("已发送鼠标右键")
                                 }
                             }
@@ -495,7 +562,11 @@ fun SessionScreen(state: AppState) {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "点击左键 · 双击双击 · 长按松手右键 · 长按滑动拖拽 · 双指滚轮/捏合缩放",
+                    if (state.inputMode == InputMode.Touch) {
+                        "触屏模式：单指直接触摸 Windows · 双指滑动滚轮 · 双指捏合缩放"
+                    } else {
+                        "鼠标模式（触控板）：滑动移光标 · 轻点左键 · 双击双击 · 长按松手右键 · 长按滑动拖拽 · 双指滚轮/捏合缩放"
+                    },
                     color = Color(0xFFD9E2F0),
                     fontSize = 10.sp,
                 )
@@ -592,6 +663,8 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        InputModeToggle(state)
+        Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
         DockAction(
             icon = Icons.Outlined.Mouse,
             label = "左键",
@@ -645,6 +718,45 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
             active = false,
             danger = true,
             onClick = { state.disconnect() },
+        )
+    }
+}
+
+@Composable
+private fun InputModeToggle(state: AppState) {
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .border(1.dp, MzColors.Line, RoundedCornerShape(9.dp))
+            .background(Color.White.copy(alpha = 0.04f)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        InputModeOption("鼠标", state.inputMode == InputMode.Mouse) {
+            state.selectInputMode(InputMode.Mouse)
+        }
+        InputModeOption("触屏", state.inputMode == InputMode.Touch) {
+            state.selectInputMode(InputMode.Touch)
+        }
+    }
+}
+
+@Composable
+private fun InputModeOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .background(if (selected) MzColors.Accent.copy(alpha = 0.22f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) Color(0xFFFFD0B5) else MzColors.Muted,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
         )
     }
 }

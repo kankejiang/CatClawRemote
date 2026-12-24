@@ -191,6 +191,7 @@ Linux 端（LX-9）默认走 **H.264 WebRTC 视频轨**：主控 offer 携带 `r
 | `mouse_button` | `button, down` | 1 左键、2 中键、3 右键、4 后退、5 前进（Windows 端映射 XBUTTON1/2；Linux X11 端映射按钮 8/9） |
 | `wheel` | `dx, dy` | 滚轮格数；`dy>0` 向上、`dx>0` 向右，被控端映射为 X11 按钮 4/5/6/7 |
 | `key` | `keysym, down` | X11 keysym（如 `0x0061` = `a`、`0xffe3` = Control_L），被控端按自身键盘映射转 keycode |
+| `touch` | `id, phase, x, y` | 触屏模式：触点编号 0–9（当前单点使用 0）；`phase` 为 `down`/`move`/`up`/`cancel`；被控屏幕 0–1 归一化坐标。Windows 被控端经 `InjectTouchInput` 注入，Linux X11 端暂不支持（忽略） |
 
 > `ping` / `pong` 文本消息由 PoC CLI（`mz-lan-connect`）、Windows 被控端与 Linux 端共同使用；Linux JPEG 回退路径仍以 `frame_ack` 作为背压与保活。`clipboard` 已按目标表实现（PC 主控端与 Linux 被控端接入见 T3.5/T4.4，10.39），`file` 由 T3.9 实现（见 §4.2），`audio` 由 T3.7 实现（见 §4.3）。
 
