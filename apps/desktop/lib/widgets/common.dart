@@ -861,14 +861,12 @@ class DeviceRow extends StatelessWidget {
     required this.name,
     required this.subtitle,
     required this.os,
-    required this.online,
     required this.onConnect,
   });
 
   final String name;
   final String subtitle;
   final String os;
-  final bool online;
   final VoidCallback onConnect;
 
   Color get _osColor => switch (os) {
@@ -894,22 +892,14 @@ class DeviceRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        name,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: MzColors.text,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    StatusPill(text: online ? '在线' : '离线', online: online),
-                  ],
+                Text(
+                  name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: MzColors.text,
+                  ),
                 ),
                 const SizedBox(height: 3),
                 Text(
@@ -922,10 +912,10 @@ class DeviceRow extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           MzButton(
-            label: online ? '连接' : '离线',
+            label: '填入',
             size: MzButtonSize.sm,
-            variant: online ? MzButtonVariant.primary : MzButtonVariant.normal,
-            onPressed: online ? onConnect : null,
+            variant: MzButtonVariant.normal,
+            onPressed: onConnect,
           ),
         ],
       ),

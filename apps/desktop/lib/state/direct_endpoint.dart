@@ -2,44 +2,53 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-/// 直连地址解析结果（T4.7）：`wss://主机:端口/路径`，默认端口 8443、路径 `/ws`。
+/// 信令地址解析结果：支持局域网 `ws://主机:端口/ws`（默认 8080）与公网 `wss://`（默认 8443）。
 class DirectEndpoint {
   const DirectEndpoint({
+    this.scheme = 'ws',
     required this.host,
     required this.port,
     required this.path,
   });
 
+  final String scheme;
   final String host;
   final int port;
   final String path;
 
-  static const int defaultPort = 8443;
+  static const int defaultWsPort = 8080;
+  static const int defaultWssPort = 8443;
 
-  /// 解析用户输入的域名/IP 直连地址；非法输入抛出带中文说明的 [FormatException]。
+  bool get isSecure => scheme == 'wss';
+
+  /// 解析用户输入的 IP、域名（含 DDNS）或完整 ws/wss 地址；非法输入抛出带中文说明的 [FormatException]。
   static DirectEndpoint parse(String input) {
     var raw = input.trim();
     if (raw.isEmpty) {
-      throw const FormatException('请输入直连主机地址（例如 wss://desktop.example.test:8443/ws）');
+      throw const FormatException('请输入被控电脑的 IP 或域名（例如 10.0.0.110 或 pc.example.com）');
     }
     final schemeIndex = raw.indexOf('://');
     if (schemeIndex >= 0) {
       final scheme = raw.substring(0, schemeIndex).toLowerCase();
-      if (scheme != 'wss') {
-        throw FormatException('直连模式需要 wss://（TLS + 证书指纹固定），不支持 $scheme://');
+      if (scheme != 'ws' && scheme != 'wss') {
+        throw FormatException('地址仅支持 ws://（局域网）或 wss://（TLS 直连），不支持 $scheme://');
       }
     } else {
-      raw = 'wss://$raw';
+      // 裸 IPv6 字面量没有方括号时先补方括号；带端口请使用 [addr]:port。
+      final looksBareIpv6 = raw.contains(':') &&
+          !raw.startsWith('[') &&
+          raw.split(':').length > 2;
+      raw = 'ws://${looksBareIpv6 ? '[$raw]' : raw}';
     }
     final uri = Uri.tryParse(raw);
     if (uri == null || uri.host.isEmpty) {
-      throw const FormatException('直连地址格式无效（示例：wss://desktop.example.test:8443/ws）');
+      throw const FormatException('地址格式无效（示例：10.0.0.110 或 wss://desktop.example.test:8443/ws）');
     }
     if (uri.userInfo.isNotEmpty) {
-      throw const FormatException('直连地址不支持用户名或密码');
+      throw const FormatException('地址不支持用户名或密码');
     }
     if (uri.hasQuery || uri.hasFragment) {
-      throw const FormatException('直连地址不支持查询参数或片段');
+      throw const FormatException('地址不支持查询参数或片段');
     }
     final host = uri.host;
     if (host.contains(RegExp(r'\s')) || host.contains('!')) {
@@ -49,9 +58,11 @@ class DirectEndpoint {
     if (!isIp &&
         !RegExp(r'^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$')
             .hasMatch(host)) {
-      throw const FormatException('主机名或 IP 格式无效（示例：desktop.example.test 或 10.0.0.110）');
+      throw const FormatException('主机名或 IP 格式无效（示例：pc.example.com 或 10.0.0.110）');
     }
-    final port = uri.hasPort ? uri.port : defaultPort;
+    final scheme = uri.scheme.toLowerCase();
+    final fallbackPort = scheme == 'wss' ? defaultWssPort : defaultWsPort;
+    final port = uri.hasPort ? uri.port : fallbackPort;
     if (port <= 0 || port > 65535) {
       throw const FormatException('端口无效：需在 1–65535 之间');
     }
@@ -59,22 +70,24 @@ class DirectEndpoint {
     if (!path.startsWith('/')) {
       path = '/$path';
     }
-    return DirectEndpoint(host: host, port: port, path: path);
+    return DirectEndpoint(scheme: scheme, host: host, port: port, path: path);
   }
 
   bool get isIpLiteral => InternetAddress.tryParse(host) != null;
 
   String get _bracketedHost => host.contains(':') ? '[$host]' : host;
 
-  /// 完整 WSS 地址。
-  String get url => 'wss://$_bracketedHost:$port$path';
+  /// 完整信令地址。
+  String get url => '$scheme://$_bracketedHost:$port$path';
 
-  /// TOFU 信任记录键（`host:port`，IPv6 使用方括号）。
+  /// TOFU 信任记录键（`host:port`，IPv6 使用方括号）；仅 wss 使用。
   String get hostKey => '$_bracketedHost:$port';
 
-  /// 界面展示的主机地址（默认 8443 端口省略端口号）。
-  String get displayAddress =>
-      port == defaultPort ? _bracketedHost : '$_bracketedHost:$port';
+  /// 界面展示的主机地址（默认端口省略端口号）。
+  String get displayAddress {
+    final defaultForScheme = isSecure ? defaultWssPort : defaultWsPort;
+    return port == defaultForScheme ? _bracketedHost : '$_bracketedHost:$port';
+  }
 }
 
 /// DNS 查询函数（可注入测试替身）。

@@ -5,7 +5,7 @@ import '../theme/mz_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/diagnostics_panel.dart';
 
-/// 连接设备：设备码 / 临时密码表单 + 最近连接 + 核心卖点。
+/// 连接设备：电脑 IP/域名 + 6 位连接码（永久或临时）表单 + 最近连接 + 核心卖点。
 class DevicesPage extends StatefulWidget {
   const DevicesPage({super.key, required this.state});
 
@@ -16,23 +16,20 @@ class DevicesPage extends StatefulWidget {
 }
 
 class _DevicesPageState extends State<DevicesPage> {
-  late final TextEditingController _codeController = TextEditingController(
-    text: widget.state.deviceCode,
-  );
-  late final TextEditingController _directController = TextEditingController();
-  late final TextEditingController _directDeviceController =
-      TextEditingController(text: widget.state.deviceCode);
-  late final TextEditingController _passController = TextEditingController(
-    text: '482916',
-  );
+  late final TextEditingController _addressController = TextEditingController();
+  late final TextEditingController _codeController = TextEditingController();
 
   @override
   void dispose() {
+    _addressController.dispose();
     _codeController.dispose();
-    _directController.dispose();
-    _directDeviceController.dispose();
-    _passController.dispose();
     super.dispose();
+  }
+
+  void _fillAddress(RecentConnection connection) {
+    _addressController.text = connection.address;
+    _codeController.clear();
+    widget.state.addToast('已填入 ${connection.address}，请输入连接码后连接');
   }
 
   @override
@@ -61,7 +58,7 @@ class _DevicesPageState extends State<DevicesPage> {
                     ),
                     SizedBox(height: 5),
                     Text(
-                      '输入设备码和临时密码，或从最近设备继续。连接建立后音视频走 P2P，不经过信令服务器。',
+                      '输入被控电脑的 IP 或域名（支持 IPv4 / IPv6 与 DDNS 域名）和 6 位连接码。永久连接码可重复使用；临时连接码仅在本次会话有效，结束后失效。',
                       style: TextStyle(fontSize: 12.5, color: MzColors.muted),
                     ),
                   ],
@@ -81,15 +78,16 @@ class _DevicesPageState extends State<DevicesPage> {
             builder: (context, constraints) {
               final connectPanel = _ConnectPanel(
                 state: state,
+                addressController: _addressController,
                 codeController: _codeController,
-                directController: _directController,
-                directDeviceController: _directDeviceController,
-                passController: _passController,
                 onRememberChanged: (value) {
                   state.setField(() => state.remember = value);
                 },
               );
-              final recentPanel = _RecentPanel(state: state);
+              final recentPanel = _RecentPanel(
+                state: state,
+                onFillAddress: _fillAddress,
+              );
 
               if (constraints.maxWidth >= 820) {
                 return Row(
@@ -164,76 +162,37 @@ class _DevicesPageState extends State<DevicesPage> {
 class _ConnectPanel extends StatelessWidget {
   const _ConnectPanel({
     required this.state,
+    required this.addressController,
     required this.codeController,
-    required this.directController,
-    required this.directDeviceController,
-    required this.passController,
     required this.onRememberChanged,
   });
 
   final AppState state;
+  final TextEditingController addressController;
   final TextEditingController codeController;
-  final TextEditingController directController;
-  final TextEditingController directDeviceController;
-  final TextEditingController passController;
   final ValueChanged<bool> onRememberChanged;
 
   @override
   Widget build(BuildContext context) {
-    final isDirect = state.connectMode == 'direct';
     return MzPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              _ConnectModeTab(
-                label: '设备码',
-                icon: Icons.pin_outlined,
-                selected: !isDirect,
-                onTap: () => state.setConnectMode('code'),
-              ),
-              const SizedBox(width: 8),
-              _ConnectModeTab(
-                label: '域名/IP 直连',
-                icon: Icons.public,
-                selected: isDirect,
-                onTap: () => state.setConnectMode('direct'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (!isDirect) ...[
-            const _FieldLabel('设备码'),
-            MzTextField(
-              controller: codeController,
-              hint: '例如 MZ-8F3K-2Q',
-              icon: Icons.monitor_outlined,
-            ),
-          ] else ...[
-            const _FieldLabel('主机地址（域名或 IP）'),
-            MzTextField(
-              controller: directController,
-              hint: 'wss://desktop.example.test:8443/ws',
-              icon: Icons.public,
-            ),
-            const SizedBox(height: 14),
-            const _FieldLabel('被控端设备码'),
-            MzTextField(
-              controller: directDeviceController,
-              hint: '例如 MZ-8F3K-2Q',
-              icon: Icons.pin_outlined,
-            ),
-          ],
-          const SizedBox(height: 14),
-          const _FieldLabel('临时密码'),
+          const _FieldLabel('电脑 IP 或域名'),
           MzTextField(
-            controller: passController,
-            hint: '6 位临时密码',
+            controller: addressController,
+            hint: '10.0.0.110 或 pc.example.com（IPv6 带端口用 [地址]:端口）',
+            icon: Icons.public,
+          ),
+          const SizedBox(height: 14),
+          const _FieldLabel('连接码'),
+          MzTextField(
+            controller: codeController,
+            hint: '被控端显示的 6 位连接码（永久 / 临时）',
             icon: Icons.lock_outline,
             obscureText: true,
           ),
-          if (isDirect && state.directResolution != null) ...[
+          if (state.directResolution != null) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
@@ -275,45 +234,29 @@ class _ConnectPanel extends StatelessWidget {
             children: [
               _MzCheckbox(
                 value: state.remember,
-                label: '记住此设备',
+                label: '记住此地址',
                 onChanged: onRememberChanged,
               ),
               const Spacer(),
               const Text(
-                '密码 5 分钟内有效',
+                '连接码不会保存',
                 style: TextStyle(fontSize: 11, color: MzColors.dim),
               ),
             ],
           ),
           const SizedBox(height: 16),
-          if (!isDirect)
-            MzButton(
-              label: '连接设备',
-              icon: Icons.bolt,
-              variant: MzButtonVariant.primary,
-              size: MzButtonSize.big,
-              expand: true,
-              onPressed: () {
-                state.tryConnect(codeController.text, passController.text);
-              },
-            )
-          else
-            MzButton(
-              label: state.directBusy ? '正在解析并探测证书…' : '连接直连主机',
-              icon: Icons.travel_explore,
-              variant: MzButtonVariant.primary,
-              size: MzButtonSize.big,
-              expand: true,
-              onPressed: state.directBusy
-                  ? null
-                  : () {
-                      state.tryDirectConnect(
-                        directController.text,
-                        directDeviceController.text,
-                        passController.text,
-                      );
-                    },
-            ),
+          MzButton(
+            label: state.directBusy ? '正在解析并探测证书…' : '连接电脑',
+            icon: Icons.bolt,
+            variant: MzButtonVariant.primary,
+            size: MzButtonSize.big,
+            expand: true,
+            onPressed: state.directBusy
+                ? null
+                : () {
+                    state.tryConnect(addressController.text, codeController.text);
+                  },
+          ),
           if (state.connectError != null) ...[
             const SizedBox(height: 10),
             Row(
@@ -354,93 +297,69 @@ class _ConnectPanel extends StatelessWidget {
   }
 }
 
-class _ConnectModeTab extends StatelessWidget {
-  const _ConnectModeTab({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(9),
-            gradient: selected ? MzGradients.primaryButton : null,
-            color: selected ? null : Colors.white.withValues(alpha: 0.04),
-            border: Border.all(
-              color: selected
-                  ? Colors.transparent
-                  : Colors.white.withValues(alpha: 0.14),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 14,
-                color: selected ? Colors.white : MzColors.muted,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? Colors.white : MzColors.muted,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _RecentPanel extends StatelessWidget {
-  const _RecentPanel({required this.state});
+  const _RecentPanel({required this.state, required this.onFillAddress});
 
   final AppState state;
+  final ValueChanged<RecentConnection> onFillAddress;
+
+  String _relativeTime(DateTime time) {
+    final diff = DateTime.now().difference(time);
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inHours < 1) return '${diff.inMinutes} 分钟前';
+    if (diff.inDays < 1) return '${diff.inHours} 小时前';
+    return '${diff.inDays} 天前';
+  }
 
   @override
   Widget build(BuildContext context) {
+    final recent = state.recentConnections;
     return MzPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const PanelTitle(title: '最近连接', trailing: '3 台设备'),
-          Column(
-            children: [
-              for (var i = 0; i < recentDevices.length; i++) ...[
-                if (i > 0) const SizedBox(height: 10),
-                DeviceRow(
-                  name: recentDevices[i].name,
-                  subtitle: recentDevices[i].sub,
-                  os: recentDevices[i].os,
-                  online: recentDevices[i].online,
-                  onConnect: () => state.startConnect(recentDevices[i].name),
+          PanelTitle(title: '最近连接', trailing: '${recent.length} 台设备'),
+          if (recent.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 18),
+              child: Text(
+                '暂无最近连接。成功连接一台电脑后会自动记录 IP/域名，连接码不会保存。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: MzColors.dim,
+                  height: 1.6,
                 ),
+              ),
+            )
+          else
+            Column(
+              children: [
+                for (var i = 0; i < recent.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 10),
+                  DeviceRow(
+                    name: recent[i].name,
+                    subtitle:
+                        '${recent[i].address} · 上次连接 ${_relativeTime(recent[i].lastConnectedAt)}',
+                    os: _guessOs(recent[i].name),
+                    onConnect: () => onFillAddress(recent[i]),
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
         ],
       ),
     );
+  }
+
+  String _guessOs(String name) {
+    final lower = name.toLowerCase();
+    if (lower.contains('ubuntu') || lower.contains('linux') || lower.contains('debian')) {
+      return 'linux';
+    }
+    if (lower.contains('mac') || lower.contains('imac')) {
+      return 'mac';
+    }
+    return 'win';
   }
 }
 
@@ -486,16 +405,17 @@ class _MzCheckbox extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
-              width: 15,
-              height: 15,
+            Container(
+              width: 16,
+              height: 16,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(5),
                 gradient: value ? MzGradients.primaryButton : null,
-                color: value ? null : Colors.transparent,
+                color: value ? null : Colors.white.withValues(alpha: 0.04),
                 border: Border.all(
-                  color: value ? Colors.transparent : MzColors.line2,
+                  color: value
+                      ? Colors.transparent
+                      : Colors.white.withValues(alpha: 0.22),
                 ),
               ),
               child: value

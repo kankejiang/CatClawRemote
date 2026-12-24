@@ -25,6 +25,7 @@ import com.maozhua.remote.net.SharedPreferencesRecentConnectionStore
 import com.maozhua.remote.net.SharedPreferencesTofuStore
 import com.maozhua.remote.net.TofuDecision
 import com.maozhua.remote.net.TofuStore
+import com.maozhua.remote.net.isNonRetryableFailure
 import okhttp3.Dns
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
@@ -60,8 +61,7 @@ sealed class DirectCertDialog {
         override val endpoint: DirectEndpoint,
         override val resolution: DnsResolution,
         override val actualFingerprint: String,
-        val targetCode: String,
-        val password: String,
+        val code: String,
     ) : DirectCertDialog()
 
     data class Mismatch(
@@ -86,7 +86,6 @@ data class PairingDialog(
 private data class ConnectParams(
     val url: String,
     val code: String,
-    val password: String,
     val tlsFingerprint: String?,
 )
 
@@ -109,10 +108,9 @@ class AppState(
 ) {
     var screen by mutableStateOf(MzScreen.Home)
 
-    // 连接页输入：默认空白，从最近一次真实连接记录恢复地址与设备码（不保存密码）
-    var hostUrl by mutableStateOf("")
-    var code by mutableStateOf("")
-    var pass by mutableStateOf("")
+    // 连接页输入：IP/域名 + 6 位连接码（永久或临时）；连接码不持久化
+    var hostAddress by mutableStateOf("")
+    var connectCode by mutableStateOf("")
 
     // 直连 WSS：DNS A/AAAA 解析结果、探测进度与证书确认弹层
     var lastResolution by mutableStateOf<DnsResolution?>(null)
@@ -140,8 +138,7 @@ class AppState(
         refreshPairedHosts()
         recentConnections = recentStore?.list() ?: emptyList()
         recentConnections.firstOrNull()?.let {
-            hostUrl = it.url
-            code = it.code
+            hostAddress = it.url
         }
     }
 
@@ -283,13 +280,17 @@ class AppState(
         }
     }
 
-    /** 发起真实连接：ws:// 直接连接；wss:// 先解析 A/AAAA 并探测证书指纹，首次需确认后固定（TOFU）。 */
+    /** 发起真实连接：只需被控电脑的 IP/域名与 6 位连接码；wss 仍先解析 A/AAAA 并做证书指纹 TOFU。 */
     fun connectRemote() {
         if (screen == MzScreen.Connecting || directProbing) return
-        val rawUrl = hostUrl.trim()
-        val targetCode = code.trim()
-        if (rawUrl.isEmpty() || targetCode.isEmpty() || pass.isEmpty()) {
-            showToast("请填写主机地址、设备码和临时密码")
+        val rawAddress = hostAddress.trim()
+        val targetCode = connectCode.trim()
+        if (rawAddress.isEmpty() || targetCode.isEmpty()) {
+            showToast("请填写被控电脑的 IP/域名和连接码")
+            return
+        }
+        if (!targetCode.matches(Regex("\\d{6}"))) {
+            showToast("连接码为被控端显示的 6 位数字")
             return
         }
         val ctx = appContext
@@ -297,21 +298,21 @@ class AppState(
             showToast("当前环境无法建立连接")
             return
         }
-        val endpoint = DirectEndpoint.parse(rawUrl)
+        val endpoint = DirectEndpoint.parse(rawAddress)
         if (endpoint == null) {
-            showToast("主机地址格式无效，请输入 wss://域名:8443/ws 或 ws://IP:8080/ws")
+            showToast("地址格式无效，请输入 IP、域名或完整的 ws/wss 地址")
             return
         }
-        hostUrl = endpoint.url
+        hostAddress = endpoint.url
         if (!endpoint.isSecure) {
-            openSession(ConnectParams(endpoint.url, targetCode, pass, null), isReconnect = false)
+            openSession(ConnectParams(endpoint.url, targetCode, null), isReconnect = false)
             return
         }
-        startDirectProbe(endpoint, targetCode, pass)
+        startDirectProbe(endpoint, targetCode)
     }
 
     /** 后台线程解析域名并探测 wss 证书指纹，再按 TOFU 结果决定直连/弹窗确认/拒绝。 */
-    private fun startDirectProbe(endpoint: DirectEndpoint, targetCode: String, password: String) {
+    private fun startDirectProbe(endpoint: DirectEndpoint, code: String) {
         directProbing = true
         Log.i(TAG, "开始直连探测: ${endpoint.url}")
         showToast("正在解析域名并探测证书指纹…")
@@ -331,7 +332,7 @@ class AppState(
                         is TofuDecision.Trusted -> {
                             Log.i(TAG, "证书指纹已信任（TOFU 命中）: ${endpoint.tofuKey}")
                             openSession(
-                                ConnectParams(endpoint.url, targetCode, password, decision.fingerprint),
+                                ConnectParams(endpoint.url, code, decision.fingerprint),
                                 isReconnect = false,
                             )
                         }
@@ -341,8 +342,7 @@ class AppState(
                                 endpoint = endpoint,
                                 resolution = probe.resolution,
                                 actualFingerprint = decision.fingerprint,
-                                targetCode = targetCode,
-                                password = password,
+                                code = code,
                             )
                         }
                         is TofuDecision.Mismatch -> {
@@ -373,7 +373,7 @@ class AppState(
         Log.i(TAG, "已信任并保存证书指纹: ${dialog.endpoint.tofuKey} -> ${dialog.actualFingerprint}")
         directCertDialog = null
         openSession(
-            ConnectParams(dialog.endpoint.url, dialog.targetCode, dialog.password, dialog.actualFingerprint),
+            ConnectParams(dialog.endpoint.url, dialog.code, dialog.actualFingerprint),
             isReconnect = false,
         )
     }
@@ -407,7 +407,8 @@ class AppState(
         session = null
         realConnecting = true
         if (!isReconnect) {
-            deviceName = params.code.ifBlank { DEFAULT_DEVICE_NAME }
+            deviceName = DirectEndpoint.parse(params.url)?.host?.ifBlank { DEFAULT_DEVICE_NAME }
+                ?: DEFAULT_DEVICE_NAME
             pairingDialog = null
             keyboardVisible = false
             connectingStep = 0
@@ -448,11 +449,11 @@ class AppState(
                 reconnectAttempt = 0
                 realConnecting = false
                 val params = reconnectParams
-                val resolvedName = peerName.ifBlank {
-                    params?.code?.ifBlank { DEFAULT_DEVICE_NAME } ?: DEFAULT_DEVICE_NAME
-                }
+                val fallbackName = params?.url?.let { DirectEndpoint.parse(it)?.host }
+                    ?.ifBlank { DEFAULT_DEVICE_NAME } ?: DEFAULT_DEVICE_NAME
+                val resolvedName = peerName.ifBlank { fallbackName }
                 deviceName = resolvedName
-                params?.let { rememberRecentConnection(it.url, it.code, resolvedName) }
+                params?.let { rememberRecentConnection(it.url, resolvedName) }
                 this@AppState.remoteWidth = remoteWidth.takeIf { it > 0 } ?: 1920
                 this@AppState.remoteHeight = remoteHeight.takeIf { it > 0 } ?: 1080
                 cursorX = 0.5f
@@ -514,7 +515,8 @@ class AppState(
             override fun onSasReady(sasCode: String, peerName: String, peerPubkey: String) {
                 if (session !== created) return
                 val displayName = peerName.ifBlank {
-                    reconnectParams?.code?.ifBlank { DEFAULT_DEVICE_NAME } ?: DEFAULT_DEVICE_NAME
+                    reconnectParams?.url?.let { DirectEndpoint.parse(it)?.host }
+                        ?.ifBlank { DEFAULT_DEVICE_NAME } ?: DEFAULT_DEVICE_NAME
                 }
                 if (pairingStore?.find(peerPubkey) != null) {
                     logInfo("已配对主机，跳过 SAS 确认: $displayName sas=$sasCode key=${peerPubkey.take(12)}…")
@@ -530,7 +532,7 @@ class AppState(
             }
         }, eglContext)
         session = created
-        created.connect(params.url, params.code, params.password, params.tlsFingerprint, dns)
+        created.connect(params.url, params.code, params.tlsFingerprint, dns)
     }
 
     /** 已连接会话意外断开：保持会话页并自动重连（最多 [MAX_RECONNECT_ATTEMPTS] 次）。 */
@@ -550,12 +552,14 @@ class AppState(
         shiftOn = false
         stopClipboardWatch()
         val params = reconnectParams
-        if (!wasConnected || params == null || appContext == null ||
+        val codeRejected = isNonRetryableFailure(reason)
+        if (!wasConnected || params == null || appContext == null || codeRejected ||
             reconnectAttempt >= MAX_RECONNECT_ATTEMPTS
         ) {
             val failedRetries = reconnectAttempt
             reconnecting = false
             reconnectAttempt = 0
+            if (codeRejected) reconnectParams = null
             screen = MzScreen.Home
             keyboardVisible = false
             showToast(
@@ -747,11 +751,11 @@ class AppState(
         showToast(if (enabled) "剪贴板同步已开启" else "剪贴板同步已关闭")
     }
 
-    private fun rememberRecentConnection(url: String, code: String, name: String) {
+    private fun rememberRecentConnection(url: String, name: String) {
+        val normalizedUrl = url.trim()
         val record = RecentConnection(
-            url = url.trim(),
-            code = code.trim(),
-            name = name.trim().ifBlank { code.trim().ifBlank { DEFAULT_DEVICE_NAME } },
+            url = normalizedUrl,
+            name = name.trim().ifBlank { DEFAULT_DEVICE_NAME },
             lastConnectedAt = System.currentTimeMillis(),
         )
         val store = recentStore
@@ -760,19 +764,18 @@ class AppState(
             recentConnections = store.list()
         } else {
             recentConnections = (listOf(record) + recentConnections.filterNot {
-                it.url == record.url && it.code == record.code
+                it.url == record.url
             }).sortedByDescending { it.lastConnectedAt }.take(8)
         }
     }
 
-    /** 点击最近连接：回填主机地址与设备码，密码仍需用户手动输入。 */
+    /** 点击最近连接：回填 IP/域名，连接码仍需用户手动输入（不保存任何连接码）。 */
     fun selectRecentConnection(connection: RecentConnection) {
-        hostUrl = connection.url
-        code = connection.code
-        pass = ""
+        hostAddress = connection.url
+        connectCode = ""
         lastResolution = null
         navigate(MzScreen.Home)
-        showToast("已填入 ${connection.name}，请输入临时密码后连接")
+        showToast("已填入 ${connection.name}，请输入连接码后连接")
     }
 
     fun disconnect() {

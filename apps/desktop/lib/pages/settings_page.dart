@@ -229,11 +229,9 @@ class _NetworkPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const PanelTitle(title: '网络与直连'),
-          _SignalingServerField(state: state),
-          const SizedBox(height: 12),
           SettingRow(
             title: '直连网关',
-            subtitle: 'wss://<域名>:8443/signal，默认关闭',
+            subtitle: 'ws://<IP>:8080/ws（局域网）或 wss://<域名>:8443/ws（TLS）',
             trailing: MzSwitch(
               value: state.directGateway,
               onChanged: (v) => state.setField(() => state.directGateway = v),
@@ -260,67 +258,6 @@ class _NetworkPanel extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// 设备码模式信令服务器地址编辑框（仅内存保存，随 AppState 生命周期）。
-class _SignalingServerField extends StatefulWidget {
-  const _SignalingServerField({required this.state});
-
-  final AppState state;
-
-  @override
-  State<_SignalingServerField> createState() => _SignalingServerFieldState();
-}
-
-class _SignalingServerFieldState extends State<_SignalingServerField> {
-  late final TextEditingController _controller;
-
-  void _onChanged() {
-    final value = _controller.text;
-    if (widget.state.signalingUrl != value) {
-      widget.state.setField(() => widget.state.signalingUrl = value);
-    }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.state.signalingUrl);
-    _controller.addListener(_onChanged);
-  }
-
-  @override
-  void dispose() {
-    _controller.removeListener(_onChanged);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Padding(
-          padding: EdgeInsets.only(bottom: 6),
-          child: Text(
-            '信令服务器地址（设备码模式）',
-            style: TextStyle(fontSize: 12, color: MzColors.muted),
-          ),
-        ),
-        MzTextField(
-          controller: _controller,
-          hint: 'ws://127.0.0.1:8080/ws',
-          icon: Icons.hub_outlined,
-        ),
-        const SizedBox(height: 6),
-        const Text(
-          '仅支持 ws:// 或 wss://；修改即时生效并用于下一次设备码连接，不写入磁盘。',
-          style: TextStyle(fontSize: 11, color: MzColors.dim),
-        ),
-      ],
     );
   }
 }

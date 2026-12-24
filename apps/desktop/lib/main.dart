@@ -95,7 +95,6 @@ class _DesktopShellState extends State<DesktopShell> {
                       ),
               ),
               if (_state.connecting) ConnectingOverlay(state: _state),
-              if (_state.requestDialogOpen) RequestDialog(state: _state),
               if (_state.directPrompt != null) DirectPromptDialog(state: _state),
               Positioned(
                 left: 0,

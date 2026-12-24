@@ -15,46 +15,61 @@ class AppStateTest {
     @Test
     fun newState_hasEmptyInputsAndNoDemoHistory() {
         val state = AppState()
-        assertEquals("", state.hostUrl)
-        assertEquals("", state.code)
-        assertEquals("", state.pass)
+        assertEquals("", state.hostAddress)
+        assertEquals("", state.connectCode)
         assertTrue(state.recentConnections.isEmpty())
         assertTrue(state.pairedHosts.isEmpty())
     }
 
     @Test
-    fun recentConnection_prefillsInputs_andSelectBackfillsWithoutPassword() {
+    fun recentConnection_prefillsAddressOnly_andSelectClearsCode() {
         val store = InMemoryRecentConnectionStore()
         store.remember(
-            RecentConnection("ws://192.168.1.10:8080/ws", "MZ-REAL-01", "办公室电脑", 1000L),
+            RecentConnection("ws://192.168.1.10:8080/ws", "办公室电脑", 1000L),
         )
         val state = AppState(recentStoreOverride = store)
-        assertEquals("ws://192.168.1.10:8080/ws", state.hostUrl)
-        assertEquals("MZ-REAL-01", state.code)
+        assertEquals("ws://192.168.1.10:8080/ws", state.hostAddress)
+        assertEquals("", state.connectCode)
         assertEquals(1, state.recentConnections.size)
 
-        state.hostUrl = ""
-        state.code = ""
-        state.pass = "secret"
+        state.hostAddress = ""
+        state.connectCode = "123456"
         state.selectRecentConnection(state.recentConnections.first())
-        assertEquals("ws://192.168.1.10:8080/ws", state.hostUrl)
-        assertEquals("MZ-REAL-01", state.code)
-        assertEquals("", state.pass)
+        assertEquals("ws://192.168.1.10:8080/ws", state.hostAddress)
+        assertEquals("", state.connectCode)
         assertEquals(MzScreen.Home, state.screen)
+        assertEquals("已填入 办公室电脑，请输入连接码后连接", state.toast?.text)
     }
 
     @Test
-    fun recentConnectionStore_dedupesAndKeepsNewest() {
+    fun recentConnectionStore_dedupesByAddressAndKeepsNewest() {
         val store = InMemoryRecentConnectionStore()
         for (i in 1..10) {
-            store.remember(RecentConnection("ws://10.0.0.$i:8080/ws", "MZ-$i", "电脑 $i", i.toLong()))
+            store.remember(RecentConnection("ws://10.0.0.$i:8080/ws", "电脑 $i", i.toLong()))
         }
-        store.remember(RecentConnection("ws://10.0.0.3:8080/ws", "MZ-3", "电脑 3", 99L))
+        store.remember(RecentConnection("ws://10.0.0.3:8080/ws", "电脑 3 新", 99L))
         val list = store.list()
         assertEquals(8, list.size)
-        assertEquals("MZ-3", list.first().code)
+        assertEquals("ws://10.0.0.3:8080/ws", list.first().url)
+        assertEquals("电脑 3 新", list.first().name)
         assertEquals(99L, list.first().lastConnectedAt)
-        assertEquals(1, list.count { it.code == "MZ-3" })
+        assertEquals(1, list.count { it.url == "ws://10.0.0.3:8080/ws" })
+    }
+
+    @Test
+    fun connectRemote_validatesAddressAndSixDigitCode() {
+        val state = AppState()
+        state.connectRemote()
+        assertEquals("请填写被控电脑的 IP/域名和连接码", state.toast?.text)
+
+        state.hostAddress = "10.0.0.110"
+        state.connectCode = "12345"
+        state.connectRemote()
+        assertEquals("连接码为被控端显示的 6 位数字", state.toast?.text)
+
+        state.connectCode = "123456"
+        state.connectRemote()
+        assertEquals("当前环境无法建立连接", state.toast?.text)
     }
 
     @Test

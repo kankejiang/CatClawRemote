@@ -431,6 +431,7 @@ fun MzInput(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     password: Boolean = false,
+    numeric: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -471,7 +472,12 @@ fun MzInput(
                 cursorBrush = SolidColor(MzColors.Accent),
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
+                    keyboardType = when {
+                        password && numeric -> KeyboardType.NumberPassword
+                        password -> KeyboardType.Password
+                        numeric -> KeyboardType.Number
+                        else -> KeyboardType.Text
+                    },
                 ),
                 interactionSource = interactionSource,
                 modifier = Modifier.fillMaxWidth(),

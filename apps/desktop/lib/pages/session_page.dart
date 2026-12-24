@@ -223,7 +223,7 @@ class _SessionTopBar extends StatelessWidget {
           const SizedBox(width: 9),
           Flexible(
             child: Text(
-              '${state.deviceCode} · $endpoint',
+              state.deviceCode == endpoint ? state.deviceCode : '${state.deviceCode} · $endpoint',
               overflow: TextOverflow.ellipsis,
               style: mzMono(size: 11, color: MzColors.dim),
             ),

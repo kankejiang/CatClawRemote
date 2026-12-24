@@ -103,7 +103,7 @@ fun HomeScreen(state: AppState) {
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        "成功连接一台电脑后，会自动把地址和设备码保存在这里。",
+                        "成功连接一台电脑后，会自动把 IP/域名保存到这里，连接码不会保存。",
                         color = MzColors.Dim,
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
@@ -202,7 +202,7 @@ private fun HeroCard(state: AppState) {
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "填写被控电脑打印的地址（wss:// 直连首次需确认证书指纹）、设备码与临时密码。",
+                "填写被控电脑的 IP 或域名（支持 IPv4 / IPv6 与 DDNS 域名）和 6 位连接码。永久连接码可重复使用；临时连接码仅本次会话有效，结束后失效。",
                 color = MzColors.Muted,
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp,
@@ -210,12 +210,12 @@ private fun HeroCard(state: AppState) {
             Spacer(Modifier.height(14.dp))
 
             MzInput(
-                value = state.hostUrl,
+                value = state.hostAddress,
                 onValueChange = {
-                    state.hostUrl = it
+                    state.hostAddress = it
                     state.lastResolution = null
                 },
-                placeholder = "主机地址，如 ws://IP:8080/ws 或 wss://域名:8443/ws",
+                placeholder = "电脑 IP 或域名（如 10.0.0.110 或 pc.example.com）",
                 icon = Icons.Outlined.Public,
             )
             val resolution = state.lastResolution
@@ -232,18 +232,12 @@ private fun HeroCard(state: AppState) {
             }
             Spacer(Modifier.height(9.dp))
             MzInput(
-                value = state.code,
-                onValueChange = { state.code = it },
-                placeholder = "输入被控端显示的设备码",
-                icon = Icons.Outlined.Monitor,
-            )
-            Spacer(Modifier.height(9.dp))
-            MzInput(
-                value = state.pass,
-                onValueChange = { state.pass = it },
-                placeholder = "临时密码（被控端启动时打印）",
+                value = state.connectCode,
+                onValueChange = { state.connectCode = it.filter(Char::isDigit).take(6) },
+                placeholder = "6 位连接码（永久 / 临时）",
                 icon = Icons.Outlined.Lock,
                 password = true,
+                numeric = true,
             )
             Spacer(Modifier.height(9.dp))
             MzButton(
@@ -277,7 +271,7 @@ private fun HeroCard(state: AppState) {
 fun DeviceCard(
     state: AppState,
     connection: RecentConnection,
-    detail: String = "${connection.code} · ${formatLastConnected(connection.lastConnectedAt)}",
+    detail: String = "${connection.url} · ${formatLastConnected(connection.lastConnectedAt)}",
 ) {
     Row(
         modifier = Modifier

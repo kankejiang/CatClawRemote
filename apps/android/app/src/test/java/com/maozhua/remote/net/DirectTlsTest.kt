@@ -34,13 +34,22 @@ class DirectTlsTest {
 
         val trailingSlash = DirectEndpoint.parse("ws://10.0.0.110:8080/")!!
         assertEquals("ws", trailingSlash.scheme)
-        assertEquals(80, DirectEndpoint.parse("ws://10.0.0.110")!!.port)
+        assertEquals(8080, DirectEndpoint.parse("ws://10.0.0.110")!!.port)
         assertEquals("/ws", trailingSlash.path)
         assertEquals("/custom", DirectEndpoint.parse("wss://pc.example.com:8443/custom")!!.path)
 
         val legacy = DirectEndpoint.parse("10.0.0.110:8080")!!
         assertEquals("ws://10.0.0.110:8080/ws", legacy.url)
         assertFalse(legacy.isSecure)
+
+        // 极简输入：只填 IP 或域名（含 DDNS 域名）时默认 ws:// + 8080 端口。
+        val bareIpv4 = DirectEndpoint.parse("10.0.0.110")!!
+        assertEquals("ws://10.0.0.110:8080/ws", bareIpv4.url)
+        assertTrue(bareIpv4.isIpLiteral)
+        val bareDomain = DirectEndpoint.parse("home.example.org")!!
+        assertEquals("ws://home.example.org:8080/ws", bareDomain.url)
+        assertFalse(bareDomain.isIpLiteral)
+        assertFalse(bareDomain.isSecure)
     }
 
     @Test
@@ -52,6 +61,16 @@ class DirectTlsTest {
         assertTrue(ipv6.isIpLiteral)
         assertTrue(ipv6.isSecure)
 
+        val bareIpv6 = DirectEndpoint.parse("2408:8207::1")!!
+        assertEquals("ws", bareIpv6.scheme)
+        assertEquals(8080, bareIpv6.port)
+        assertEquals("ws://[2408:8207::1]:8080/ws", bareIpv6.url)
+        assertTrue(bareIpv6.isIpLiteral)
+
+        val bracketedPort = DirectEndpoint.parse("[2408:8207::1]:9000")!!
+        assertEquals(9000, bracketedPort.port)
+        assertEquals("ws://[2408:8207::1]:9000/ws", bracketedPort.url)
+
         val ipv4 = DirectEndpoint.parse("wss://10.0.0.110:8443/ws")!!
         assertTrue(ipv4.isIpLiteral)
         assertTrue(ipv4.isSecure)
@@ -61,7 +80,8 @@ class DirectTlsTest {
         assertNull(DirectEndpoint.parse("wss://"))
         assertNull(DirectEndpoint.parse("wss://pc.example.com:99999/ws"))
         assertNull(DirectEndpoint.parse("wss://[2408:8207::1/ws"))
-        assertNull(DirectEndpoint.parse("wss://2408:8207::1:8443/ws"))
+        assertNull(DirectEndpoint.parse("wss://[zzzz::1]:8443/ws"))
+        assertNull(DirectEndpoint.parse("wss://2408:8207::1:99999/ws"))
     }
 
     @Test

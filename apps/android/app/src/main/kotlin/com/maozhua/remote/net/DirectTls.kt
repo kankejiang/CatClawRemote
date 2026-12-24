@@ -40,7 +40,11 @@ data class DirectEndpoint(
     val isIpLiteral: Boolean get() = isIpLiteralHost(host)
 
     companion object {
-        /** 解析主页输入：缺省 scheme 按历史行为补 `ws://`，缺省路径补 `/ws`。 */
+        /**
+         * 解析连接页输入：支持直接填写 IPv4、IPv6、域名（含 DDNS）或完整 ws/wss 地址。
+         * 未指定协议时补 `ws://`；ws 缺省端口按猫爪局域网网关默认端口 8080，wss 缺省 443；
+         * 缺省路径补 `/ws`。裸 IPv6 字面量按默认端口处理，指定端口请用 `[addr]:port`。
+         */
         fun parse(raw: String): DirectEndpoint? {
             var text = raw.trim()
             if (text.isEmpty()) return null
@@ -72,24 +76,27 @@ data class DirectEndpoint(
                     else -> return null
                 }
             } else {
-                val firstColon = authority.indexOf(':')
-                val lastColon = authority.lastIndexOf(':')
-                if (firstColon >= 0 && firstColon != lastColon) {
-                    // 未加方括号的 IPv6 字面量存在端口歧义，要求使用 [addr]:port 形式
-                    return null
-                }
-                if (lastColon >= 0) {
-                    rawHost = authority.substring(0, lastColon)
-                    portText = authority.substring(lastColon + 1)
-                } else {
-                    rawHost = authority
-                    portText = ""
+                when (authority.count { it == ':' }) {
+                    0 -> {
+                        rawHost = authority
+                        portText = ""
+                    }
+                    1 -> {
+                        val idx = authority.indexOf(':')
+                        rawHost = authority.substring(0, idx)
+                        portText = authority.substring(idx + 1)
+                    }
+                    else -> {
+                        // 裸 IPv6 字面量（不带端口）；带端口必须使用 [addr]:port。
+                        rawHost = authority
+                        portText = ""
+                    }
                 }
             }
             val host = rawHost.trimEnd('.').lowercase(Locale.ROOT)
             if (host.isEmpty() || host.any { it.isWhitespace() }) return null
-            if (host.contains(':') && !isIpLiteralHost(host)) return null
-            val defaultPort = if (scheme == "wss") 443 else 80
+            if (host.contains(':') && !isValidIpv6Literal(host)) return null
+            val defaultPort = if (scheme == "wss") 443 else 8080
             val port = if (portText.isEmpty()) {
                 defaultPort
             } else {
@@ -106,8 +113,17 @@ data class DirectEndpoint(
     }
 }
 
+private fun isValidIpv6Literal(host: String): Boolean {
+    if (!host.contains(':')) return false
+    return try {
+        InetAddress.getByName(host) is Inet6Address
+    } catch (_: Throwable) {
+        false
+    }
+}
+
 fun isIpLiteralHost(host: String): Boolean {
-    if (host.contains(':')) return true
+    if (host.contains(':')) return isValidIpv6Literal(host)
     val parts = host.split('.')
     if (parts.size != 4) return false
     return parts.all { part ->

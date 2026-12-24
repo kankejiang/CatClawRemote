@@ -146,16 +146,17 @@ Android 主控端与 Windows 被控端已打通真实链路：OkHttp WebSocket �
 
 ```powershell
 # Windows 被控端（需要交互式桌面会话；首次运行需允许防火墙入站）
-cargo run -p mz-host --release -- --bind 0.0.0.0:8080 --password 123456
+# --permanent-code 为 6 位永久连接码（旧 --password 作为别名）；也可省略，由本地配置文件持久化
+cargo run -p mz-host --release -- --bind 0.0.0.0:8080 --permanent-code 123456
 # 启动后打印示例：
 # 局域网信令: ws://10.0.0.110:8080/ws
-# 设备码: MZ-8F3K-2Q
-# 一次性密码: 123456
+# 永久连接码: 654321
+# 临时连接码: 123456（仅本次会话有效，会话结束后立即失效）
 ```
 
 ```powershell
 # Windows 被控端直连模式（WSS + 自签名证书 + 指纹固定；默认监听 0.0.0.0:8443）
-cargo run -p mz-host --release -- --direct --password 123456 --tls-cert-dir <证书目录> --tls-san pc.example.com
+cargo run -p mz-host --release -- --direct --permanent-code 123456 --tls-cert-dir <证书目录> --tls-san pc.example.com
 # 启动后打印示例：
 # 直连 WSS 信令: wss://10.0.0.110:8443/ws
 # 证书指纹 (SHA-256): fcdaca0a6335345ebbf4ed0b10a33508f89ebe5a82bcd4e2d2ac284d44fae229
@@ -164,15 +165,15 @@ cargo run -p mz-host --release -- --direct --password 123456 --tls-cert-dir <证
 Windows 服务模式（管理员终端；LocalSystem 开机自启，按活动登录会话监督交互 Agent，默认服务名 `CatClawRemoteHost`）：
 
 ```powershell
-# 安装并启动服务（后台无终端确认，必须显式 --auto-accept；未给 --password 时会生成并打印一次性密码）
-cargo run -p mz-host --release -- --install-service --auto-accept --password 123456 --bind 0.0.0.0:8080
+# 安装并启动服务（后台无终端确认，必须显式 --auto-accept；未给 --permanent-code 时会由服务配置持久化保存永久连接码）
+cargo run -p mz-host --release -- --install-service --auto-accept --permanent-code 123456 --bind 0.0.0.0:8080
 cargo run -p mz-host --release -- --service-status
 cargo run -p mz-host --release -- --uninstall-service
 ```
 
 服务配置（普通 Agent 参数 + DPAPI 机器作用域加密的一次性密码，密码不进 Agent 命令行）位于 `%ProgramData%\CatClawRemote\service.json`，服务日志位于 `%ProgramData%\CatClawRemote\logs\service.log`，Agent 日志位于 `%LOCALAPPDATA%\CatClawRemote\logs\agent.log`；服务部署建议显式传入共享的 `--identity`、`--pairing`、`--tls-cert-dir` 路径。当前已实测服务安装/自动启动/退出退避重启/停止卸载与登录界面 SYSTEM 回退 Agent 拉起；已登录用户会话、登录界面真实主控连接及 UAC/锁屏安全桌面输入待后续验证（见 [docs/screenshots/service/verification.txt](docs/screenshots/service/verification.txt)）。
 
-Android 端（`apps/android` 构建并安装 `app-debug.apk`）打开首页，填写主机地址 `ws://10.0.0.110:8080/ws`（或直连模式 `wss://域名或IP:8443/ws`，首次连接需核对并信任证书指纹）、设备码、临时密码，点击「连接电脑」：连接成功后自动进入横屏全屏会话。手势：**单击**=左键单击，**双击**=左键双击，**长按震动后直接松开**=右键单击，**长按震动后滑动**=按住左键拖拽，**双指上下滑动**=滚轮，**双指捏合**=本地缩放（放大后双指拖动平移）；底栏提供左键/右键/ Ctrl/Alt/Del/Win/Tab/Esc/键盘/断开；键盘内 Fn 切 F1–F12、123 切数字符号层；点击左上角 HUD 切换画质档位；剪贴板文本自动双向同步（「我的」可关闭），断线后自动重连并显示重连进度。也可用 Windows 端启动参数自定义 `--device-id`、`--password`、`--fps`、`--max-width`、`--quality`、`--direct`、`--tls-cert-dir`、`--tls-san`；Android 默认 `usesCleartextTraffic=true` 仅用于局域网 `ws://` PoC，`wss://` 直连使用 TOFU 证书指纹校验。
+Android 端（`apps/android` 构建并安装 `app-debug.apk`）打开首页，填写被控电脑 IP 或域名（如 `10.0.0.110` 或 `pc.example.com`，支持 IPv4 / IPv6 / DDNS 域名）与 6 位连接码（永久或临时），点击「连接电脑」：连接成功后自动进入横屏全屏会话。公网 WSS 直连可填写 `wss://域名或IP:8443/ws`，首次连接需核对并信任证书指纹；临时连接码在本次会话结束后失效，客户端会停止自动重连并提示。手势：**单击**=左键单击，**双击**=左键双击，**长按震动后直接松开**=右键单击，**长按震动后滑动**=按住左键拖拽，**双指上下滑动**=滚轮，**双指捏合**=本地缩放（放大后双指拖动平移）；底栏提供左键/右键/ Ctrl/Alt/Del/Win/Tab/Esc/键盘/断开；键盘内 Fn 切 F1–F12、123 切数字符号层；点击左上角 HUD 切换画质档位；剪贴板文本自动双向同步（「我的」可关闭），断线后自动重连并显示重连进度。也可用 Windows 端启动参数自定义 `--device-id`、`--password`、`--fps`、`--max-width`、`--quality`、`--direct`、`--tls-cert-dir`、`--tls-san`；Android 默认 `usesCleartextTraffic=true` 仅用于局域网 `ws://` PoC，`wss://` 直连使用 TOFU 证书指纹校验。
 
 当前边界：局域网 `ws://`（仅隔离/受信网络，启动时提示安全警告）与直连 `wss://`（自签 + TOFU）均可用、单主控会话；被控端默认终端 `[y/N]` 确认（`--auto-accept` 仅测试/受信环境）；画面默认 H.264 视频轨（WGC 捕获、初始化失败回退 GDI，Media Foundation H.264 编码：硬件 MFT 优先并解锁异步 MFT、不可用/失败时回退软件 MFT，响应 RTCP PLI/FIR 按需输出 IDR），JPEG 帧保留为回退（960/1280/1600 宽档位）；默认抓主显示器，可用 `--monitor primary|编号` 选择其他显示器（`--list-monitors` 列出编号/名称/分辨率/位置/主显示器标记与 DPI 缩放；WGC 画面含光标，GDI 回退不含光标）；剪贴板仅同步纯文本（不支持图片/文件，单条最多 8000 字）；断线重连最多重试 3 次；Windows 被控端支持多显示器枚举/选择与 Per-Monitor V2 DPI 感知（`--list-monitors` / `--monitor primary|编号`，捕获、输入坐标与 `--privacy-screen` 均作用于所选显示器；Linux 多显示器待补；当前验证环境为单虚拟显示器，真实多屏人工验证待补）；Windows 与 Linux 被控端已支持文件接收（`mz-host`/`mz-linux-host --file-dir <目录>` 显式启用，默认关闭；`mz-lan` 提供 `send_file`/`FileReceiver`：独立 `file` DataChannel、64KB 分块、SHA-256 校验、跨会话断点续传、文件名安全校验与不覆盖冲突；PC 桌面主控端在会话工具栏「文件」打开文件传输面板，输入本地路径经 Rust FFI `send_file` 发送并展示本次发送记录/状态/Toast，已在 Linux 真实端到端验证；PC 桌面图形文件选择器（Linux GTK / Windows `GetOpenFileNameW` 原生文件对话框，仅返回所选路径）、进度/暂停/取消与接收端磁盘空间预检（`insufficient_space` 拒绝并中文提示）已完成并在 Linux 真实端到端验证；终端被控端默认逐文件 y/N 确认（`file_confirm` 随人工确认开启、`--auto-accept` 默认关闭、`--file-confirm` 可强制；拒绝回复 `user_rejected` 并中文提示，Windows 服务/Agent 禁止强制确认）已完成并在 Linux PTY 真实端到端验证；Android 文件面板、GUI 被控端确认弹窗与被控端到主控端文件回传待后续）；Windows 被控端支持系统声音采集（`mz-host --audio` 显式启用，默认关闭：WASAPI loopback 采集默认播放设备混音 → 48 kHz 立体声 Opus 20ms 帧/96 kbps → WebRTC `audio/opus` 音频轨；不采集麦克风、不落盘，需主控 offer 含 `m=audio`；Android/Flutter Desktop/Linux 主控端音频播放与开关 UI 待后续）；不支持麦克风与 GUI 被控端确认弹窗；直连模式支持自签 + 指纹固定或 ACME HTTP-01 自动申请/续期（`--acme-config`，真实域名/80 端口联调待补）；Windows 被控端支持 `--privacy-screen` 隐私屏（远端会话期间本地显示器黑屏并排除抓屏、会话结束自动关闭）；Linux 被控端支持 `--privacy-screen` 隐私屏（X11 全屏黑色覆盖窗口 + 可选空白光标，本地显示器与主控端远端画面均为黑色，会话结束自动恢复，已在 Debian 双 Xvfb 真实端到端验证）；被控端支持 `--ddns-config` 启用 DDNS 更新（Cloudflare/DuckDNS/RFC 2136，Cloudflare/DuckDNS 以本地模拟 API 验证，真实账号联调待 Token）；Android 最近连接与已配对电脑均为本机真实持久化记录（不含演示数据），真实扫码/自动发现/应用内允许或拒绝连接请求尚未实现（对应演示入口已移除）；PC Flutter 前端在加载到 `mz_ffi` 动态库并使用「域名/IP 直连」时已接入真实 Rust FFI 会话：优先协商 H.264 视频轨并由 Rust OpenH264 软件解码为 RGBA 帧经 `RawImage` 显示（不支持视频时显示 JPEG 回退帧 `Image.memory`）、真实诊断/历史与鼠标/键盘输入转发，直连 TOFU 信任记录持久化到本机用户目录 `direct-trust.json`（仅主机键与叶证书 SHA-256）；真实 H.264 视频轨端到端已有本地 HostRuntime 集成测试覆盖；设备码模式在动态库可用时使用设置页配置的信令服务器地址（默认 `ws://127.0.0.1:8080/ws`，仅内存）启动真实会话（未加载动态库时仍为模拟界面）；H.264 视频轨解码后的 RGBA 帧优先经 Flutter 原生平台纹理（Linux `FlPixelBufferTexture` 已实测，Windows 软件像素缓冲纹理桥已实现并语法检查）由 Rust C ABI `mz_ffi_copy_latest_rgba` 直接拉取显示，原生桥不可用时回退 `RawImage`；Linux runner 已通过 CMake 自动构建并打包 `libmz_ffi.so`；T4.4 键盘支持 CapsLock/NumLock/小键盘/F13–F24 与单码点 Unicode（Windows `SendInput Unicode`/Linux X11 空闲 keycode 临时映射）、相对指针模式与快捷键说明弹窗已在 Linux 真实端到端验证；T4.8 文件传输面板（路径输入、Rust FFI `send_file`、发送记录、进度/暂停/取消并保留断点续传）与 Linux 被控端 `--file-dir` 文件接收已在 Linux 真实端到端验证；T4.5/T5.6 真实会话意外断开自动重连（最多 3 次、重连界面与失败提示、遵循 `autoReconnect`、手动断开取消）已在 Linux 真实端到端验证；T3.5/T4.4 剪贴板文本双向同步（主控端 700ms 轮询、基线不发送、去回声、工具栏「剪贴板」开关与 Linux 被控端 X11 `CLIPBOARD` 选区）已在 Linux 双 Xvfb + xclip 真实端到端验证；T4.4 文本输入面板（本地输入法组合后整段发送，ASCII US 布局/Shift、中文全角标点与 Unicode keysym、换行/制表符、4096 字符上限）已在 Linux 双 Xvfb + xev 真实端到端验证；Windows D3D11VA/GPU 共享纹理与实机运行验证、真实被控端长时 H.264 性能基准、远端画面内联输入法/多指手势、文件传输图形选择器/文件回传与 Windows 自动打包实跑待后续；Windows 主控端与安卓被控端尚未实现。安全评审/隐私说明见 [docs/security-review.md](docs/security-review.md)、[docs/privacy.md](docs/privacy.md)；实测截图与日志见 [docs/screenshots/android-windows/](docs/screenshots/android-windows/verification.txt)。
 

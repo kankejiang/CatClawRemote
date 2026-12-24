@@ -60,7 +60,7 @@ fun ConnectingOverlay(state: AppState) {
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "${state.code} · 正在建立加密连接",
+                "${state.hostAddress} · 正在建立加密连接",
                 color = MzColors.Muted,
                 fontSize = 11.5.sp,
                 textAlign = TextAlign.Center,

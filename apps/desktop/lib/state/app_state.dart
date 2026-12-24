@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,18 +49,17 @@ const remoteMonitors = <RemoteMonitor>[
   RemoteMonitor(id: 2, name: '扩展显示器', width: 2560, height: 1440, scale: 1.25),
 ];
 
-class RecentDevice {
-  const RecentDevice({
+/// 最近成功连接的电脑（仅保存地址与显示名，不保存连接码）。
+class RecentConnection {
+  const RecentConnection({
     required this.name,
-    required this.sub,
-    required this.os,
-    required this.online,
+    required this.address,
+    required this.lastConnectedAt,
   });
 
   final String name;
-  final String sub;
-  final String os;
-  final bool online;
+  final String address;
+  final DateTime lastConnectedAt;
 }
 
 class HistoryEntry {
@@ -155,68 +152,7 @@ const _asciiShiftedKey = <int, int>{
   0x7E: 0x60, // ~ -> `
 };
 
-const recentDevices = <RecentDevice>[
-  RecentDevice(
-    name: 'Windows 工作站',
-    sub: 'MZ-8F3K-2Q · 10.0.0.108 · Windows 11',
-    os: 'win',
-    online: true,
-  ),
-  RecentDevice(
-    name: 'Ubuntu 开发机',
-    sub: 'MZ-LNX-9D · 10.0.0.120 · Debian 13',
-    os: 'linux',
-    online: true,
-  ),
-  RecentDevice(
-    name: '设计部 iMac',
-    sub: 'MZ-MAC-3A · 上次连接 昨天 18:22',
-    os: 'mac',
-    online: false,
-  ),
-];
-
-const historyEntries = <HistoryEntry>[
-  HistoryEntry(
-    name: 'Windows 工作站',
-    id: 'MZ-8F3K-2Q',
-    os: 'win',
-    date: '今天 10:12',
-    duration: '12 分 38 秒',
-    latency: '12 ms',
-    status: '已结束',
-  ),
-  HistoryEntry(
-    name: 'Ubuntu 开发机',
-    id: 'MZ-LNX-9D',
-    os: 'linux',
-    date: '今天 09:40',
-    duration: '26 分 04 秒',
-    latency: '8 ms',
-    status: '已结束',
-  ),
-  HistoryEntry(
-    name: '设计部 iMac',
-    id: 'MZ-MAC-3A',
-    os: 'mac',
-    date: '昨天 18:22',
-    duration: '41 分 12 秒',
-    latency: '21 ms',
-    status: '已结束',
-  ),
-  HistoryEntry(
-    name: 'Windows 工作站',
-    id: 'MZ-8F3K-2Q',
-    os: 'win',
-    date: '昨天 15:08',
-    duration: '7 分 55 秒',
-    latency: '14 ms',
-    status: '已结束',
-  ),
-];
-
-/// PC 端界面状态。当前为前端演示数据（与 design/maozhua-ui-demo.html 一致），
-/// 后续接入 Rust 后端（flutter_rust_bridge）时替换为真实会话事件。
+/// PC 端界面状态：连接页只接收 IP/域名 + 6 位连接码，不预置任何演示记录。
 class AppState extends ChangeNotifier {
   AppState({
     HostLookup? hostLookup,
@@ -255,9 +191,8 @@ class AppState extends ChangeNotifier {
 
   PcView view = PcView.devices;
 
-  String deviceName = 'Windows 工作站';
-  String deviceCode = 'MZ-8F3K-2Q';
-  String hostPass = '482916';
+  String deviceName = '被控电脑';
+  String deviceCode = '';
   bool hostAllowed = true;
   bool remember = true;
   String historyFilter = 'all';
@@ -266,15 +201,16 @@ class AppState extends ChangeNotifier {
   bool connecting = false;
   int connectingStep = 0;
 
-  // 被控确认弹窗
+  // 被控端状态仅作为界面设置占位；实际被控服务由 mz-host / mz-linux-host 提供。
   bool requestDialogOpen = false;
 
   // 远程会话远端光标（0–1 归一化）
   double cursorX = 0.58;
   double cursorY = 0.44;
 
-  // 连接/历史/诊断（T4.5）
-  List<HistoryEntry> history = List<HistoryEntry>.of(historyEntries);
+  // 连接/历史/诊断（T4.5）；不预置任何演示记录
+  List<HistoryEntry> history = <HistoryEntry>[];
+  List<RecentConnection> recentConnections = <RecentConnection>[];
   String? connectError;
   SessionDiagnostics diagnostics = SessionDiagnostics.preview;
   bool diagnosticsOpen = false;
@@ -282,18 +218,13 @@ class AppState extends ChangeNotifier {
   int _statsTick = 0;
   Timer? _statsTimer;
 
-  // 域名/IP 直连（T4.7）
-  String connectMode = 'code';
+  // IP/域名 + 连接码直连
   bool directBusy = false;
   HostResolution? directResolution;
   DirectPrompt? directPrompt;
   DirectSessionInfo? activeDirect;
   final Map<String, String> directTrusted = {};
-  String? _pendingDirectPassword;
-  String? _pendingDirectDeviceId;
-
-  /// 设备码模式信令服务器地址（T4.5/T4.3：仅内存配置，不写入磁盘）。
-  String signalingUrl = 'ws://127.0.0.1:8080/ws';
+  String? _pendingDirectCode;
   String? _nativeIpFamily;
   String? _nativePreferredAddress;
 
@@ -367,7 +298,6 @@ class AppState extends ChangeNotifier {
   Timer? _finishTimer;
   bool _disposed = false;
   int _toastSeq = 0;
-  int _passSeed = 0;
 
   void setView(PcView next) {
     if (view == next) return;
@@ -380,155 +310,31 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 校验临时密码格式；返回错误提示，合法时返回 `null`。
-  static String? validatePassword(String password) {
-    final normalizedPassword = password.trim();
-    if (normalizedPassword.isEmpty) {
-      return '请输入临时密码（6 位数字）';
+  /// 校验连接码格式（被控端显示的 6 位数字，永久或临时均可）。
+  static String? validateConnectCode(String code) {
+    final normalized = code.trim();
+    if (normalized.isEmpty) {
+      return '请输入连接码（被控端显示的 6 位数字）';
     }
-    if (!RegExp(r'^\d{6}$').hasMatch(normalizedPassword)) {
-      return '临时密码应为 6 位数字';
-    }
-    return null;
-  }
-
-  /// 校验设备码格式；返回错误提示，合法时返回 `null`。
-  static String? validateDeviceCode(String code) {
-    final normalizedCode = code.trim().toUpperCase();
-    if (normalizedCode.isEmpty) {
-      return '请输入设备码（例如 MZ-8F3K-2Q）';
-    }
-    if (!RegExp(r'^[A-Z0-9-]{4,20}$').hasMatch(normalizedCode)) {
-      return '设备码格式无效：仅支持字母、数字与连字符（4–20 位）';
+    if (!RegExp(r'^\d{6}$').hasMatch(normalized)) {
+      return '连接码应为 6 位数字';
     }
     return null;
   }
 
-  /// 校验设备码与临时密码格式；返回错误提示，合法时返回 `null`。
-  static String? validateConnectInput(String code, String password) {
-    final codeError = validateDeviceCode(code);
-    if (codeError != null) return codeError;
-    return validatePassword(password);
-  }
-
-  /// 校验设备码模式信令服务器地址（仅 `ws://` / `wss://`，不允许用户信息、查询参数或片段）；
-  /// 合法时返回 `null`。
-  static String? validateSignalingUrl(String raw) {
-    final input = raw.trim();
-    if (input.isEmpty) {
-      return '请在设置中填写信令服务器地址（ws:// 或 wss://）';
-    }
-    Uri? uri;
-    try {
-      uri = Uri.tryParse(input);
-    } on FormatException {
-      uri = null;
-    }
-    if (uri == null || uri.host.isEmpty) {
-      return '信令服务器地址格式无效（示例：ws://127.0.0.1:8080/ws）';
-    }
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'ws' && scheme != 'wss') {
-      return '信令服务器地址仅支持 ws:// 或 wss://';
-    }
-    if (uri.userInfo.isNotEmpty) {
-      return '信令服务器地址不支持用户名或密码';
-    }
-    if (uri.hasQuery || uri.hasFragment) {
-      return '信令服务器地址不支持查询参数或片段';
-    }
-    return null;
-  }
-
-  /// 规范化设备码模式信令服务器地址（默认路径 `/ws`）；非法返回 `null`。
-  static Uri? parseSignalingUrl(String raw) {
-    if (validateSignalingUrl(raw) != null) return null;
-    final uri = Uri.parse(raw.trim());
-    final path = uri.path.isEmpty ? '/ws' : uri.path;
-    return Uri(
-      scheme: uri.scheme.toLowerCase(),
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: path,
-    );
-  }
-
-  static String _signalingIpFamily(String host) {
-    final literal = InternetAddress.tryParse(host);
-    if (literal != null) {
-      return literal.type == InternetAddressType.IPv4 ? 'IPv4' : 'IPv6';
-    }
-    return '信令服务器';
-  }
-
-  /// 切换连接方式：`code`（设备码）或 `direct`（域名/IP 直连）。
-  void setConnectMode(String mode) {
-    if (connectMode == mode || connecting || directBusy) return;
-    connectMode = mode;
-    connectError = null;
-    directResolution = null;
-    directPrompt = null;
-    notifyListeners();
-  }
-
-  /// 设备码连接入口：格式校验失败时展示错误提示，不进入握手。
+  /// 统一连接入口：被控电脑的 IP/域名 + 6 位连接码（永久或临时）。
   ///
-  /// 动态库可用时使用设置中的信令服务器地址（`signalingUrl`）启动真实 Rust FFI 会话；
-  /// 未加载动态库时保持本地模拟握手。
-  bool tryConnect(String code, String password) {
-    final error = validateConnectInput(code, password);
-    connectError = error;
-    if (error != null) {
-      notifyListeners();
-      addToast('无法连接：$error');
-      return false;
-    }
-    final normalized = code.trim().toUpperCase();
-    final matched = recentDevices
-        .where((device) => device.sub.toUpperCase().contains(normalized))
-        .toList();
-    final name = matched.isNotEmpty ? matched.first.name : '远端电脑';
-    if (nativeBridge != null) {
-      final urlError = validateSignalingUrl(signalingUrl);
-      if (urlError != null) {
-        _reportConnectError(urlError);
-        return false;
-      }
-      final uri = parseSignalingUrl(signalingUrl)!;
-      activeDirect = null;
-      directResolution = null;
-      directPrompt = null;
-      deviceName = name;
-      deviceCode = normalized;
-      _nativeIpFamily = _signalingIpFamily(uri.host);
-      _nativePreferredAddress = uri.host;
-      _launchNativeSession(
-        wsUrl: uri.toString(),
-        deviceId: normalized,
-        password: password,
-        tlsFingerprint: null,
-      );
-      return true;
-    }
-    activeDirect = null;
-    directResolution = null;
-    deviceCode = normalized;
-    startConnect(name);
-    return true;
-  }
+  /// `ws://` 局域网直连直接发起会话；`wss://` 先解析 A/AAAA 并探测叶证书指纹做 TOFU。
+  Future<bool> tryConnect(String rawAddress, String code) =>
+      tryDirectConnect(rawAddress, code);
 
-  /// 域名/IP 直连入口（T4.7）：解析 A/AAAA → 只读 TLS 探测叶证书指纹 → TOFU 判定。
-  Future<bool> tryDirectConnect(
-    String rawAddress,
-    String deviceId,
-    String password,
-  ) async {
+  /// 解析 IP/域名 → 可选 TLS 探测与 TOFU 判定 → 启动真实 FFI 会话（或本地模拟握手）。
+  Future<bool> tryDirectConnect(String rawAddress, String code) async {
     if (directBusy || connecting) return false;
     connectError = null;
     directPrompt = null;
     directResolution = null;
-    _pendingDirectPassword = null;
-    _pendingDirectDeviceId = null;
+    _pendingDirectCode = null;
     DirectEndpoint endpoint;
     try {
       endpoint = DirectEndpoint.parse(rawAddress);
@@ -536,17 +342,12 @@ class AppState extends ChangeNotifier {
       _reportConnectError(error.message);
       return false;
     }
-    final deviceError = validateDeviceCode(deviceId);
-    if (deviceError != null) {
-      _reportConnectError(deviceError);
+    final codeError = validateConnectCode(code);
+    if (codeError != null) {
+      _reportConnectError(codeError);
       return false;
     }
-    final passwordError = validatePassword(password);
-    if (passwordError != null) {
-      _reportConnectError(passwordError);
-      return false;
-    }
-    final normalizedDeviceId = deviceId.trim().toUpperCase();
+    final normalizedCode = code.trim();
     directBusy = true;
     notifyListeners();
     try {
@@ -555,6 +356,12 @@ class AppState extends ChangeNotifier {
         lookup: _hostLookup,
       );
       directResolution = resolution;
+      if (!endpoint.isSecure) {
+        directBusy = false;
+        notifyListeners();
+        _beginDirectConnection(endpoint, resolution, null, normalizedCode);
+        return true;
+      }
       final probe = await _certificateProbe(endpoint);
       final fingerprint = normalizeFingerprint(probe);
       final status = evaluateTofu(
@@ -571,13 +378,11 @@ class AppState extends ChangeNotifier {
             endpoint,
             resolution,
             fingerprint,
-            normalizedDeviceId,
-            password,
+            normalizedCode,
           );
           return true;
         case TofuStatus.firstSeen:
-          _pendingDirectDeviceId = normalizedDeviceId;
-          _pendingDirectPassword = password;
+          _pendingDirectCode = normalizedCode;
           directPrompt = DirectPrompt(
             kind: DirectPromptKind.confirm,
             endpoint: endpoint,
@@ -604,7 +409,7 @@ class AppState extends ChangeNotifier {
       return false;
     } catch (error) {
       directBusy = false;
-      _reportConnectError('直连失败：$error');
+      _reportConnectError('连接失败：$error');
       return false;
     }
   }
@@ -618,24 +423,22 @@ class AppState extends ChangeNotifier {
   void _beginDirectConnection(
     DirectEndpoint endpoint,
     HostResolution resolution,
-    String fingerprint,
-    String deviceId,
-    String password,
+    String? fingerprint,
+    String code,
   ) {
     activeDirect = DirectSessionInfo(
       endpoint: endpoint,
       resolution: resolution,
-      fingerprint: fingerprint,
+      fingerprint: fingerprint ?? '',
     );
     deviceName = endpoint.host;
-    deviceCode = deviceId;
+    deviceCode = endpoint.displayAddress;
     if (nativeBridge != null) {
       _startNativeDirectSession(
         endpoint,
         resolution,
         fingerprint,
-        deviceId,
-        password,
+        code,
       );
     } else {
       startConnect(endpoint.host);
@@ -646,16 +449,14 @@ class AppState extends ChangeNotifier {
   void confirmDirectTrust() {
     final prompt = directPrompt;
     if (prompt == null || prompt.kind != DirectPromptKind.confirm) return;
-    final deviceId = _pendingDirectDeviceId;
-    final password = _pendingDirectPassword;
-    if (deviceId == null || password == null) {
+    final code = _pendingDirectCode;
+    if (code == null) {
       directPrompt = null;
       notifyListeners();
-      addToast('请重新输入设备码与临时密码后再连接');
+      addToast('请重新输入连接码后再连接');
       return;
     }
-    _pendingDirectDeviceId = null;
-    _pendingDirectPassword = null;
+    _pendingDirectCode = null;
     directTrusted[prompt.endpoint.hostKey] = prompt.fingerprint;
     directPrompt = null;
     directResolution = prompt.resolution;
@@ -668,8 +469,7 @@ class AppState extends ChangeNotifier {
       prompt.endpoint,
       prompt.resolution,
       prompt.fingerprint,
-      deviceId,
-      password,
+      code,
     );
   }
 
@@ -677,8 +477,7 @@ class AppState extends ChangeNotifier {
   void cancelDirectPrompt() {
     if (directPrompt == null) return;
     directPrompt = null;
-    _pendingDirectDeviceId = null;
-    _pendingDirectPassword = null;
+    _pendingDirectCode = null;
     notifyListeners();
   }
 
@@ -698,8 +497,7 @@ class AppState extends ChangeNotifier {
     if (prompt == null) return;
     directTrusted.remove(prompt.endpoint.hostKey);
     directPrompt = null;
-    _pendingDirectDeviceId = null;
-    _pendingDirectPassword = null;
+    _pendingDirectCode = null;
     final persisted = _persistDirectTrust();
     notifyListeners();
     addToast(
@@ -712,16 +510,15 @@ class AppState extends ChangeNotifier {
   void _startNativeDirectSession(
     DirectEndpoint endpoint,
     HostResolution resolution,
-    String fingerprint,
-    String deviceId,
-    String password,
+    String? fingerprint,
+    String code,
   ) {
     _nativeIpFamily = resolution.ipFamilyLabel;
     _nativePreferredAddress = resolution.preferredAddress;
     _launchNativeSession(
       wsUrl: endpoint.url,
-      deviceId: deviceId,
-      password: password,
+      deviceId: '',
+      password: code,
       tlsFingerprint: fingerprint,
     );
   }
@@ -1001,6 +798,7 @@ class AppState extends ChangeNotifier {
         nativeSasCode = event.sasCode;
         nativePeerTrusted = event.peerTrusted;
         nativeStatusMessage = null;
+        _rememberRecentConnection();
         _statsTick = 0;
         _sessionStartedAt = DateTime.now();
         _startClipboardSync();
@@ -1740,6 +1538,7 @@ class AppState extends ChangeNotifier {
           if (!connecting) return;
           connecting = false;
           connectingStep = 0;
+          _rememberRecentConnection();
           view = PcView.session;
           cursorX = 0.58;
           cursorY = 0.44;
@@ -1771,8 +1570,7 @@ class AppState extends ChangeNotifier {
     directPrompt = null;
     directResolution = null;
     activeDirect = null;
-    _pendingDirectPassword = null;
-    _pendingDirectDeviceId = null;
+    _pendingDirectCode = null;
     fullscreen = false;
     selectedMonitorIndex = 0;
     relativePointer = false;
@@ -1830,6 +1628,25 @@ class AppState extends ChangeNotifier {
     _statsTimer = null;
   }
 
+  /// 记录最近成功连接的地址/显示名；连接码永远不持久化。
+  void _rememberRecentConnection() {
+    final address = deviceCode.trim();
+    if (address.isEmpty) return;
+    if (!remember) return;
+    recentConnections.removeWhere((item) => item.address == address);
+    recentConnections.insert(
+      0,
+      RecentConnection(
+        name: deviceName,
+        address: address,
+        lastConnectedAt: DateTime.now(),
+      ),
+    );
+    if (recentConnections.length > 8) {
+      recentConnections.removeRange(8, recentConnections.length);
+    }
+  }
+
   void _recordHistory() {
     final startedAt = _sessionStartedAt;
     if (startedAt == null) return;
@@ -1866,34 +1683,10 @@ class AppState extends ChangeNotifier {
     return 'win';
   }
 
-  void refreshHostPass() {
-    _passSeed++;
-    final rand = Random(DateTime.now().microsecondsSinceEpoch + _passSeed);
-    hostPass = (100000 + rand.nextInt(900000)).toString();
-    notifyListeners();
-    addToast('已生成新的临时密码');
-  }
-
   void setHostAllowed(bool value) {
     hostAllowed = value;
     notifyListeners();
     addToast(value ? '已恢复允许被控' : '已暂停被控，拒绝新连接');
-  }
-
-  void openRequestDialog() {
-    requestDialogOpen = true;
-    notifyListeners();
-  }
-
-  void closeRequestDialog({required bool accepted}) {
-    requestDialogOpen = false;
-    if (accepted) {
-      addToast('已接受连接请求 · 正在建立加密会话');
-      startConnect('Windows 工作站');
-    } else {
-      notifyListeners();
-      addToast('已拒绝该连接请求');
-    }
   }
 
   void updateCursor(double x, double y) {

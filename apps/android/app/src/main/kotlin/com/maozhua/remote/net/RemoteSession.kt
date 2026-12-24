@@ -39,15 +39,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** 将 `connect_failed.reason` / `session_end.reason` 转为面向用户的中文提示。 */
 internal fun translateConnectionFailureReason(reason: String): String = when (reason) {
-    "bad_password" -> "临时密码错误"
-    "peer_offline" -> "主机不在线"
-    "password_expired" -> "临时密码已过期"
-    "user_rejected" -> "主机拒绝了连接"
-    "busy" -> "主机正忙"
+    "bad_password" -> "连接码错误"
+    "peer_offline" -> "被控电脑不在线"
+    "password_expired" -> "临时连接码已过期"
+    "temporary_code_expired" -> "临时连接码已失效（本次会话结束后不可再用），请使用永久连接码或获取新的临时连接码"
+    "device_id_required" -> "该地址对应多台电脑，无法仅凭 IP 自动选择"
+    "user_rejected" -> "被控电脑拒绝了连接"
+    "busy" -> "被控电脑正忙"
     "rate_limited" -> "尝试过于频繁，请稍后再试"
     "fingerprint_verify_failed" -> "主机身份验签失败"
     else -> reason.ifBlank { "未知原因" }
 }
+
+/** 这类失败重试也不会成功，自动重连应立即停止并提示用户更换连接码。 */
+internal fun isNonRetryableFailure(message: String): Boolean =
+    message.contains("连接码错误") ||
+        message.contains("临时连接码已失效") ||
+        message.contains("临时连接码已过期") ||
+        message.contains("被控电脑拒绝了连接")
 
 /**
  * Android 主控端真实会话：
@@ -161,15 +170,15 @@ class RemoteSession(
         if (active) lastRemoteActivityMs = System.currentTimeMillis()
     }
 
+    /** 连接被控端：只填目标 IP/域名信令地址与 6 位连接码（永久或临时），目标设备码留空由网关自动解析。 */
     fun connect(
         rawUrl: String,
-        code: String,
-        password: String,
+        connectCode: String,
         tlsFingerprint: String? = null,
         dns: Dns = Dns.SYSTEM,
     ) {
-        targetCode = code.trim()
-        targetPassword = password
+        targetCode = ""
+        targetPassword = connectCode.trim()
         val url = normalizeUrl(rawUrl)
         val deviceIdentity = try {
             DeviceIdentity.loadOrCreate(java.io.File(context.filesDir, DeviceIdentity.IDENTITY_FILE_NAME))

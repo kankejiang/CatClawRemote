@@ -9,39 +9,51 @@ void main() {
     test('parses host, port, path and defaults', () {
       final bare = DirectEndpoint.parse('desktop.example.test');
       expect(bare.host, 'desktop.example.test');
-      expect(bare.port, 8443);
+      expect(bare.scheme, 'ws');
+      expect(bare.port, 8080);
       expect(bare.path, '/ws');
-      expect(bare.url, 'wss://desktop.example.test:8443/ws');
-      expect(bare.hostKey, 'desktop.example.test:8443');
+      expect(bare.url, 'ws://desktop.example.test:8080/ws');
+      expect(bare.hostKey, 'desktop.example.test:8080');
       expect(bare.displayAddress, 'desktop.example.test');
       expect(bare.isIpLiteral, isFalse);
+      expect(bare.isSecure, isFalse);
+
+      final secure = DirectEndpoint.parse('desktop.example.test:8443');
+      expect(secure.url, 'ws://desktop.example.test:8443/ws');
 
       final full = DirectEndpoint.parse('wss://desktop.example.test:9443/custom');
+      expect(full.scheme, 'wss');
+      expect(full.isSecure, isTrue);
       expect(full.port, 9443);
       expect(full.path, '/custom');
       expect(full.displayAddress, 'desktop.example.test:9443');
+      expect(DirectEndpoint.parse('wss://desktop.example.test').port, 8443);
 
       final ipv4 = DirectEndpoint.parse('10.0.0.108');
       expect(ipv4.host, '10.0.0.108');
       expect(ipv4.isIpLiteral, isTrue);
-      expect(ipv4.url, 'wss://10.0.0.108:8443/ws');
+      expect(ipv4.url, 'ws://10.0.0.108:8080/ws');
 
       final ipv6 = DirectEndpoint.parse('[2001:db8::10]:8443');
       expect(ipv6.host, '2001:db8::10');
       expect(ipv6.isIpLiteral, isTrue);
-      expect(ipv6.url, 'wss://[2001:db8::10]:8443/ws');
+      expect(ipv6.url, 'ws://[2001:db8::10]:8443/ws');
       expect(ipv6.hostKey, '[2001:db8::10]:8443');
-      expect(ipv6.displayAddress, '[2001:db8::10]');
+      expect(ipv6.displayAddress, '[2001:db8::10]:8443');
+
+      final bareIpv6 = DirectEndpoint.parse('2001:db8::10');
+      expect(bareIpv6.url, 'ws://[2001:db8::10]:8080/ws');
+      expect(bareIpv6.isIpLiteral, isTrue);
+
+      final secureIpv6 = DirectEndpoint.parse('wss://[2001:db8::10]:8443/ws');
+      expect(secureIpv6.url, 'wss://[2001:db8::10]:8443/ws');
+      expect(secureIpv6.isSecure, isTrue);
     });
 
     test('rejects invalid direct addresses with Chinese messages', () {
       expect(
         () => DirectEndpoint.parse(''),
-        throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('请输入直连主机地址'))),
-      );
-      expect(
-        () => DirectEndpoint.parse('ws://desktop.example.test:8443/ws'),
-        throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('wss://'))),
+        throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('请输入被控电脑的 IP 或域名'))),
       );
       expect(
         () => DirectEndpoint.parse('http://desktop.example.test'),

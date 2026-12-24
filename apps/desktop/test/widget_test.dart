@@ -17,8 +17,21 @@ Future<List<InternetAddress>> _fakeLookup(String host) async => [
 
 Future<String> _fakeProbe(DirectEndpoint endpoint) async => _demoFingerprint;
 
+Future<void> _fillAndConnect(
+  WidgetTester tester,
+  String address,
+  String code,
+) async {
+  final fields = find.byType(TextField);
+  expect(fields, findsNWidgets(2));
+  await tester.enterText(fields.at(0), address);
+  await tester.enterText(fields.at(1), code);
+  await tester.tap(find.widgetWithText(MzButton, '连接电脑'));
+  await tester.pump();
+}
+
 void main() {
-  testWidgets('PC 端启动后展示连接页与导航', (WidgetTester tester) async {
+  testWidgets('PC 端启动后展示连接页与导航，且不包含硬编码演示数据', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -30,10 +43,13 @@ void main() {
     expect(find.text('连接一台电脑'), findsOneWidget);
     expect(find.text('连接设备'), findsWidgets);
     expect(find.text('本机被控'), findsOneWidget);
-    expect(find.text('MZ-8F3K-2Q'), findsWidgets);
+    expect(find.text('电脑 IP 或域名'), findsOneWidget);
+    expect(find.text('连接码'), findsOneWidget);
+    expect(find.text('MZ-8F3K-2Q'), findsNothing);
+    expect(find.text('暂无最近连接。成功连接一台电脑后会自动记录 IP/域名，连接码不会保存。'), findsOneWidget);
   });
 
-  testWidgets('切换导航到本机被控并模拟连接请求，接受后进入远程会话', (WidgetTester tester) async {
+  testWidgets('本机被控页说明永久连接码与临时连接码规则，不显示演示码', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -44,31 +60,20 @@ void main() {
 
     await tester.tap(find.text('本机被控'));
     await tester.pumpAndSettle();
-    expect(find.text('允许其他设备控制本机'), findsOneWidget);
 
-    await tester.tap(find.text('模拟收到连接请求'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('收到连接请求'), findsOneWidget);
-    expect(find.text('729 416'), findsOneWidget);
-
-    await tester.tap(find.text('接受连接'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('正在建立安全连接'), findsOneWidget);
-
-    // 四步握手动画（约 2.1s）后进入会话页。
-    await tester.pump(const Duration(seconds: 3));
-    expect(find.text('P2P 直连'), findsOneWidget);
-    expect(find.text('断开'), findsWidgets);
-
-    await tester.tap(find.text('断开').first);
-    await tester.pumpAndSettle();
-    expect(find.text('连接一台电脑'), findsOneWidget);
-
-    // 等 Toast 自动消失定时器结束，避免测试结束时有挂起 Timer。
-    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('本机被控'), findsWidgets);
+    expect(find.text('两种连接码'), findsOneWidget);
+    expect(find.text('永久连接'), findsOneWidget);
+    expect(find.text('临时连接'), findsOneWidget);
+    expect(find.textContaining('本次会话结束后立即失效'), findsWidgets);
+    expect(find.text('MZ-8F3K-2Q'), findsNothing);
+    expect(find.text('482916'), findsNothing);
+    expect(find.text('模拟收到连接请求'), findsNothing);
   });
 
-  testWidgets('设备码/密码校验错误提示，合法输入进入会话并打开诊断与历史记录', (WidgetTester tester) async {
+  testWidgets('IP + 连接码校验错误提示，合法输入进入会话并打开诊断与历史记录', (
+    WidgetTester tester,
+  ) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -77,21 +82,14 @@ void main() {
     await tester.pumpWidget(const MzDesktopApp());
     await tester.pumpAndSettle();
 
-    final fields = find.byType(TextField);
-    expect(fields, findsNWidgets(2));
-    await tester.enterText(fields.at(0), 'bad code!');
-    await tester.enterText(fields.at(1), '123');
-    await tester.tap(find.widgetWithText(MzButton, '连接设备'));
-    await tester.pump();
-    expect(find.textContaining('设备码格式无效'), findsWidgets);
-    expect(find.text('设备码格式无效：仅支持字母、数字与连字符（4–20 位）'), findsOneWidget);
+    await _fillAndConnect(tester, '10.0.0.110', '123');
+    expect(find.textContaining('连接码应为 6 位数字'), findsWidgets);
     expect(find.text('连接一台电脑'), findsOneWidget);
 
-    await tester.enterText(fields.at(0), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(1), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接设备'));
+    await _fillAndConnect(tester, '10.0.0.110', '654321');
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('P2P 直连'), findsOneWidget);
+    expect(find.text('10.0.0.110'), findsWidgets);
 
     // 打开会话诊断面板。
     await tester.tap(find.text('诊断'));
@@ -101,13 +99,14 @@ void main() {
     expect(find.text('DTLS-SRTP 已启用'), findsOneWidget);
     expect(find.textContaining('H.264'), findsWidgets);
 
-    // 关闭面板并断开，历史记录新增“刚刚”会话。
+    // 关闭面板并断开，历史记录新增“刚刚”会话，最近连接记录 IP/域名。
     await tester.tap(find.byIcon(Icons.close));
     await tester.pump();
     expect(find.text('连接诊断'), findsNothing);
     await tester.tap(find.text('断开').first);
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('连接一台电脑'), findsOneWidget);
+    expect(find.textContaining('10.0.0.110'), findsWidgets);
 
     await tester.tap(find.text('历史记录'));
     await tester.pumpAndSettle();
@@ -140,10 +139,7 @@ void main() {
 
     await tester.pumpWidget(const MzDesktopApp());
     await tester.pumpAndSettle();
-    final fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(1), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接设备'));
+    await _fillAndConnect(tester, '10.0.0.110', '654321');
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('P2P 直连'), findsOneWidget);
 
@@ -179,16 +175,16 @@ void main() {
     expect(find.text('分辨率适配：适应窗口（2560×1440）'), findsOneWidget);
 
     // 全屏切换：隐藏顶部状态条，工具栏显示退出全屏。
-    expect(find.text('MZ-8F3K-2Q · 10.0.0.108'), findsOneWidget);
+    expect(find.text('10.0.0.110'), findsWidgets);
     await tester.tap(find.text('全屏'));
     await tester.pump();
     expect(find.text('退出全屏'), findsOneWidget);
-    expect(find.text('MZ-8F3K-2Q · 10.0.0.108'), findsNothing);
+    expect(find.text('10.0.0.110'), findsNothing);
     expect(find.textContaining('已进入全屏模式'), findsOneWidget);
     await tester.tap(find.text('退出全屏'));
     await tester.pump();
     expect(find.text('全屏'), findsOneWidget);
-    expect(find.text('MZ-8F3K-2Q · 10.0.0.108'), findsOneWidget);
+    expect(find.text('10.0.0.110'), findsWidgets);
 
     await tester.tap(find.text('断开').first);
     await tester.pump(const Duration(seconds: 3));
@@ -210,14 +206,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('域名/IP 直连'));
-    await tester.pump();
-    var fields = find.byType(TextField);
-    expect(fields, findsNWidgets(3));
-    await tester.enterText(fields.at(0), 'wss://desktop.example.test:8443/ws');
-    await tester.enterText(fields.at(1), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(2), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await _fillAndConnect(tester, 'wss://desktop.example.test:8443/ws', '482916');
     await tester.pumpAndSettle();
 
     // 解析结果与首次确认弹窗。
@@ -237,20 +226,14 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('P2P 直连'), findsOneWidget);
-    expect(find.text('desktop.example.test'), findsOneWidget);
+    expect(find.text('desktop.example.test'), findsWidgets);
 
     await tester.tap(find.text('断开').first);
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('连接一台电脑'), findsOneWidget);
 
     // 再次连接同一主机：TOFU 命中，不再弹确认框，直接进入握手。
-    await tester.tap(find.text('域名/IP 直连'));
-    await tester.pump();
-    fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'wss://desktop.example.test:8443/ws');
-    await tester.enterText(fields.at(1), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(2), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await _fillAndConnect(tester, 'wss://desktop.example.test:8443/ws', '482916');
     await tester.pump();
     await tester.pump();
     expect(find.text('确认主机证书指纹'), findsNothing);
@@ -278,13 +261,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('域名/IP 直连'));
-    await tester.pump();
-    final fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'desktop.example.test:8443');
-    await tester.enterText(fields.at(1), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(2), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await _fillAndConnect(tester, 'wss://desktop.example.test:8443/ws', '482916');
     await tester.pumpAndSettle();
 
     expect(find.text('证书指纹已变化，已拒绝连接'), findsOneWidget);
@@ -301,7 +278,7 @@ void main() {
     expect(state.directTrusted.containsKey('desktop.example.test:8443'), isFalse);
 
     // 清除信任后重试 → 回到首次确认弹窗，可取消。
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await tester.tap(find.widgetWithText(MzButton, '连接电脑'));
     await tester.pumpAndSettle();
     expect(find.text('确认主机证书指纹'), findsOneWidget);
     await tester.tap(find.text('取消'));
@@ -333,13 +310,7 @@ void main() {
     addTearDown(firstState.dispose);
     await tester.pumpWidget(MzDesktopApp(state: firstState));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('域名/IP 直连'));
-    await tester.pump();
-    var fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'desktop.example.test:8443');
-    await tester.enterText(fields.at(1), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(2), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await _fillAndConnect(tester, 'wss://desktop.example.test:8443/ws', '482916');
     await tester.pumpAndSettle();
     expect(find.text('确认主机证书指纹'), findsOneWidget);
     await tester.tap(find.text('信任并连接'));
@@ -366,13 +337,7 @@ void main() {
       MzDesktopApp(key: UniqueKey(), state: secondState),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('域名/IP 直连'));
-    await tester.pump();
-    fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'desktop.example.test:8443');
-    await tester.enterText(fields.at(1), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(2), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await _fillAndConnect(tester, 'wss://desktop.example.test:8443/ws', '482916');
     await tester.pump();
     await tester.pump();
     expect(find.text('确认主机证书指纹'), findsNothing);
@@ -391,13 +356,7 @@ void main() {
       MzDesktopApp(key: UniqueKey(), state: thirdState),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('域名/IP 直连'));
-    await tester.pump();
-    fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'desktop.example.test:8443');
-    await tester.enterText(fields.at(1), 'MZ-8F3K-2Q');
-    await tester.enterText(fields.at(2), '482916');
-    await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+    await _fillAndConnect(tester, 'wss://desktop.example.test:8443/ws', '482916');
     await tester.pumpAndSettle();
     expect(find.text('证书指纹已变化，已拒绝连接'), findsOneWidget);
     await tester.tap(find.text('清除信任记录'));

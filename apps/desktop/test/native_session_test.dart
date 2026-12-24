@@ -234,14 +234,12 @@ FfiSessionEvent _event(
 }
 
 Future<void> _openDirectConfirm(WidgetTester tester, AppState state) async {
-  await tester.tap(find.text('域名/IP 直连'));
   await tester.pump();
   final fields = find.byType(TextField);
-  expect(fields, findsNWidgets(3));
+  expect(fields, findsNWidgets(2));
   await tester.enterText(fields.at(0), 'wss://desktop.example.test:8443/ws');
-  await tester.enterText(fields.at(1), 'MZ-FFI-1');
-  await tester.enterText(fields.at(2), '482916');
-  await tester.tap(find.widgetWithText(MzButton, '连接直连主机'));
+  await tester.enterText(fields.at(1), '482916');
+  await tester.tap(find.widgetWithText(MzButton, '连接电脑'));
   await tester.pumpAndSettle();
   expect(find.text('确认主机证书指纹'), findsOneWidget);
 }
@@ -270,7 +268,7 @@ void main() {
     expect(transport.connectCount, 1);
     final request = transport.lastRequest!;
     expect(request.wsUrl, 'wss://desktop.example.test:8443/ws');
-    expect(request.deviceId, 'MZ-FFI-1');
+    expect(request.deviceId, '');
     expect(request.password, '482916');
     expect(request.tlsFingerprint, _demoFingerprint);
     expect(request.enableVideo, isTrue);
@@ -287,7 +285,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('P2P 直连'), findsOneWidget);
-    expect(find.text('MZ-FFI-1 · 10.0.0.110'), findsOneWidget);
+    expect(find.text('desktop.example.test · 10.0.0.110'), findsOneWidget);
     expect(find.textContaining('已连接，等待首帧'), findsOneWidget);
     expect(state.nativeSessionActive, isTrue);
     expect(state.nativeSasCode, '654321');
@@ -694,47 +692,21 @@ void main() {
     transport.emit(_event('closed', label: 'connection_lost'));
     await tester.pump();
     expect(find.text('连接一台电脑'), findsOneWidget);
-    expect(state.history.first.id, 'MZ-FFI-1');
+    expect(state.history.first.id, 'desktop.example.test');
     expect(state.history.first.status, '已结束');
     expect(find.textContaining('会话已断开：connection_lost'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
   });
 
-  test('设备码模式信令服务器地址校验与规范化', () {
-    expect(AppState.validateSignalingUrl(''), contains('请在设置中填写'));
-    expect(
-      AppState.validateSignalingUrl('http://127.0.0.1:8080/ws'),
-      contains('ws:// 或 wss://'),
-    );
-    expect(
-      AppState.validateSignalingUrl('ws://user:pass@host:8080/ws'),
-      contains('用户名或密码'),
-    );
-    expect(
-      AppState.validateSignalingUrl('ws://host:8080/ws?x=1'),
-      contains('查询参数'),
-    );
-    expect(
-      AppState.validateSignalingUrl('ws://host:8080/ws#frag'),
-      contains('片段'),
-    );
-    expect(AppState.validateSignalingUrl('ws://127.0.0.1:8080/ws'), isNull);
-    expect(
-      AppState.parseSignalingUrl('ws://127.0.0.1:8080').toString(),
-      'ws://127.0.0.1:8080/ws',
-    );
-    expect(
-      AppState.parseSignalingUrl('wss://signal.example.test/custom').toString(),
-      'wss://signal.example.test/custom',
-    );
-    expect(
-      AppState.parseSignalingUrl('ws://[2001:db8::1]:8080').toString(),
-      'ws://[2001:db8::1]:8080/ws',
-    );
-    expect(AppState.parseSignalingUrl('bad url'), isNull);
+test('IP/域名 + 连接码校验', () {
+    expect(AppState.validateConnectCode(''), contains('请输入连接码'));
+    expect(AppState.validateConnectCode('12345'), contains('6 位数字'));
+    expect(AppState.validateConnectCode('12ab56'), contains('6 位数字'));
+    expect(AppState.validateConnectCode('123456'), isNull);
+    expect(AppState.validateConnectCode(' 654321 '), isNull);
   });
 
-  testWidgets('设备码模式：通过配置的信令服务器启动真实 FFI 会话与平台纹理', (tester) async {
+  testWidgets('IP + 连接码：通过局域网 ws 地址启动真实 FFI 会话与平台纹理', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -746,30 +718,30 @@ void main() {
       nativeBridge: NativeBridge(transport),
       textureBridge: textureBridge,
     );
-    state.signalingUrl = 'ws://127.0.0.1:8080';
     addTearDown(state.dispose);
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     expect(fields, findsNWidgets(2));
-    await tester.enterText(fields.at(0), 'MZ-CODE-1');
+    await tester.enterText(fields.at(0), '127.0.0.1:8080');
     await tester.enterText(fields.at(1), '123456');
-    await tester.tap(find.widgetWithText(MzButton, '连接设备'));
+    await tester.tap(find.widgetWithText(MzButton, '连接电脑'));
+    await tester.pump();
     await tester.pump();
 
     expect(transport.connectCount, 1);
     final request = transport.lastRequest!;
     expect(request.wsUrl, 'ws://127.0.0.1:8080/ws');
-    expect(request.deviceId, 'MZ-CODE-1');
+    expect(request.deviceId, '');
     expect(request.password, '123456');
     expect(request.enableVideo, isTrue);
     expect(request.enableAudio, isFalse);
     expect(request.tlsFingerprint, isNull);
     expect(state.connecting, isTrue);
-    expect(state.deviceCode, 'MZ-CODE-1');
+    expect(state.deviceCode, '127.0.0.1');
 
-    transport.emit(_event('connecting', step: 1, label: '正在连接信令服务器'));
+    transport.emit(_event('connecting', step: 1, label: '正在连接被控端'));
     await tester.pump();
     expect(state.connectingStep, 1);
 
@@ -834,10 +806,10 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('连接一台电脑'), findsOneWidget);
     expect(textureBridge.unregisteredTextures, [42]);
-    expect(state.history.first.id, 'MZ-CODE-1');
+    expect(state.history.first.id, '127.0.0.1');
   });
 
-  testWidgets('设备码模式：非法信令服务器地址被拒绝且不启动 FFI 会话', (tester) async {
+  testWidgets('非法地址被拒绝且不启动 FFI 会话', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -845,23 +817,22 @@ void main() {
     final transport = _FakeNativeTransport();
     addTearDown(transport.dispose);
     final state = AppState(nativeBridge: NativeBridge(transport));
-    state.signalingUrl = 'http://127.0.0.1:8080/ws';
     addTearDown(state.dispose);
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
-    await tester.enterText(fields.at(0), 'MZ-CODE-1');
+    await tester.enterText(fields.at(0), 'http://127.0.0.1:8080/ws');
     await tester.enterText(fields.at(1), '123456');
-    await tester.tap(find.widgetWithText(MzButton, '连接设备'));
+    await tester.tap(find.widgetWithText(MzButton, '连接电脑'));
     await tester.pump();
-    expect(state.connectError, contains('ws:// 或 wss://'));
+    expect(state.connectError, contains('ws://'));
     expect(transport.connectCount, 0);
-    expect(find.textContaining('ws:// 或 wss://'), findsWidgets);
+    expect(find.textContaining('ws://'), findsWidgets);
     await tester.pump(const Duration(seconds: 3));
   });
 
-  testWidgets('设置页可编辑设备码模式信令服务器地址（仅内存）', (tester) async {
+  testWidgets('设置页展示直连网关说明，不再提供旧信令服务器地址输入', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -873,14 +844,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
-    final field = find.byType(TextField);
-    expect(field, findsOneWidget);
-    await tester.enterText(field, 'wss://signal.example.test:9443/custom');
-    await tester.pump();
-    expect(state.signalingUrl, 'wss://signal.example.test:9443/custom');
-    expect(find.textContaining('不写入磁盘'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining('ws://<IP>:8080/ws'), findsOneWidget);
+    expect(find.textContaining('设备码模式'), findsNothing);
   });
 
+  
   test('键盘映射支持扩展功能键、小键盘、锁定键与 Unicode 字符', () {
     int? sym(LogicalKeyboardKey key, {String? character}) =>
         keysymForKeyboardEvent(
@@ -1172,7 +1141,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pump();
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     expect(transport.connectCount, 1);
     transport.emit(_event('connected', peerName: '测试主机', sasCode: '123456'));
@@ -1254,7 +1223,7 @@ void main() {
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pump();
     state.autoReconnect = false;
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     expect(transport.connectCount, 1);
     transport.emit(_event('connected', peerName: '测试主机', sasCode: '123456'));
@@ -1272,7 +1241,7 @@ void main() {
 
     // 重新开启自动重连；重连等待期间点击「断开」取消重连，不再发起连接
     state.autoReconnect = true;
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     expect(transport.connectCount, 2);
     transport.emit(_event('connected', peerName: '测试主机', sasCode: '123456'));
@@ -1317,7 +1286,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pump();
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     transport.emit(_event('connected', peerName: '测试主机', sasCode: '123456'));
     await tester.pump();
@@ -1383,7 +1352,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pump();
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     transport.emit(_event('connected', peerName: 'H.264 主机', video: true));
     await tester.pump();
@@ -1476,7 +1445,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pump();
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     transport.emit(_event('connected', peerName: '测试主机', sasCode: '123456'));
     await tester.pump();
@@ -1548,7 +1517,7 @@ void main() {
 
     await tester.pumpWidget(MzDesktopApp(state: state));
     await tester.pump();
-    expect(state.tryConnect('MZ-FFI-1', '482916'), isTrue);
+    expect(await state.tryConnect('ws://10.0.0.110:8080/ws', '482916'), isTrue);
     await tester.pump();
     transport.emit(_event('connected', peerName: '测试主机', sasCode: '123456'));
     await tester.pump();

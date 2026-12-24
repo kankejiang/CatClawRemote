@@ -65,7 +65,7 @@ fun DevicesScreen(state: AppState) {
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        "在连接页成功连接一台电脑后，会自动记录在这里；点击记录可回填地址和设备码。",
+                        "在连接页成功连接一台电脑后，会自动记录在这里；点击记录可回填 IP/域名，连接码不会保存。",
                         color = MzColors.Dim,
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
@@ -77,7 +77,7 @@ fun DevicesScreen(state: AppState) {
                 DeviceCard(
                     state = state,
                     connection = connection,
-                    detail = "${connection.code} · ${connection.url}\n上次连接：${formatLastConnected(connection.lastConnectedAt)}",
+                    detail = "${connection.url}\n上次连接：${formatLastConnected(connection.lastConnectedAt)}",
                 )
                 Spacer(Modifier.height(9.dp))
             }
