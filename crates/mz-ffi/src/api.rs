@@ -1033,6 +1033,8 @@ async fn video_track_loop(
     let mut access_unit = Vec::<u8>::new();
     let mut seq: u32 = 0;
     let mut decoded_any = false;
+    // 关键帧请求（PLI）的最小间隔：解码失败时立即请求，但最多每 500ms 一次，避免刷屏。
+    const PLI_MIN_INTERVAL: Duration = Duration::from_millis(500);
     let media_ssrc = track.ssrcs().await.first().copied().unwrap_or(0);
     let _ = track
         .write_rtcp(vec![Box::new(PictureLossIndication {
@@ -1040,6 +1042,7 @@ async fn video_track_loop(
             media_ssrc,
         })])
         .await;
+    let mut last_pli_at = Some(Instant::now());
     let mut pli_ticker = tokio::time::interval(Duration::from_secs(2));
     pli_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -1054,9 +1057,11 @@ async fn video_track_loop(
                             Err(error) => tracing::debug!(%error, "H.264 RTP 解包失败"),
                         }
                         if marker && !access_unit.is_empty() {
-                            let bytes = std::mem::take(&mut access_unit);
-                            let encoded_len = bytes.len();
-                            match decode_access_unit(&mut decoder, &bytes) {
+                            let encoded_len = access_unit.len();
+                            let decoded = decode_access_unit(&mut decoder, &access_unit);
+                            // 复用同一个访问单元缓冲区，避免每帧重新分配（Airhand 式缓冲区复用）。
+                            access_unit.clear();
+                            match decoded {
                                 Ok(Some((width, height, rgba))) => {
                                     seq = seq.wrapping_add(1);
                                     let rgba_len = rgba.len();
@@ -1081,6 +1086,21 @@ async fn video_track_loop(
                                 Ok(None) => {}
                                 Err(error) => {
                                     tracing::debug!(%error, "H.264 帧解码失败（等待关键帧）");
+                                    // 丢包/参考帧缺失后，后续 P 帧可能连续解不出来。此前这里只记日志、
+                                    // 不再请求关键帧，桌面画面会一直停在花屏/旧帧；仿照 Airhand 的
+                                    // 「丢帧后请求关键帧恢复」，解码失败时向被控端发 PLI（限频 500ms）。
+                                    if last_pli_at
+                                        .is_none_or(|at| at.elapsed() >= PLI_MIN_INTERVAL)
+                                    {
+                                        last_pli_at = Some(Instant::now());
+                                        let _ = track
+                                            .write_rtcp(vec![Box::new(PictureLossIndication {
+                                                sender_ssrc: 0,
+                                                media_ssrc,
+                                            })])
+                                            .await;
+                                        tracing::debug!("H.264 解码失败，已请求关键帧（PLI）");
+                                    }
                                 }
                             }
                         }
@@ -1091,6 +1111,7 @@ async fn video_track_loop(
             }
             _ = pli_ticker.tick() => {
                 if !decoded_any {
+                    last_pli_at = Some(Instant::now());
                     let _ = track
                         .write_rtcp(vec![Box::new(PictureLossIndication {
                             sender_ssrc: 0,

@@ -186,7 +186,7 @@ impl X11Screen {
             }
             InputEvent::MouseButton { button, down } => {
                 let native_button = match button {
-                    1 | 2 | 3 => button,
+                    1..=3 => button,
                     4 => 8, // 后退 → X11 button 8
                     5 => 9, // 前进 → X11 button 9
                     _ => return Ok(()),
@@ -350,7 +350,7 @@ mod tests {
         let root = conn.setup().roots[screen_num].root;
         let win = conn.generate_id().expect("生成窗口 ID 失败");
         conn.create_window(
-            x11rb::COPY_DEPTH_FROM_PARENT as u8,
+            x11rb::COPY_DEPTH_FROM_PARENT,
             win,
             root,
             0,
@@ -359,7 +359,7 @@ mod tests {
             1,
             0,
             x11rb::protocol::xproto::WindowClass::INPUT_OUTPUT,
-            x11rb::COPY_FROM_PARENT as u32,
+            x11rb::COPY_FROM_PARENT,
             &x11rb::protocol::xproto::CreateWindowAux::new()
                 .event_mask(x11rb::protocol::xproto::EventMask::KEY_PRESS)
                 .override_redirect(1),

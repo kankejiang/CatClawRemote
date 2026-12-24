@@ -13,6 +13,7 @@
 pub mod bitrate;
 pub mod controller;
 pub mod file_transfer;
+pub mod frame_flow;
 pub mod gateway;
 pub mod host;
 pub mod signal_client;

@@ -193,7 +193,7 @@ impl LinuxH264Decoder {
             return Ok(None);
         };
         let (width, height) = decoded.dimensions();
-        if width <= 0 || height <= 0 {
+        if width == 0 || height == 0 {
             return Ok(None);
         }
         let mut rgb = vec![0u8; width * height * 3];

@@ -220,6 +220,7 @@ cargo run -p mz-signaling
 - [被控端文件传输逐文件确认验证记录（T4.8/L11）](docs/screenshots/desktop-file-confirm/verification.txt)
 - [Linux 被控端隐私屏验证记录（L9）](docs/screenshots/linux-privacy-screen/verification.txt)
 - [第三方依赖许可清单](THIRD_PARTY_LICENSES.md)
+- [借鉴 Airhand 的主机侧送帧优化（2026-12-24）](docs/airhand-inspired-optimizations.md)
 - [架构决策记录 ADR-0001](docs/adr/0001-architecture-decisions.md)
 - [架构决策记录 ADR-0002：IPv4/IPv6 双栈、域名直连与 DDNS](docs/adr/0002-dual-stack-domain-ddns.md)
 - [架构决策记录 ADR-0003：PC 端统一采用 Flutter Desktop 前端 + Rust 后端](docs/adr/0003-pc-flutter-rust.md)
@@ -276,6 +277,7 @@ cargo run -p mz-signaling
 - [x] T1.8 ACME 自动证书与续期：新增 `mz-acme`（RFC 8555：ES256/P-256 账户密钥、JWK thumbprint、flattened JWS、HTTP-01 质询响应服务器、newAccount/newOrder/authorization/finalize/证书链下载、`badNonce` 重试、账户状态 `acme-account.json` 0600、`x509-parser` 有效期解析、有效证书复用与临近过期自动续期、`run_renewal_loop`）；`mz-lan` 直连网关发送完整证书链并支持证书文件变化热重载（`start_lan_gateway_tls_reloadable`，30s 周期）；`mz-lan-host` / `mz-host` 新增 `--acme-config`，`mz-acme` CLI 提供 `validate/issue/run`；本地模拟 ACME CA 完成 JWS 验签/HTTP-01/CSR 签发/链验证/复用/续期/热重载测试（6 单测 + 5 集成 + mz-lan 热重载测试）；真实 Let's Encrypt 需公网域名与 80 端口联调（待域名/账号）
 - [x] T3.11 被控端 DDNS 更新器：`mz-ddns`（RFC 5389 STUN 双栈探测、Cloudflare DNS API A/AAAA 自动发现+变化才更新、DuckDNS、RFC 2136 UDP UPDATE + TSIG 签名/验签、状态持久化重启不重复更新、失败指数退避 30s–15min、本地路由变化 15s 探测触发、Windows DPAPI 加密凭证/Linux 0600 文件、日志与错误脱敏）；`mz-host` / `mz-linux-host` 支持 `--ddns-config`，`mz-ddns` CLI 支持 `validate/once/run/set-secret/delete-secret`；本地模拟 STUN/Cloudflare/DuckDNS/RFC 2136/DNS 共 18 单测 + 8 集成测试通过（含 A+AAAA、变更才更新、2 TTL 内解析生效、凭证不落日志）；真实 Cloudflare/DuckDNS 账号联调待 Token
 - [x] T6.1–T6.5 安全与合规：Ed25519 设备身份与 SDP 指纹签名/验签（三端互通）、首次配对 SAS 弹层与配对记录、一次性密码/被控端终端确认/`busy`/密码错误退避、威胁建模与安全评审（[docs/security-review.md](docs/security-review.md)）、隐私说明（[docs/privacy.md](docs/privacy.md)）、防诈骗提示（Android 首页/「我的」与各被控端启动/确认提示，截图 `android-antifraud-banner.png`/`android-antifraud-settings.png`）、日志脱敏、`cargo deny` 与 `cargo audit` 0 漏洞通过（hickory-resolver 0.26.4、移除 rustls-pemfile；IJG/CDLA 宽松许可例外已登记）
+- [x] 2026-12-24 Airhand 借鉴优化（送帧/恢复）：`mz-lan::frame_flow` 新增 `FrameDeduper` 与 `next_frame_deadline`，Windows/Linux 被控端画面未变化时跳过缩放/裁切/RGB→NV12/编码/RTP 发送（H.264 与 JPEG 回退；JPEG 静止每 5 秒补一帧维持 frame_ack），RTCP PLI/FIR 或重建编码器后强制送帧；Windows 主循环按计划时刻推进不再累积漂移（落后跳槽）；H.264 样本 duration 改用距上次成功样本的真实间隔以保持 RTP 时间戳对齐；`mz-ffi` 解码失败时 500ms 限频补发 PLI 并复用访问单元缓冲区。`mz-lan` 31 项（新增 4 项）通过、`mz-core` 65 项通过、`mz-linux` 9 项通过、`mz-ffi` 10 项通过、`mz-win-core` 36 通过/5 项与原基线相同的环境性失败；`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` 通过（详见 [docs/airhand-inspired-optimizations.md](docs/airhand-inspired-optimizations.md)）。
 - [ ] 局域网直连完善：自动发现、扫码、DDNS/ACME 真实账号与域名联调
 - [ ] P0：WebRTC 打洞 + 双栈候选 PoC
 - [ ] P1：Windows 主控端、H.264 视频轨与 Windows 被控完善（多显示器/服务化）

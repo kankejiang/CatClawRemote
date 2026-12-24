@@ -12,6 +12,7 @@ use bytes::BytesMut;
 use mz_core::identity::DeviceIdentity;
 use mz_core::pairing::PairingStore;
 use mz_core::{Platform, REDACTED_SECRET};
+use mz_lan::frame_flow::FrameDeduper;
 use mz_lan::{
     AdaptiveBitrate, FileReceiveConfig, FileReceiver, HostConfig, HostInfo, HostRuntime,
     HostSession, VideoSampleSender,
@@ -493,6 +494,15 @@ async fn handle_session(
     let mut seen_gcc_updates: u64 = 0;
     let mut seen_rr_reports: u64 = 0;
     let mut gcc_announced = false;
+    // 内容未变化的画面不再重复缩放/编码/发送（借鉴 Airhand 的按画面变化送帧）。
+    let mut frame_dedupe = FrameDeduper::new();
+    // 上一次成功写入 H.264 视频轨的时刻：跳帧后的下一帧据此算出与真实时间一致的 RTP 时长。
+    let mut last_video_sample_at: Option<StdInstant> = None;
+    // 上一次成功发送 JPEG 回退帧的时刻（用于静止画面的低频刷新，维持 frame_ack 看门狗）。
+    let mut last_jpeg_sent_at: Option<Instant> = None;
+    // 收到关键帧请求或重建编码器后，下一帧即使画面未变化也必须发送。
+    let mut force_next_frame = false;
+    let mut skipped_static_frames: u64 = 0;
 
     let mut opened = false;
     let mut seq: u32 = 0;
@@ -550,6 +560,9 @@ async fn handle_session(
                             ack_timeout = (frame_interval * 3).max(Duration::from_millis(500));
                             ticker = tokio::time::interval(frame_interval);
                             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                            // 新编码器必须从关键帧重新开始，即使画面静止也要送一帧。
+                            frame_dedupe.reset();
+                            force_next_frame = true;
                             tracing::info!(
                                 fps = tuning.fps,
                                 max_width = tuning.max_width,
@@ -714,9 +727,14 @@ async fn handle_session(
                     continue;
                 }
                 if let Some((encoder, sender)) = h264.as_mut() {
-                    // H.264 视频轨：不走 JPEG 的 frame_ack 背压，按帧间隔持续编码推送。
+                    // H.264 视频轨：不走 JPEG 的 frame_ack 背压，按帧间隔编码推送。
+                    // 主控端通过 RTCP PLI/FIR 请求关键帧时，让下一帧强制输出 IDR，并且
+                    // 即使画面静止也强制发送一次（否则对端丢包后无法恢复）。
+                    let mut force_frame = force_next_frame;
                     if sender.take_keyframe_request() {
                         encoder.request_key_frame();
+                        force_frame = true;
+                        force_next_frame = true;
                     }
                     let now = StdInstant::now();
                     let stats = sender.bandwidth_stats();
@@ -760,25 +778,51 @@ async fn handle_session(
                             "码率自适应调整 Linux H.264 目标码率"
                         );
                     }
-                    let started = Instant::now();
+                    let started = StdInstant::now();
                     let full = screen.capture().context("捕获屏幕失败")?;
+                    if !force_frame && !frame_dedupe.is_new(&full) {
+                        skipped_static_frames += 1;
+                        if skipped_static_frames == 1 {
+                            tracing::debug!(
+                                "画面未变化，跳过缩放/编码/发送（画面变化或关键帧请求时恢复）"
+                            );
+                        }
+                        continue;
+                    }
+                    let scaled_storage;
                     let scaled = if tuning.max_width == 0 {
-                        full
+                        &full
                     } else {
-                        scale_down(&full, tuning.max_width)
+                        scaled_storage = scale_down(&full, tuning.max_width);
+                        &scaled_storage
                     };
-                    let aligned = crop_to_multiple_of_16(&scaled)?;
+                    let aligned = crop_to_multiple_of_16(scaled)?;
                     let encoded = encoder.encode(&aligned)?;
                     if !encoded.is_empty() {
-                        let sample_duration =
-                            Duration::from_millis((1000u64 / tuning.fps.max(1) as u64).max(1));
+                        // duration 推进 RTP 时间戳：用距上一次成功样本的真实间隔，静止跳帧后
+                        // 时间戳仍与墙上时钟对齐（接收端音画同步/抖动缓冲不误判）。
+                        let sample_now = StdInstant::now();
+                        let sample_duration = last_video_sample_at
+                            .map(|at| sample_now.saturating_duration_since(at))
+                            .unwrap_or(frame_interval)
+                            .max(Duration::from_millis(1));
                         let write_started = StdInstant::now();
                         let write_result = sender.write_h264(&encoded, sample_duration).await;
                         let write_elapsed = write_started.elapsed();
                         adaptive.observe_send_time(StdInstant::now(), write_elapsed, frame_interval);
                         match write_result {
                             Ok(()) => {
+                                frame_dedupe.mark_sent(full);
+                                last_video_sample_at = Some(sample_now);
+                                force_next_frame = false;
                                 sent_frames += 1;
+                                if skipped_static_frames > 0 {
+                                    tracing::debug!(
+                                        skipped_static_frames,
+                                        "画面恢复变化，重新开始发送 Linux H.264 视频"
+                                    );
+                                    skipped_static_frames = 0;
+                                }
                                 if sent_frames == 1 {
                                     tracing::info!(
                                         width = encoder.dimensions().0,
@@ -815,12 +859,20 @@ async fn handle_session(
                 }
                 let started = Instant::now();
                 let full = screen.capture().context("捕获屏幕失败")?;
+                // 画面未变化时跳过 JPEG 编码/发送；每 5 秒补发一帧维持 frame_ack 看门狗与对端刷新。
+                let recently_sent = last_jpeg_sent_at
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+                if recently_sent && !frame_dedupe.is_new(&full) {
+                    continue;
+                }
+                let scaled_storage;
                 let scaled = if tuning.max_width == 0 {
-                    full
+                    &full
                 } else {
-                    scale_down(&full, tuning.max_width)
+                    scaled_storage = scale_down(&full, tuning.max_width);
+                    &scaled_storage
                 };
-                let jpeg = encode_jpeg(&scaled, tuning.quality.clamp(1, 100))?;
+                let jpeg = encode_jpeg(scaled, tuning.quality.clamp(1, 100))?;
                 let chunks = encode_frame_chunks(seq.wrapping_add(1), &jpeg);
                 let total_chunks = u16::try_from(chunks.len()).unwrap_or(u16::MAX);
                 seq = seq.wrapping_add(1);
@@ -851,6 +903,9 @@ async fn handle_session(
                     sent_frames,
                     "已发送一帧"
                 );
+                // 所有 scaled 借用结束后再更新静止画面的比较基准与刷新时刻。
+                frame_dedupe.mark_sent(full);
+                last_jpeg_sent_at = Some(Instant::now());
             }
         }
     }
