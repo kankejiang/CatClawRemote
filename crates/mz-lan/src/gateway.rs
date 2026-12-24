@@ -173,40 +173,40 @@ impl axum::serve::Listener for TlsListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-                if let Ok((result, addr)) = self.ready_rx.try_recv() {
-                    match result {
-                        Ok(stream) => return (stream, addr),
-                        Err(err) => {
-                            tracing::debug!(%err, "直连 WSS 客户端 TLS 握手失败");
-                            continue;
-                        }
+            if let Ok((result, addr)) = self.ready_rx.try_recv() {
+                match result {
+                    Ok(stream) => return (stream, addr),
+                    Err(err) => {
+                        tracing::debug!(%err, "直连 WSS 客户端 TLS 握手失败");
+                        continue;
                     }
                 }
-                tokio::select! {
-                    accepted = self.tcp.accept() => match accepted {
-                        Ok((stream, addr)) => {
-                            let tls_config = self
-                                .tls_state
-                                .read()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .clone();
-                            let acceptor = TlsAcceptor::from(tls_config);
-                            let tx = self.ready_tx.clone();
-                            tokio::spawn(async move {
-                                let result = acceptor.accept(stream).await;
-                                let _ = tx.send((result, addr));
-                            });
-                        }
-                        Err(err) => {
-                            tracing::warn!(%err, "直连 WSS 网关 accept 失败");
-                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        }
-                    },
-                    Some((result, addr)) = self.ready_rx.recv() => match result {
-                        Ok(stream) => return (stream, addr),
-                        Err(err) => tracing::debug!(%err, "直连 WSS 客户端 TLS 握手失败"),
+            }
+            tokio::select! {
+                accepted = self.tcp.accept() => match accepted {
+                    Ok((stream, addr)) => {
+                        let tls_config = self
+                            .tls_state
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        let acceptor = TlsAcceptor::from(tls_config);
+                        let tx = self.ready_tx.clone();
+                        tokio::spawn(async move {
+                            let result = acceptor.accept(stream).await;
+                            let _ = tx.send((result, addr));
+                        });
                     }
+                    Err(err) => {
+                        tracing::warn!(%err, "直连 WSS 网关 accept 失败");
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                },
+                Some((result, addr)) = self.ready_rx.recv() => match result {
+                    Ok(stream) => return (stream, addr),
+                    Err(err) => tracing::debug!(%err, "直连 WSS 客户端 TLS 握手失败"),
                 }
+            }
         }
     }
 
@@ -310,10 +310,7 @@ mod tests {
             SignalClient::connect_pinned(&url, &first.fingerprint_sha256),
         )
         .await;
-        assert!(
-            matches!(old, Ok(Err(_))),
-            "热重载后旧指纹应握手失败"
-        );
+        assert!(matches!(old, Ok(Err(_))), "热重载后旧指纹应握手失败");
         task.abort();
         let _ = std::fs::remove_dir_all(&base);
     }

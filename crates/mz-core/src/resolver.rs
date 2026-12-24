@@ -193,10 +193,7 @@ impl DualStackResolver {
     }
 
     /// 使用指定上游 DNS 服务器（UDP）创建解析器（单元测试/自建 DNS 场景）。
-    pub fn with_nameservers(
-        servers: &[SocketAddr],
-        settings: ResolverSettings,
-    ) -> Result<Self> {
+    pub fn with_nameservers(servers: &[SocketAddr], settings: ResolverSettings) -> Result<Self> {
         if servers.is_empty() {
             bail!("至少需要一个上游 DNS 服务器");
         }
@@ -209,8 +206,7 @@ impl DualStackResolver {
             })
             .collect();
         let config = ResolverConfig::from_name_servers(name_servers);
-        let mut builder =
-            Resolver::builder_with_config(config, TokioRuntimeProvider::default());
+        let mut builder = Resolver::builder_with_config(config, TokioRuntimeProvider::default());
         settings.apply(builder.options_mut());
         Ok(Self {
             resolver: builder.build().context("构建自定义 DNS 解析器失败")?,
@@ -398,7 +394,9 @@ mod tests {
 
     impl MockDnsServer {
         async fn start(initial: MockDnsAnswers) -> Self {
-            let socket = UdpSocket::bind("127.0.0.1:0").await.expect("绑定 mock DNS 失败");
+            let socket = UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("绑定 mock DNS 失败");
             let addr = socket.local_addr().unwrap();
             let answers = Arc::new(Mutex::new(initial));
             let queries = Arc::new(AtomicUsize::new(0));
@@ -417,12 +415,9 @@ mod tests {
                     let Some(query) = request.queries.first().cloned() else {
                         continue;
                     };
-                    let mut response = Message::response(
-                        request.metadata.id,
-                        request.metadata.op_code,
-                    );
-                    response.metadata.recursion_desired =
-                        request.metadata.recursion_desired;
+                    let mut response =
+                        Message::response(request.metadata.id, request.metadata.op_code);
+                    response.metadata.recursion_desired = request.metadata.recursion_desired;
                     response.metadata.recursion_available = true;
                     response.metadata.response_code = ResponseCode::NoError;
                     let answers = answers_bg.lock().unwrap().clone();
@@ -491,10 +486,7 @@ mod tests {
     fn happy_eyeballs_order_interleaves_ipv6_and_ipv4() {
         let resolved = ResolvedHost::new(
             "example.test",
-            vec![
-                Ipv4Addr::new(10, 0, 0, 1),
-                Ipv4Addr::new(10, 0, 0, 2),
-            ],
+            vec![Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2)],
             vec![
                 "2408:8207::1".parse().unwrap(),
                 "2408:8207::2".parse().unwrap(),
@@ -512,11 +504,7 @@ mod tests {
                 "2408:8207::3".parse::<IpAddr>().unwrap(),
             ]
         );
-        let v4_only = ResolvedHost::new(
-            "v4.test",
-            vec![Ipv4Addr::new(192, 0, 2, 1)],
-            Vec::new(),
-        );
+        let v4_only = ResolvedHost::new("v4.test", vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new());
         assert_eq!(
             v4_only.happy_eyeballs_order(),
             vec!["192.0.2.1".parse::<IpAddr>().unwrap()]
@@ -600,7 +588,10 @@ mod tests {
         .await
         .expect_err("全部失败应返回错误");
         let text = format!("{err:#}");
-        assert!(text.contains("192.0.2.1") && text.contains("192.0.2.2"), "{text}");
+        assert!(
+            text.contains("192.0.2.1") && text.contains("192.0.2.2"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -640,22 +631,28 @@ mod tests {
             ttl: 1,
         })
         .await;
-        let resolver =
-            DualStackResolver::with_nameservers(&[server.addr], test_settings()).expect("创建解析器失败");
+        let resolver = DualStackResolver::with_nameservers(&[server.addr], test_settings())
+            .expect("创建解析器失败");
 
         let first = resolver
             .resolve("desktop.example.test", false)
             .await
             .expect("双栈解析失败");
         assert_eq!(first.ipv4, vec![Ipv4Addr::new(10, 0, 0, 10)]);
-        assert_eq!(first.ipv6, vec!["2408:8207::10".parse::<Ipv6Addr>().unwrap()]);
+        assert_eq!(
+            first.ipv6,
+            vec!["2408:8207::10".parse::<Ipv6Addr>().unwrap()]
+        );
         assert_eq!(
             first.happy_eyeballs_order()[0],
             IpAddr::V6("2408:8207::10".parse().unwrap()),
             "Happy Eyeballs 应优先 IPv6"
         );
         let queries_after_first = server.query_count();
-        assert!(queries_after_first >= 2, "应并发查询 A 与 AAAA: {queries_after_first}");
+        assert!(
+            queries_after_first >= 2,
+            "应并发查询 A 与 AAAA: {queries_after_first}"
+        );
 
         // TTL 缓存命中：短时间内重复解析不应再次查询上游 DNS。
         let cached = resolver
@@ -676,7 +673,10 @@ mod tests {
             .await
             .expect("强制刷新解析失败");
         assert_eq!(refreshed.ipv4, vec![Ipv4Addr::new(10, 0, 0, 20)]);
-        assert!(refreshed.ipv6.is_empty(), "AAAA 为空时应正常返回 A-only 结果");
+        assert!(
+            refreshed.ipv6.is_empty(),
+            "AAAA 为空时应正常返回 A-only 结果"
+        );
         assert!(server.query_count() > queries_after_first);
 
         // TTL 过期后自动重新查询。
@@ -699,10 +699,7 @@ mod tests {
     async fn resolver_supports_aaaa_only_and_skips_link_local() {
         let server = MockDnsServer::start(MockDnsAnswers {
             ipv4: Vec::new(),
-            ipv6: vec![
-                "fe80::1".parse().unwrap(),
-                "2408:8207::20".parse().unwrap(),
-            ],
+            ipv6: vec!["fe80::1".parse().unwrap(), "2408:8207::20".parse().unwrap()],
             ttl: 60,
         })
         .await;
@@ -735,7 +732,11 @@ mod tests {
         let localhost = resolver.resolve("localhost", false).await.unwrap();
         assert_eq!(localhost.ipv4, vec![Ipv4Addr::LOCALHOST]);
         assert_eq!(localhost.ipv6, vec![Ipv6Addr::LOCALHOST]);
-        assert_eq!(server.query_count(), 0, "IP 字面量与 localhost 不应查询上游 DNS");
+        assert_eq!(
+            server.query_count(),
+            0,
+            "IP 字面量与 localhost 不应查询上游 DNS"
+        );
 
         // DoH 配置可成功构造（不在单元测试中发起外网请求）。
         let resolver = DualStackResolver::with_settings(ResolverSettings {
@@ -743,6 +744,10 @@ mod tests {
             ..Default::default()
         })
         .expect("Cloudflare DoH 解析器应可构造");
-        assert!(resolver.resolve("127.0.0.1", false).await.unwrap().is_ip_literal());
+        assert!(resolver
+            .resolve("127.0.0.1", false)
+            .await
+            .unwrap()
+            .is_ip_literal());
     }
 }

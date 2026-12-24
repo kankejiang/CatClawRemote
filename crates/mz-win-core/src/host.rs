@@ -474,7 +474,12 @@ async fn handle_session(
         file_dc_rx_open = true;
         tokio::spawn(async move {
             while let Some(channel) = channel_rx.recv().await {
-                if channel.label().await.map(|label| label == "file").unwrap_or(false) {
+                if channel
+                    .label()
+                    .await
+                    .map(|label| label == "file")
+                    .unwrap_or(false)
+                {
                     let _ = file_dc_tx.send(channel);
                     break;
                 }
@@ -1173,14 +1178,8 @@ mod tests {
         let mut awaiting = None;
         let mut last_acked = 0;
         let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
-        let reply = handle_control_message(
-            &input,
-            msg,
-            &mut awaiting,
-            10,
-            &mut last_acked,
-            &mut tuning,
-        );
+        let reply =
+            handle_control_message(&input, msg, &mut awaiting, 10, &mut last_acked, &mut tuning);
         assert!(!reply.new_ack);
         assert!(reply.pong_ts.is_none());
         assert!(!reply.config_changed);
@@ -1198,20 +1197,17 @@ mod tests {
             data: BytesMut::from(&br#"{"t":"ping","ts":12345}"#[..]),
             is_string: true,
         };
-        let reply = handle_control_message(
-            &input,
-            ping,
-            &mut awaiting,
-            0,
-            &mut last_acked,
-            &mut tuning,
-        );
+        let reply =
+            handle_control_message(&input, ping, &mut awaiting, 0, &mut last_acked, &mut tuning);
         assert_eq!(reply.pong_ts, Some(12345));
 
         let long_text = "汉".repeat(mz_core::stream::CLIPBOARD_MAX_CHARS + 10);
         let clipboard = RTCDataChannelMessage {
             data: BytesMut::from(
-                ControlMessage::Clipboard { text: long_text }.to_json().unwrap().as_bytes(),
+                ControlMessage::Clipboard { text: long_text }
+                    .to_json()
+                    .unwrap()
+                    .as_bytes(),
             ),
             is_string: true,
         };
@@ -1224,7 +1220,10 @@ mod tests {
             &mut tuning,
         );
         let received = reply.remote_clipboard.expect("应返回待写入的剪贴板文本");
-        assert_eq!(received.chars().count(), mz_core::stream::CLIPBOARD_MAX_CHARS);
+        assert_eq!(
+            received.chars().count(),
+            mz_core::stream::CLIPBOARD_MAX_CHARS
+        );
     }
 
     #[test]
@@ -1237,14 +1236,8 @@ mod tests {
             data: BytesMut::from(&br#"{"t":"config","fps":12,"max_width":1600,"quality":78}"#[..]),
             is_string: true,
         };
-        let reply = handle_control_message(
-            &input,
-            msg,
-            &mut awaiting,
-            0,
-            &mut last_acked,
-            &mut tuning,
-        );
+        let reply =
+            handle_control_message(&input, msg, &mut awaiting, 0, &mut last_acked, &mut tuning);
         assert!(reply.config_changed);
         assert_eq!(tuning.fps, 12);
         assert_eq!(tuning.max_width, 1600);

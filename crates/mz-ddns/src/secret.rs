@@ -285,8 +285,7 @@ fn write_private_json(path: &Path, contents: &str) -> Result<()> {
         }
     }
     let tmp = tmp_path_for(path);
-    fs::write(&tmp, contents)
-        .with_context(|| format!("写入凭证文件失败: {}", tmp.display()))?;
+    fs::write(&tmp, contents).with_context(|| format!("写入凭证文件失败: {}", tmp.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -298,8 +297,7 @@ fn write_private_json(path: &Path, contents: &str) -> Result<()> {
             let _ = fs::remove_file(path);
         }
     }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("保存凭证文件失败: {}", path.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("保存凭证文件失败: {}", path.display()))?;
     Ok(())
 }
 
@@ -335,7 +333,10 @@ fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>> {
         )
     };
     if ok == 0 {
-        bail!("CryptProtectData 失败（错误码 {}）", std::io::Error::last_os_error());
+        bail!(
+            "CryptProtectData 失败（错误码 {}）",
+            std::io::Error::last_os_error()
+        );
     }
     let result = if output.pbData.is_null() {
         Vec::new()
@@ -376,7 +377,10 @@ fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>> {
         )
     };
     if ok == 0 {
-        bail!("CryptUnprotectData 失败（错误码 {}）", std::io::Error::last_os_error());
+        bail!(
+            "CryptUnprotectData 失败（错误码 {}）",
+            std::io::Error::last_os_error()
+        );
     }
     let result = if output.pbData.is_null() {
         Vec::new()
@@ -447,7 +451,10 @@ mod tests {
         store.set("token", "plain-token-value-123").unwrap();
         let on_disk = fs::read_to_string(&path).unwrap();
         assert!(!on_disk.contains("plain-token-value-123"));
-        assert_eq!(store.get("token").unwrap().as_deref(), Some("plain-token-value-123"));
+        assert_eq!(
+            store.get("token").unwrap().as_deref(),
+            Some("plain-token-value-123")
+        );
         assert!(store.delete("token").unwrap());
         assert!(store.get("token").unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);

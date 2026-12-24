@@ -9,26 +9,27 @@ use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use windows::core::{GUID, Interface};
+use windows::core::{Interface, GUID};
 use windows::Win32::Media::MediaFoundation::{
-    eAVEncH264VProfile_Base, IMFActivate, IMFAttributes, IMFSample, IMFTransform, ICodecAPI,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFShutdown, MFStartup, MFTEnumEx,
-    MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFSTARTUP_LITE, CODECAPI_AVEncCommonBufferSize,
+    eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_Base, CODECAPI_AVEncCommonBufferSize,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoMaxNumRefFrame, CODECAPI_AVLowLatencyMode,
-    eAVEncCommonRateControlMode_CBR, MF_LOW_LATENCY, MF_MT_MAX_KEYFRAME_SPACING,
-    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFT_CATEGORY_VIDEO_ENCODER,
+    ICodecAPI, IMFActivate, IMFAttributes, IMFSample, IMFTransform, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx,
+    MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
-    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE,
-    MF_VERSION,
+    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Variant::{
     VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
 };
@@ -43,7 +44,11 @@ pub fn crop_to_multiple_of_16(image: &RgbImage) -> Result<RgbImage> {
     let width = (image.width / 16) * 16;
     let height = (image.height / 16) * 16;
     if width == 0 || height == 0 {
-        bail!("帧尺寸过小，无法对齐到 16 像素: {}x{}", image.width, image.height);
+        bail!(
+            "帧尺寸过小，无法对齐到 16 像素: {}x{}",
+            image.width,
+            image.height
+        );
     }
     if width == image.width && height == image.height {
         return Ok(image.clone());
@@ -68,7 +73,10 @@ pub fn video_dimensions(screen_width: u16, screen_height: u16, max_width: u16) -
         max_width as u32
     };
     let dh = ((sh * dw + sw / 2) / sw).max(1);
-    (((dw / 16) * 16).max(16) as u16, ((dh / 16) * 16).max(16) as u16)
+    (
+        ((dw / 16) * 16).max(16) as u16,
+        ((dh / 16) * 16).max(16) as u16,
+    )
 }
 
 /// RGB24 → NV12（BT.601 limited range，2×2 色度下采样）。
@@ -148,15 +156,31 @@ unsafe fn configure_before_output_type(mft: &IMFTransform, bitrate: u32) {
         return;
     };
     let settings: [(&GUID, VARIANT, &str); 5] = [
-        (&CODECAPI_AVLowLatencyMode, variant_bool(true), "LowLatencyMode"),
-        (&CODECAPI_AVEncMPVDefaultBPictureCount, variant_u32(0), "BPictureCount=0"),
+        (
+            &CODECAPI_AVLowLatencyMode,
+            variant_bool(true),
+            "LowLatencyMode",
+        ),
+        (
+            &CODECAPI_AVEncMPVDefaultBPictureCount,
+            variant_u32(0),
+            "BPictureCount=0",
+        ),
         (
             &CODECAPI_AVEncCommonRateControlMode,
             make_variant(VT_UI4, eAVEncCommonRateControlMode_CBR.0 as u64),
             "RateControlMode=CBR",
         ),
-        (&CODECAPI_AVEncCommonMeanBitRate, variant_u32(bitrate), "MeanBitRate"),
-        (&CODECAPI_AVEncCommonBufferSize, variant_u32((bitrate / 8).max(65536)), "BufferSize"),
+        (
+            &CODECAPI_AVEncCommonMeanBitRate,
+            variant_u32(bitrate),
+            "MeanBitRate",
+        ),
+        (
+            &CODECAPI_AVEncCommonBufferSize,
+            variant_u32((bitrate / 8).max(65536)),
+            "BufferSize",
+        ),
     ];
     for (guid, value, name) in settings {
         match codec.SetValue(guid, &value) {
@@ -173,9 +197,17 @@ unsafe fn configure_after_input_type(mft: &IMFTransform, fps: u32) {
     };
     let gop = fps.clamp(1, 60) * 2;
     let settings: [(&GUID, VARIANT, &str); 3] = [
-        (&CODECAPI_AVEncVideoMaxNumRefFrame, variant_u32(1), "MaxNumRefFrame=1"),
+        (
+            &CODECAPI_AVEncVideoMaxNumRefFrame,
+            variant_u32(1),
+            "MaxNumRefFrame=1",
+        ),
         (&CODECAPI_AVEncMPVGOPSize, variant_u32(gop), "GOPSize"),
-        (&CODECAPI_AVEncVideoForceKeyFrame, variant_u32(1), "ForceKeyFrame"),
+        (
+            &CODECAPI_AVEncVideoForceKeyFrame,
+            variant_u32(1),
+            "ForceKeyFrame",
+        ),
     ];
     for (guid, value, name) in settings {
         match codec.SetValue(guid, &value) {
@@ -544,9 +576,7 @@ impl MfEncoder {
                 .context("设置 NV12 输入类型失败")?;
             configure_after_input_type(&mft, fps);
 
-            let output_info = mft
-                .GetOutputStreamInfo(0)
-                .context("读取输出流信息失败")?;
+            let output_info = mft.GetOutputStreamInfo(0).context("读取输出流信息失败")?;
             let provides_samples =
                 (output_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
             let min_size = width.saturating_mul(height).saturating_mul(2);
@@ -627,8 +657,8 @@ impl MfEncoder {
         let timestamp = self.frame_count * self.frame_duration_ns;
         self.frame_count += 1;
         unsafe {
-            let buffer = MFCreateMemoryBuffer(self.nv12.len() as u32)
-                .context("创建输入缓冲失败")?;
+            let buffer =
+                MFCreateMemoryBuffer(self.nv12.len() as u32).context("创建输入缓冲失败")?;
             {
                 let mut ptr: *mut u8 = std::ptr::null_mut();
                 buffer
@@ -670,10 +700,7 @@ impl MfEncoder {
                 dwStatus: 0,
                 pEvents: ManuallyDrop::new(None),
             }];
-            let result = unsafe {
-                self.mft
-                    .ProcessOutput(0, &mut buffers, &mut status)
-            };
+            let result = unsafe { self.mft.ProcessOutput(0, &mut buffers, &mut status) };
             // 无论成功失败都取回样本/事件，避免 ManuallyDrop 泄漏 COM 引用。
             let sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
             let events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };

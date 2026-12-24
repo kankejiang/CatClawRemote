@@ -877,8 +877,7 @@ fn handle_connect_request(
         ctx.failed_password_attempts = 0;
         ctx.password_blocked_until_ms = 0;
     }
-    st.password_failures
-        .remove(&payload.target_device_id);
+    st.password_failures.remove(&payload.target_device_id);
 
     let session_id = Uuid::new_v4().to_string();
     let session = SessionEntry {

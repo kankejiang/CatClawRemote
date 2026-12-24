@@ -180,9 +180,7 @@ impl WgcCapture {
     fn capture(&mut self) -> Result<RgbImage> {
         let requests = self.requests.as_ref().context("WGC 捕获线程已关闭")?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        requests
-            .send(reply_tx)
-            .context("发送 WGC 捕获请求失败")?;
+        requests.send(reply_tx).context("发送 WGC 捕获请求失败")?;
         reply_rx.recv().context("WGC 捕获线程已退出")?
     }
 }
@@ -262,9 +260,7 @@ impl WgcWorker {
             let dxgi_device: IDXGIDevice = device.cast().context("获取 IDXGIDevice 失败")?;
             let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
                 .context("创建 WinRT Direct3D11 设备失败")?;
-            inspectable
-                .cast()
-                .context("转换为 IDirect3DDevice 失败")?
+            inspectable.cast().context("转换为 IDirect3DDevice 失败")?
         };
         let (center_x, center_y) = monitor_info.center();
         let monitor = unsafe {
@@ -282,8 +278,8 @@ impl WgcWorker {
         let interop: IGraphicsCaptureItemInterop =
             factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                 .context("激活 GraphicsCaptureItem 工厂失败")?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }
-            .with_context(|| {
+        let item: GraphicsCaptureItem =
+            unsafe { interop.CreateForMonitor(monitor) }.with_context(|| {
                 format!(
                     "创建显示器捕获项失败（{}；可能缺少交互式桌面）",
                     monitor_info.summary()
@@ -323,8 +319,12 @@ impl WgcWorker {
                 Ok(())
             }
         });
-        let frame_token = pool.FrameArrived(&handler).context("注册 FrameArrived 失败")?;
-        let session = pool.CreateCaptureSession(&item).context("创建捕获会话失败")?;
+        let frame_token = pool
+            .FrameArrived(&handler)
+            .context("注册 FrameArrived 失败")?;
+        let session = pool
+            .CreateCaptureSession(&item)
+            .context("创建捕获会话失败")?;
         let _ = session.SetIsCursorCaptureEnabled(true);
         if let Err(err) = session.SetIsBorderRequired(false) {
             tracing::debug!(%err, "当前系统不支持关闭 WGC 捕获边框（忽略）");
@@ -545,7 +545,10 @@ fn create_staging_texture(
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: D3D11_USAGE_STAGING,
         BindFlags: 0,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,

@@ -68,10 +68,7 @@ impl Provider {
     pub fn from_config(config: &DdnsConfig) -> Result<Self> {
         match config.provider {
             DdnsProviderKind::Cloudflare => {
-                let zone_id = config
-                    .zone_id
-                    .clone()
-                    .context("Cloudflare 缺少 zone_id")?;
+                let zone_id = config.zone_id.clone().context("Cloudflare 缺少 zone_id")?;
                 Ok(Self::Cloudflare(CloudflareProvider {
                     zone_id,
                     domain: config.domain.clone(),
@@ -83,10 +80,7 @@ impl Provider {
                 }))
             }
             DdnsProviderKind::Duckdns => {
-                let domains = config
-                    .domains
-                    .clone()
-                    .context("DuckDNS 缺少 domains")?;
+                let domains = config.domains.clone().context("DuckDNS 缺少 domains")?;
                 Ok(Self::DuckDns(DuckDnsProvider {
                     domains,
                     api_base: config
@@ -98,11 +92,14 @@ impl Provider {
             DdnsProviderKind::Rfc2136 => {
                 let zone = to_fqdn(config.zone.as_deref().context("RFC 2136 缺少 zone")?)?;
                 let record_name = to_fqdn(&config.domain)?;
-                let key_name =
-                    to_fqdn(config.key_name.as_deref().context("RFC 2136 缺少 key_name")?)?;
-                let algorithm = parse_tsig_algorithm(
-                    config.algorithm.as_deref().unwrap_or("hmac-sha256"),
+                let key_name = to_fqdn(
+                    config
+                        .key_name
+                        .as_deref()
+                        .context("RFC 2136 缺少 key_name")?,
                 )?;
+                let algorithm =
+                    parse_tsig_algorithm(config.algorithm.as_deref().unwrap_or("hmac-sha256"))?;
                 Ok(Self::Rfc2136(Box::new(Rfc2136Provider {
                     zone,
                     record_name,
@@ -499,13 +496,13 @@ impl Rfc2136Provider {
                         bail!("RFC 2136 响应消息 ID 不匹配");
                     }
                     if response.metadata.op_code != OpCode::Update {
-                        bail!("RFC 2136 响应 opcode 不是 UPDATE: {:?}", response.metadata.op_code);
+                        bail!(
+                            "RFC 2136 响应 opcode 不是 UPDATE: {:?}",
+                            response.metadata.op_code
+                        );
                     }
                     if response.metadata.response_code != ResponseCode::NoError {
-                        bail!(
-                            "RFC 2136 更新被拒绝: {:?}",
-                            response.metadata.response_code
-                        );
+                        bail!("RFC 2136 更新被拒绝: {:?}", response.metadata.response_code);
                     }
                     return Ok(ProviderOutcome::Updated { records });
                 }
@@ -517,10 +514,7 @@ impl Rfc2136Provider {
                 }
             }
         }
-        bail!(
-            "RFC 2136 更新失败: {}",
-            last_error.unwrap_or("未收到响应")
-        )
+        bail!("RFC 2136 更新失败: {}", last_error.unwrap_or("未收到响应"))
     }
 }
 
@@ -540,7 +534,12 @@ fn to_fqdn(name: &str) -> Result<Name> {
 }
 
 fn parse_tsig_algorithm(name: &str) -> Result<TsigAlgorithm> {
-    match name.trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
+    match name
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "hmac-sha256" => Ok(TsigAlgorithm::HmacSha256),
         "hmac-sha384" => Ok(TsigAlgorithm::HmacSha384),
         "hmac-sha512" => Ok(TsigAlgorithm::HmacSha512),
@@ -648,10 +647,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Provider::from_config(&cf).unwrap().kind(), "cloudflare");
-        let duck = DdnsConfig::from_json_str(
-            r#"{"provider":"duckdns","domain":"myhost.duckdns.org"}"#,
-        )
-        .unwrap();
+        let duck =
+            DdnsConfig::from_json_str(r#"{"provider":"duckdns","domain":"myhost.duckdns.org"}"#)
+                .unwrap();
         assert_eq!(Provider::from_config(&duck).unwrap().kind(), "duckdns");
         let rfc = DdnsConfig::from_json_str(
             r#"{"provider":"rfc2136","domain":"pc.example.com","zone":"example.com","server":"127.0.0.1:53","key_name":"k"}"#,

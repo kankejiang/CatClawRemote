@@ -124,9 +124,8 @@ impl SignalClient {
             .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], port)));
 
         let io: Box<dyn AsyncStream> = if tls {
-            let fingerprint = fingerprint.ok_or_else(|| {
-                anyhow!("wss:// 地址必须提供证书指纹（TOFU 固定校验）: {url}")
-            })?;
+            let fingerprint = fingerprint
+                .ok_or_else(|| anyhow!("wss:// 地址必须提供证书指纹（TOFU 固定校验）: {url}"))?;
             let config = crate::tls::pinned_client_config(fingerprint)?;
             let connector = tokio_rustls::TlsConnector::from(config);
             let server_name = server_name_for(&host)?;

@@ -90,7 +90,11 @@ async fn main() -> Result<()> {
         report.session_id,
         report.peer_name,
         report.sas_code,
-        if report.peer_trusted { "已配对" } else { "首次配对" }
+        if report.peer_trusted {
+            "已配对"
+        } else {
+            "首次配对"
+        }
     );
     Ok(())
 }

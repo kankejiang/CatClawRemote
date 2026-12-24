@@ -98,8 +98,7 @@ struct ClipboardWorker {
 
 impl ClipboardWorker {
     fn new() -> Result<Self> {
-        let (conn, screen_num) =
-            x11rb::connect(None).context("连接 X11 显示失败（剪贴板）")?;
+        let (conn, screen_num) = x11rb::connect(None).context("连接 X11 显示失败（剪贴板）")?;
         let (reader_conn, reader_screen_num) =
             x11rb::connect(None).context("连接 X11 显示失败（剪贴板读取）")?;
         let win = Self::create_hidden_window(&conn, screen_num)?;
@@ -167,15 +166,13 @@ impl ClipboardWorker {
         loop {
             loop {
                 match set_rx.try_recv() {
-                    Ok(ClipboardCommand::Set(text)) => {
-                        match self.set_selection_owner(&text) {
-                            Ok(()) => {
-                                last_observed = Some(text.clone());
-                                owned = Some(text);
-                            }
-                            Err(err) => tracing::warn!(%err, "设置 X11 剪贴板选区失败"),
+                    Ok(ClipboardCommand::Set(text)) => match self.set_selection_owner(&text) {
+                        Ok(()) => {
+                            last_observed = Some(text.clone());
+                            owned = Some(text);
                         }
-                    }
+                        Err(err) => tracing::warn!(%err, "设置 X11 剪贴板选区失败"),
+                    },
                     Ok(ClipboardCommand::Shutdown) => {
                         self.cleanup();
                         return;
@@ -212,8 +209,7 @@ impl ClipboardWorker {
                 if let Some(owner) = owner {
                     if owner != NONE && owner != self.win {
                         if let Some(text) = self.read_external_text() {
-                            if !text.is_empty() && last_observed.as_deref() != Some(text.as_str())
-                            {
+                            if !text.is_empty() && last_observed.as_deref() != Some(text.as_str()) {
                                 last_observed = Some(text.clone());
                                 let _ = local_tx.send(text);
                             }
@@ -227,7 +223,9 @@ impl ClipboardWorker {
     }
 
     fn cleanup(&mut self) {
-        let _ = self.conn.set_selection_owner(NONE, self.clipboard, CURRENT_TIME);
+        let _ = self
+            .conn
+            .set_selection_owner(NONE, self.clipboard, CURRENT_TIME);
         let _ = self.conn.destroy_window(self.win);
         let _ = self.conn.flush();
         let _ = self.reader_conn.destroy_window(self.reader_win);

@@ -42,7 +42,10 @@ impl AccountKey {
         if public.len() != ECDSA_P256_PUBLIC_KEY_LEN || public[0] != 0x04 {
             bail!("ACME 账户公钥不是未压缩 P-256 点");
         }
-        Ok(Self { key_pair, pkcs8_der: der })
+        Ok(Self {
+            key_pair,
+            pkcs8_der: der,
+        })
     }
 
     /// 从 PEM（`PRIVATE KEY`）加载账户密钥。
@@ -178,7 +181,9 @@ mod tests {
         let loaded = AccountKey::from_pem(&pem).expect("加载 PEM 失败");
         assert_eq!(loaded.thumbprint(), key.thumbprint());
         assert_eq!(loaded.jwk_json(), key.jwk_json());
-        assert!(loaded.jwk_json().starts_with(r#"{"crv":"P-256","kty":"EC","x":""#));
+        assert!(loaded
+            .jwk_json()
+            .starts_with(r#"{"crv":"P-256","kty":"EC","x":""#));
         assert_eq!(loaded.thumbprint().len(), 43);
 
         let protected = json!({
@@ -205,7 +210,8 @@ mod tests {
     #[test]
     fn post_as_get_has_empty_payload() {
         let key = AccountKey::generate().unwrap();
-        let protected = json!({"alg":"ES256","nonce":"n","url":"https://acme.example/order/1","kid":"acct"});
+        let protected =
+            json!({"alg":"ES256","nonce":"n","url":"https://acme.example/order/1","kid":"acct"});
         let body = key.sign_jws(&protected, None).unwrap();
         let parsed: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["payload"].as_str(), Some(""));

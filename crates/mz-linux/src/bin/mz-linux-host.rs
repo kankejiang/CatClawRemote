@@ -102,7 +102,10 @@ async fn main() -> Result<()> {
     println!("猫爪远程 · Linux 被控端（X11，局域网直连）");
     match &info.tls_fingerprint {
         Some(fingerprint) => {
-            println!("直连 WSS: {}", info.direct_ws_url.as_deref().unwrap_or(&info.lan_ws_url));
+            println!(
+                "直连 WSS: {}",
+                info.direct_ws_url.as_deref().unwrap_or(&info.lan_ws_url)
+            );
             println!("TLS 证书 SHA-256 指纹: {fingerprint}");
         }
         None => {
@@ -146,8 +149,7 @@ async fn main() -> Result<()> {
     if let Some(path) = ddns_config_path {
         let config = DdnsConfig::load(&path).context("加载 DDNS 配置失败")?;
         let store = default_secret_store().context("打开 DDNS 凭证存储失败")?;
-        let updater =
-            DdnsUpdater::new(config, Arc::new(store)).context("创建 DDNS 更新器失败")?;
+        let updater = DdnsUpdater::new(config, Arc::new(store)).context("创建 DDNS 更新器失败")?;
         println!(
             "DDNS 已启用: provider={} domain={} ttl={}s interval={}s 凭证={}",
             updater.config().provider.as_str(),

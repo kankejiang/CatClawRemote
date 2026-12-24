@@ -98,7 +98,8 @@ impl AcmeResponse {
     }
 
     fn json<T: DeserializeOwned>(&self, context: &str) -> Result<T> {
-        serde_json::from_slice(&self.body).with_context(|| format!("{context}（HTTP {}）", self.status.as_u16()))
+        serde_json::from_slice(&self.body)
+            .with_context(|| format!("{context}（HTTP {}）", self.status.as_u16()))
     }
 }
 
@@ -224,7 +225,9 @@ impl AcmeClient {
         let cert_key = rcgen::KeyPair::generate().context("生成 TLS 证书私钥失败")?;
         let params = rcgen::CertificateParams::new(self.config.domains.clone())
             .context("构造证书 CSR 参数失败")?;
-        let csr = params.serialize_request(&cert_key).context("生成 CSR 失败")?;
+        let csr = params
+            .serialize_request(&cert_key)
+            .context("生成 CSR 失败")?;
         let csr_b64 = b64url_encode(csr.der().as_ref());
         let response = self
             .post_jws(
@@ -303,7 +306,10 @@ impl AcmeClient {
             .await
             .map_err(|err| anyhow!("获取 ACME nonce 失败: {}", err.without_url()))?;
         if !response.status().is_success() {
-            bail!("获取 ACME nonce 失败（HTTP {}）", response.status().as_u16());
+            bail!(
+                "获取 ACME nonce 失败（HTTP {}）",
+                response.status().as_u16()
+            );
         }
         let nonce = response
             .headers()
@@ -409,8 +415,7 @@ impl AcmeClient {
             let deadline = Instant::now() + Duration::from_secs(self.config.poll_timeout_secs);
             loop {
                 let response = self.post_jws(auth_url, None, "application/json").await?;
-                let state: AuthorizationResponse =
-                    response.json("解析 ACME 授权状态失败")?;
+                let state: AuthorizationResponse = response.json("解析 ACME 授权状态失败")?;
                 match state.status.as_str() {
                     "valid" => return Ok(()),
                     "invalid" | "revoked" | "deactivated" | "expired" => {
@@ -429,7 +434,11 @@ impl AcmeClient {
         outcome
     }
 
-    async fn wait_order(&mut self, order_url: &str, accept_statuses: &[&str]) -> Result<OrderResponse> {
+    async fn wait_order(
+        &mut self,
+        order_url: &str,
+        accept_statuses: &[&str],
+    ) -> Result<OrderResponse> {
         let deadline = Instant::now() + Duration::from_secs(self.config.poll_timeout_secs);
         loop {
             let response = self.post_jws(order_url, None, "application/json").await?;

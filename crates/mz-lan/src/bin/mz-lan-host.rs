@@ -100,7 +100,11 @@ async fn main() -> Result<()> {
                 .context("ACME 证书准备失败")?;
             println!(
                 "ACME 证书: {}（域名 {}，剩余 {} 天，目录 {}）",
-                if result.issued { "新签发" } else { "复用有效证书" },
+                if result.issued {
+                    "新签发"
+                } else {
+                    "复用有效证书"
+                },
                 result.domains.join(","),
                 result.days_remaining,
                 cert_dir.display()
@@ -164,7 +168,11 @@ async fn main() -> Result<()> {
         report.peer_name,
         report.ping_nonce,
         report.sas_code,
-        if report.peer_trusted { "已配对" } else { "首次配对" }
+        if report.peer_trusted {
+            "已配对"
+        } else {
+            "首次配对"
+        }
     );
     Ok(())
 }

@@ -103,7 +103,11 @@ async fn build_response(
         .cloned();
     match value {
         Some(key_authorization) => {
-            let body = if method == "HEAD" { "" } else { &key_authorization };
+            let body = if method == "HEAD" {
+                ""
+            } else {
+                &key_authorization
+            };
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 key_authorization.len(),
@@ -136,7 +140,9 @@ mod tests {
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream
-            .write_all(b"GET /.well-known/acme-challenge/tok123 HTTP/1.1\r\nHost: example.test\r\n\r\n")
+            .write_all(
+                b"GET /.well-known/acme-challenge/tok123 HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            )
             .await
             .unwrap();
         let mut response = String::new();
@@ -146,7 +152,9 @@ mod tests {
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream
-            .write_all(b"GET /.well-known/acme-challenge/missing HTTP/1.1\r\nHost: example.test\r\n\r\n")
+            .write_all(
+                b"GET /.well-known/acme-challenge/missing HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            )
             .await
             .unwrap();
         let mut response = String::new();
@@ -156,7 +164,9 @@ mod tests {
         responder.remove_token("tok123");
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream
-            .write_all(b"GET /.well-known/acme-challenge/tok123 HTTP/1.1\r\nHost: example.test\r\n\r\n")
+            .write_all(
+                b"GET /.well-known/acme-challenge/tok123 HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            )
             .await
             .unwrap();
         let mut response = String::new();

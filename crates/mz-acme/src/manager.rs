@@ -274,8 +274,7 @@ fn write_private_file(path: &Path, contents: &[u8], private: bool) -> Result<()>
         }
     }
     let tmp = tmp_path_for(path);
-    fs::write(&tmp, contents)
-        .with_context(|| format!("写入临时文件失败: {}", tmp.display()))?;
+    fs::write(&tmp, contents).with_context(|| format!("写入临时文件失败: {}", tmp.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

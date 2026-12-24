@@ -123,11 +123,18 @@ impl DdnsConfig {
         if self.domain.is_empty() {
             bail!("domain 不能为空");
         }
-        if self.domain.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if self
+            .domain
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        {
             bail!("domain 不能包含空白或控制字符");
         }
         if !(MIN_TTL_SECS..=MAX_TTL_SECS).contains(&self.ttl) {
-            bail!("ttl 必须在 {MIN_TTL_SECS}–{MAX_TTL_SECS} 秒之间（当前 {}）", self.ttl);
+            bail!(
+                "ttl 必须在 {MIN_TTL_SECS}–{MAX_TTL_SECS} 秒之间（当前 {}）",
+                self.ttl
+            );
         }
         if self.interval_secs == 0 {
             bail!("interval_secs 必须大于 0");
@@ -201,7 +208,9 @@ impl DdnsConfig {
                     "hmac-sha256" | "hmac-sha384" | "hmac-sha512" => {
                         self.algorithm = Some(algorithm);
                     }
-                    other => bail!("不支持的 TSIG 算法: {other}（支持 hmac-sha256/hmac-sha384/hmac-sha512）"),
+                    other => bail!(
+                        "不支持的 TSIG 算法: {other}（支持 hmac-sha256/hmac-sha384/hmac-sha512）"
+                    ),
                 }
             }
         }
@@ -231,14 +240,16 @@ impl DdnsConfig {
 
     /// DuckDNS 更新地址（默认官方地址）。
     pub fn duckdns_api_base(&self) -> &str {
-        self.api_base.as_deref().unwrap_or("https://www.duckdns.org")
+        self.api_base
+            .as_deref()
+            .unwrap_or("https://www.duckdns.org")
     }
 
     /// 状态文件路径。
     pub fn state_path(&self) -> PathBuf {
-        self.state_file
-            .clone()
-            .unwrap_or_else(|| default_ddns_dir().join(format!("state-{}.json", sanitize_name(&self.domain))))
+        self.state_file.clone().unwrap_or_else(|| {
+            default_ddns_dir().join(format!("state-{}.json", sanitize_name(&self.domain)))
+        })
     }
 
     /// IPv4 STUN 服务器列表（空列表表示关闭）。
@@ -260,10 +271,7 @@ fn normalize_name(value: &str) -> String {
     value.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-fn normalize_list(
-    value: Option<Vec<String>>,
-    field: &str,
-) -> Result<Option<Vec<String>>> {
+fn normalize_list(value: Option<Vec<String>>, field: &str) -> Result<Option<Vec<String>>> {
     let Some(items) = value else {
         return Ok(None);
     };
@@ -328,7 +336,10 @@ mod tests {
         assert_eq!(config.domain, "pc.example.com");
         assert_eq!(config.ttl, 90);
         assert_eq!(config.interval_secs, DEFAULT_INTERVAL_SECS);
-        assert_eq!(config.api_base.as_deref(), Some("https://api.example.test/v4"));
+        assert_eq!(
+            config.api_base.as_deref(),
+            Some("https://api.example.test/v4")
+        );
         assert_eq!(config.credential_name(), "ddns:cloudflare:pc.example.com");
         assert!(config.stun_servers_v4().iter().any(|s| s.contains("stun")));
         let debug = format!("{config:?}");
@@ -353,19 +364,22 @@ mod tests {
         let missing_duck = r#"{"provider":"duckdns","domain":"bad host.duckdns.org"}"#;
         assert!(DdnsConfig::from_json_str(missing_duck).is_err());
 
-        let rfc_missing = r#"{"provider":"rfc2136","domain":"pc.example.com","zone":"example.com"}"#;
+        let rfc_missing =
+            r#"{"provider":"rfc2136","domain":"pc.example.com","zone":"example.com"}"#;
         assert!(DdnsConfig::from_json_str(rfc_missing).is_err());
     }
 
     #[test]
     fn derives_duckdns_and_rfc2136_fields() {
-        let duck = DdnsConfig::from_json_str(
-            r#"{"provider":"duckdns","domain":"myhome.duckdns.org"}"#,
-        )
-        .unwrap();
+        let duck =
+            DdnsConfig::from_json_str(r#"{"provider":"duckdns","domain":"myhome.duckdns.org"}"#)
+                .unwrap();
         assert_eq!(duck.domains.as_deref(), Some("myhome"));
         assert_eq!(duck.duckdns_api_base(), "https://www.duckdns.org");
-        assert_eq!(duck.state_path().file_name().unwrap().to_str().unwrap(), "state-myhome.duckdns.org.json");
+        assert_eq!(
+            duck.state_path().file_name().unwrap().to_str().unwrap(),
+            "state-myhome.duckdns.org.json"
+        );
 
         let rfc = DdnsConfig::from_json_str(
             r#"{

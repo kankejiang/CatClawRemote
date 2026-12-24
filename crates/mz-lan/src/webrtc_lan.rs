@@ -6,7 +6,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use rtc::interceptor::{
-    Attribute, CongestionControlBuilder, Gcc, Interceptor, Packet, PacerBuilder, Slot, StreamInfo,
+    Attribute, CongestionControlBuilder, Gcc, Interceptor, PacerBuilder, Packet, Slot, StreamInfo,
     TaggedPacket, TwccSenderBuilder,
 };
 use rtc::media::Sample;
@@ -172,11 +172,11 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for KeyframeRequestObserver {
 
     fn handle_read(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
         // 拥塞控制拦截器（Slot::CongestionControl，最靠近网络）在反馈包上附加目标码率。
-        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) = msg.message.get(
-            &Attribute::TargetBitrateChanged {
+        if let Some(Attribute::TargetBitrateChanged { bits_per_second }) =
+            msg.message.get(&Attribute::TargetBitrateChanged {
                 bits_per_second: 0.0,
-            },
-        ) {
+            })
+        {
             let target = bits_per_second.clamp(0.0, u32::MAX as f64) as u32;
             if target > 0 {
                 self.bandwidth.target_bps.store(target, Ordering::Release);
@@ -297,8 +297,7 @@ async fn build_lan_peer(
         let mut registry = register_default_interceptors(Registry::new(), &mut media_engine)
             .map_err(|err| anyhow!("注册默认拦截器失败: {err}"))?;
         if enable_video {
-            let initial =
-                initial_video_bitrate.clamp(MIN_VIDEO_BITRATE_BPS, MAX_VIDEO_BITRATE_BPS);
+            let initial = initial_video_bitrate.clamp(MIN_VIDEO_BITRATE_BPS, MAX_VIDEO_BITRATE_BPS);
             let estimator = Gcc::new(
                 initial as f64,
                 MIN_VIDEO_BITRATE_BPS as f64,
@@ -752,7 +751,12 @@ impl LanAnswerer {
             .rtp_parameters
             .codecs
             .iter()
-            .find(|codec| codec.rtp_codec.mime_type.eq_ignore_ascii_case(H264_CODEC_MIME))
+            .find(|codec| {
+                codec
+                    .rtp_codec
+                    .mime_type
+                    .eq_ignore_ascii_case(H264_CODEC_MIME)
+            })
             .or_else(|| params.rtp_parameters.codecs.first());
         let Some(codec) = codec else {
             return Ok(None);
@@ -780,7 +784,12 @@ impl LanAnswerer {
             .rtp_parameters
             .codecs
             .iter()
-            .find(|codec| codec.rtp_codec.mime_type.eq_ignore_ascii_case(OPUS_CODEC_MIME))
+            .find(|codec| {
+                codec
+                    .rtp_codec
+                    .mime_type
+                    .eq_ignore_ascii_case(OPUS_CODEC_MIME)
+            })
             .or_else(|| params.rtp_parameters.codecs.first());
         let Some(codec) = codec else {
             return Ok(None);
@@ -1071,8 +1080,7 @@ mod tests {
     fn keyframe_observer_detects_pli_and_fir() {
         let flag = Arc::new(AtomicBool::new(false));
         let signals = Arc::new(BandwidthSignals::default());
-        let mut observer =
-            KeyframeRequestObserver::new(Arc::clone(&flag), Arc::clone(&signals));
+        let mut observer = KeyframeRequestObserver::new(Arc::clone(&flag), Arc::clone(&signals));
 
         observer
             .handle_read(tagged_rtcp(vec![Box::new(PictureLossIndication {
@@ -1111,8 +1119,7 @@ mod tests {
     fn feedback_observer_tracks_bandwidth_estimate_twcc_and_receiver_report() {
         let flag = Arc::new(AtomicBool::new(false));
         let signals = Arc::new(BandwidthSignals::default());
-        let mut observer =
-            KeyframeRequestObserver::new(Arc::clone(&flag), Arc::clone(&signals));
+        let mut observer = KeyframeRequestObserver::new(Arc::clone(&flag), Arc::clone(&signals));
         observer.bind_local_stream(&StreamInfo {
             ssrc: 77,
             ..Default::default()
@@ -1169,8 +1176,11 @@ mod tests {
         }
     }
 
-    async fn create_recvonly_video_client()
-    -> (Arc<dyn PeerConnection>, mpsc::UnboundedReceiver<Arc<dyn TrackRemote>>, String) {
+    async fn create_recvonly_video_client() -> (
+        Arc<dyn PeerConnection>,
+        mpsc::UnboundedReceiver<Arc<dyn TrackRemote>>,
+        String,
+    ) {
         use rtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 
         let runtime = default_runtime().expect("WebRTC 运行时不可用");
@@ -1187,7 +1197,10 @@ mod tests {
             .build();
         let client = PeerConnectionBuilder::<String>::new()
             .with_configuration(config)
-            .with_handler(Arc::new(TestClientHandler { gather_tx, track_tx }))
+            .with_handler(Arc::new(TestClientHandler {
+                gather_tx,
+                track_tx,
+            }))
             .with_runtime(runtime)
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
@@ -1220,9 +1233,16 @@ mod tests {
         })
         .await
         .expect("等待客户端 ICE 候选收集超时");
-        let local_offer = client.local_description().await.expect("缺少本地 offer 描述");
+        let local_offer = client
+            .local_description()
+            .await
+            .expect("缺少本地 offer 描述");
         let offer_sdp = encode_sdp(&local_offer).expect("编码 offer 失败");
-        (Arc::new(client) as Arc<dyn PeerConnection>, track_rx, offer_sdp)
+        (
+            Arc::new(client) as Arc<dyn PeerConnection>,
+            track_rx,
+            offer_sdp,
+        )
     }
 
     #[tokio::test]
@@ -1322,9 +1342,7 @@ mod tests {
         sample.resize(4096, 0x55);
         let mut remote_track = None;
         for _ in 0..30 {
-            let _ = sender
-                .write_h264(&sample, Duration::from_millis(20))
-                .await;
+            let _ = sender.write_h264(&sample, Duration::from_millis(20)).await;
             if let Ok(Some(track)) = timeout(Duration::from_millis(100), track_rx.recv()).await {
                 remote_track = Some(track);
                 break;
@@ -1334,9 +1352,7 @@ mod tests {
 
         let mut stats = BandwidthStats::default();
         for _ in 0..60 {
-            let _ = sender
-                .write_h264(&sample, Duration::from_millis(20))
-                .await;
+            let _ = sender.write_h264(&sample, Duration::from_millis(20)).await;
             tokio::time::sleep(Duration::from_millis(20)).await;
             stats = sender.bandwidth_stats();
             if stats.estimate_updates > 0 {

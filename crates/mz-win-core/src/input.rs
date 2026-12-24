@@ -463,10 +463,7 @@ mod tests {
 
     #[test]
     fn maps_mouse_buttons_including_side_buttons() {
-        assert_eq!(
-            mouse_button_flags(1, true),
-            Some((MOUSEEVENTF_LEFTDOWN, 0))
-        );
+        assert_eq!(mouse_button_flags(1, true), Some((MOUSEEVENTF_LEFTDOWN, 0)));
         assert_eq!(
             mouse_button_flags(2, false),
             Some((MOUSEEVENTF_MIDDLEUP, 0))

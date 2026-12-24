@@ -1584,8 +1584,8 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let temp_dir = std::env::temp_dir()
-                .join(format!("mz-ffi-h264-{}-{unique}", std::process::id()));
+            let temp_dir =
+                std::env::temp_dir().join(format!("mz-ffi-h264-{}-{unique}", std::process::id()));
             std::fs::create_dir_all(&temp_dir).unwrap();
             let request = FfiConnectRequest {
                 ws_url,
@@ -1596,9 +1596,17 @@ mod tests {
                 enable_audio: false,
                 tls_fingerprint: None,
                 identity_path: Some(
-                    temp_dir.join("controller-identity.key").display().to_string(),
+                    temp_dir
+                        .join("controller-identity.key")
+                        .display()
+                        .to_string(),
                 ),
-                pairing_path: Some(temp_dir.join("controller-pairing.json").display().to_string()),
+                pairing_path: Some(
+                    temp_dir
+                        .join("controller-pairing.json")
+                        .display()
+                        .to_string(),
+                ),
             };
             let (event_tx, mut event_rx) = mpsc::unbounded_channel();
             let session_id = start_session_engine(rt, request, event_tx).expect("启动会话失败");
@@ -2550,9 +2558,7 @@ mod tests {
                 enable_video: false,
                 enable_audio: false,
                 tls_fingerprint: None,
-                identity_path: Some(
-                    base.join("controller-identity.key").display().to_string(),
-                ),
+                identity_path: Some(base.join("controller-identity.key").display().to_string()),
                 pairing_path: None,
             };
             let (event_tx, mut event_rx) = mpsc::unbounded_channel();

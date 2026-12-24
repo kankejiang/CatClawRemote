@@ -3,11 +3,9 @@
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
 use hickory_proto::rr::rdata::{A, AAAA};
-use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigner, TSigResponseContext};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigResponseContext, TSigner};
 use mz_core::resolver::{DualStackResolver, ResolverSettings};
-use mz_ddns::{
-    DdnsConfig, DdnsUpdater, MemorySecretStore, StunProbeConfig,
-};
+use mz_ddns::{DdnsConfig, DdnsUpdater, MemorySecretStore, StunProbeConfig};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -196,7 +194,9 @@ impl MockHttp {
     where
         F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
     {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定 mock HTTP 失败");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定 mock HTTP 失败");
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let handler: Arc<MockHttpHandler> = Arc::new(handler);
@@ -492,7 +492,9 @@ struct MockDnsUpdate {
 
 impl MockDnsUpdate {
     async fn start(key_secret: &[u8], key_name: &str) -> Self {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.expect("绑定 mock DNS 失败");
+        let socket = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("绑定 mock DNS 失败");
         let addr = socket.local_addr().unwrap();
         let signer = TSigner::new(
             key_secret.to_vec(),
@@ -599,7 +601,9 @@ struct MockDnsServer {
 
 impl MockDnsServer {
     async fn start(initial: MockDnsAnswers) -> Self {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.expect("绑定 mock DNS 失败");
+        let socket = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("绑定 mock DNS 失败");
         let addr = socket.local_addr().unwrap();
         let answers = Arc::new(Mutex::new(initial));
         let answers_bg = Arc::clone(&answers);
@@ -738,10 +742,10 @@ async fn cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs() {
         serde_json::to_string(&state_file).unwrap()
     ))
     .expect("配置应通过校验");
-    let store = Arc::new(MemorySecretStore::new().with_secret(
-        "ddns:cloudflare:pc.example.com",
-        "test-cf-token-secret",
-    ));
+    let store = Arc::new(
+        MemorySecretStore::new()
+            .with_secret("ddns:cloudflare:pc.example.com", "test-cf-token-secret"),
+    );
     let mut updater = DdnsUpdater::new(config.clone(), store.clone())
         .expect("创建更新器失败")
         .with_stun_config(fast_stun());
@@ -758,9 +762,13 @@ async fn cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs() {
         .collect();
     assert!(requests
         .iter()
-        .all(|req| req.headers.get("authorization").map(String::as_str) == Some("Bearer test-cf-token-secret")));
+        .all(|req| req.headers.get("authorization").map(String::as_str)
+            == Some("Bearer test-cf-token-secret")));
     assert!(methods.contains(&("GET".into(), "/client/v4/zones/zone-1/dns_records".into())));
-    assert!(methods.contains(&("PUT".into(), "/client/v4/zones/zone-1/dns_records/rec-a".into())));
+    assert!(methods.contains(&(
+        "PUT".into(),
+        "/client/v4/zones/zone-1/dns_records/rec-a".into()
+    )));
     let put_a = requests
         .iter()
         .find(|req| req.method == "PUT" && req.path.ends_with("/rec-a"))
@@ -776,7 +784,9 @@ async fn cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs() {
         if v6_stun.is_some() {
             assert_eq!(state.records[1].content, "2001:db8::10");
             assert!(first.records.contains(&"AAAA->2001:db8::10".to_string()));
-            assert!(methods.iter().any(|(m, p)| m == "PUT" && p.ends_with("/rec-aaaa")));
+            assert!(methods
+                .iter()
+                .any(|(m, p)| m == "PUT" && p.ends_with("/rec-aaaa")));
         }
     }
     let saved = std::fs::read_to_string(&state_file).unwrap();
@@ -790,7 +800,11 @@ async fn cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs() {
     let second = updater.check_once().await.expect("第二次检查应成功");
     assert!(!second.changed);
     assert!(!second.updated);
-    assert_eq!(mock.request_count(), before, "地址未变化时不应发起 HTTP 请求");
+    assert_eq!(
+        mock.request_count(),
+        before,
+        "地址未变化时不应发起 HTTP 请求"
+    );
 
     // 仅 IPv4 变化：只更新 A 记录，不触碰 AAAA。
     v4_stun.set_ip("203.0.113.20".parse().unwrap());
@@ -800,7 +814,9 @@ async fn cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs() {
     assert_eq!(third.records, vec!["A->203.0.113.20".to_string()]);
     let new_requests = mock.requests()[before..].to_vec();
     assert_eq!(new_requests.len(), 2, "应只有 GET A + PUT A 两个请求");
-    assert!(new_requests.iter().all(|req| req.query_value("type") != Some("AAAA")));
+    assert!(new_requests
+        .iter()
+        .all(|req| req.query_value("type") != Some("AAAA")));
     assert!(new_requests.iter().any(|req| req.path.ends_with("/rec-a")));
     assert_eq!(updater.state().ipv4, Some("203.0.113.20".parse().unwrap()));
 
@@ -821,12 +837,18 @@ async fn cloudflare_updates_a_and_aaaa_only_on_change_and_redacts_logs() {
     let err_text = format!("{err:#}");
     assert!(!err_text.contains("test-cf-token-secret"));
     assert!(!err_text.to_ascii_lowercase().contains("bearer"));
-    assert_eq!(restarted.state().ipv4, Some("203.0.113.20".parse().unwrap()));
+    assert_eq!(
+        restarted.state().ipv4,
+        Some("203.0.113.20".parse().unwrap())
+    );
 
     cf_state.lock().unwrap().fail = false;
     let recovered = restarted.check_once().await.unwrap();
     assert!(recovered.updated);
-    assert_eq!(restarted.state().ipv4, Some("203.0.113.30".parse().unwrap()));
+    assert_eq!(
+        restarted.state().ipv4,
+        Some("203.0.113.30".parse().unwrap())
+    );
 
     let log_text = logs.text();
     assert!(!log_text.is_empty(), "应捕获到 DDNS 日志");
@@ -886,11 +908,13 @@ async fn duckdns_updates_on_change_and_errors_do_not_leak_token() {
         serde_json::to_string(&dir.join("state.json")).unwrap()
     ))
     .unwrap();
-    let store = Arc::new(MemorySecretStore::new().with_secret(
-        "ddns:duckdns:myhome.duckdns.org",
-        "duck-secret-token-xyz",
-    ));
-    let mut updater = DdnsUpdater::new(config, store).unwrap().with_stun_config(fast_stun());
+    let store = Arc::new(
+        MemorySecretStore::new()
+            .with_secret("ddns:duckdns:myhome.duckdns.org", "duck-secret-token-xyz"),
+    );
+    let mut updater = DdnsUpdater::new(config, store)
+        .unwrap()
+        .with_stun_config(fast_stun());
 
     let first = updater.check_once().await.unwrap();
     assert!(first.changed && first.updated);
@@ -899,7 +923,10 @@ async fn duckdns_updates_on_change_and_errors_do_not_leak_token() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].query_value("domains"), Some("myhome"));
-    assert_eq!(requests[0].query_value("token"), Some("duck-secret-token-xyz"));
+    assert_eq!(
+        requests[0].query_value("token"),
+        Some("duck-secret-token-xyz")
+    );
     assert_eq!(requests[0].query_value("ip"), Some("198.51.100.50"));
     assert!(requests[0].query_value("ipv6").is_none());
 
@@ -964,13 +991,16 @@ async fn rfc2136_tsig_updates_changed_rrset_and_preserves_other_family() {
         serde_json::to_string(&dir.join("state.json")).unwrap()
     ))
     .unwrap();
-    let store = Arc::new(MemorySecretStore::new().with_secret(
-        "ddns:rfc2136:pc.example.com",
-        key_b64,
-    ));
-    let mut updater = DdnsUpdater::new(config, store).unwrap().with_stun_config(fast_stun());
+    let store =
+        Arc::new(MemorySecretStore::new().with_secret("ddns:rfc2136:pc.example.com", key_b64));
+    let mut updater = DdnsUpdater::new(config, store)
+        .unwrap()
+        .with_stun_config(fast_stun());
 
-    let first = updater.check_once().await.expect("首次 RFC 2136 更新应成功");
+    let first = updater
+        .check_once()
+        .await
+        .expect("首次 RFC 2136 更新应成功");
     assert!(first.changed && first.updated);
     assert!(first.records.contains(&"A->203.0.113.80".to_string()));
     {
@@ -986,7 +1016,11 @@ async fn rfc2136_tsig_updates_changed_rrset_and_preserves_other_family() {
     let before = dns.request_count();
     let second = updater.check_once().await.unwrap();
     assert!(!second.changed);
-    assert_eq!(dns.request_count(), before, "地址未变化时不应发送 DNS UPDATE");
+    assert_eq!(
+        dns.request_count(),
+        before,
+        "地址未变化时不应发送 DNS UPDATE"
+    );
 
     // 仅 IPv4 变化：UPDATE 中只有 A 的删除+新增，保留 AAAA。
     v4_stun.set_ip("203.0.113.90".parse().unwrap());
@@ -1000,9 +1034,13 @@ async fn rfc2136_tsig_updates_changed_rrset_and_preserves_other_family() {
             assert_eq!(zone.aaaa, Some(("2001:db8::80".parse().unwrap(), 90)));
         }
         let last_update = zone.updates.last().unwrap();
-        assert!(last_update.iter().any(|r| matches!(r.data, RData::Update0(RecordType::A)) && r.dns_class == DNSClass::ANY));
+        assert!(last_update.iter().any(
+            |r| matches!(r.data, RData::Update0(RecordType::A)) && r.dns_class == DNSClass::ANY
+        ));
         assert!(last_update.iter().any(|r| matches!(r.data, RData::A(A(ip)) if ip == "203.0.113.90".parse::<Ipv4Addr>().unwrap())));
-        assert!(!last_update.iter().any(|r| matches!(r.data, RData::Update0(RecordType::AAAA) | RData::AAAA(_))));
+        assert!(!last_update
+            .iter()
+            .any(|r| matches!(r.data, RData::Update0(RecordType::AAAA) | RData::AAAA(_))));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1035,7 +1073,9 @@ async fn rfc2136_rejects_bad_tsig_response() {
         "ddns:rfc2136:pc.example.com",
         base64_encode(b"0123456789abcdef"),
     ));
-    let mut updater = DdnsUpdater::new(config, store).unwrap().with_stun_config(fast_stun());
+    let mut updater = DdnsUpdater::new(config, store)
+        .unwrap()
+        .with_stun_config(fast_stun());
     let err = updater.check_once().await.unwrap_err();
     assert!(format!("{err:#}").to_ascii_uppercase().contains("TSIG"));
     assert_eq!(dns.request_count(), 1);
@@ -1072,7 +1112,10 @@ async fn resolver_sees_new_address_within_two_ttl_after_ddns_update() {
     // 失败强制刷新会清空缓存并立即取到新地址。
     dns.set(Some("203.0.113.112".parse().unwrap()), None, 1);
     let forced = resolver.resolve("pc.example.com", true).await.unwrap();
-    assert_eq!(forced.ipv4, vec!["203.0.113.112".parse::<Ipv4Addr>().unwrap()]);
+    assert_eq!(
+        forced.ipv4,
+        vec!["203.0.113.112".parse::<Ipv4Addr>().unwrap()]
+    );
 }
 
 #[tokio::test]
@@ -1094,7 +1137,9 @@ async fn missing_secret_returns_clear_error_without_network_update() {
     ))
     .unwrap();
     let store = Arc::new(MemorySecretStore::new());
-    let mut updater = DdnsUpdater::new(config, store).unwrap().with_stun_config(fast_stun());
+    let mut updater = DdnsUpdater::new(config, store)
+        .unwrap()
+        .with_stun_config(fast_stun());
     let err = updater.check_once().await.unwrap_err();
     let text = format!("{err:#}");
     assert!(text.contains("ddns:duckdns:nohome.duckdns.org"));
@@ -1140,11 +1185,13 @@ async fn run_loop_checks_immediately_and_stops_on_cancel() {
         serde_json::to_string(&dir.join("state.json")).unwrap()
     ))
     .unwrap();
-    let store = Arc::new(MemorySecretStore::new().with_secret(
-        "ddns:duckdns:loophome.duckdns.org",
-        "loop-token-secret",
-    ));
-    let updater = DdnsUpdater::new(config, store).unwrap().with_stun_config(fast_stun());
+    let store = Arc::new(
+        MemorySecretStore::new()
+            .with_secret("ddns:duckdns:loophome.duckdns.org", "loop-token-secret"),
+    );
+    let updater = DdnsUpdater::new(config, store)
+        .unwrap()
+        .with_stun_config(fast_stun());
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(mz_ddns::run_loop(updater, cancel_rx));
 
@@ -1193,7 +1240,12 @@ fn cli_validate_and_secret_roundtrip() {
 
     let store_path = dir.join("secrets.json");
     let mut child = Command::new(bin)
-        .args(["set-secret", "--name", "ddns:duckdns:clihome.duckdns.org", "--store"])
+        .args([
+            "set-secret",
+            "--name",
+            "ddns:duckdns:clihome.duckdns.org",
+            "--store",
+        ])
         .arg(&store_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1212,7 +1264,12 @@ fn cli_validate_and_secret_roundtrip() {
     assert!(!stdout.contains("cli-token-secret-value"));
 
     let output = Command::new(bin)
-        .args(["delete-secret", "--name", "ddns:duckdns:clihome.duckdns.org", "--store"])
+        .args([
+            "delete-secret",
+            "--name",
+            "ddns:duckdns:clihome.duckdns.org",
+            "--store",
+        ])
         .arg(&store_path)
         .output()
         .expect("运行 delete-secret 失败");

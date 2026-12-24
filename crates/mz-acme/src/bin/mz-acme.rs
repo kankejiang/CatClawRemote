@@ -71,11 +71,16 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "issue" => {
-            let cert_dir = cert_dir.ok_or_else(|| anyhow::anyhow!("issue 需要 --cert-dir <目录>"))?;
+            let cert_dir =
+                cert_dir.ok_or_else(|| anyhow::anyhow!("issue 需要 --cert-dir <目录>"))?;
             let result = ensure_certificate(&config, &cert_dir).await?;
             println!(
                 "{}: domains={} not_after={} days_remaining={} cert={} key={}",
-                if result.issued { "已签发" } else { "复用有效证书" },
+                if result.issued {
+                    "已签发"
+                } else {
+                    "复用有效证书"
+                },
                 result.domains.join(","),
                 result.not_after_unix,
                 result.days_remaining,

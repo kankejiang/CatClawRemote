@@ -90,9 +90,7 @@ impl PairingStore {
                 decode_pubkey(&peer.pubkey)
                     .with_context(|| format!("配对记录包含无效公钥: {}", peer.pubkey))?;
             }
-            PairingState {
-                peers: file.peers,
-            }
+            PairingState { peers: file.peers }
         } else {
             PairingState::default()
         };
@@ -121,7 +119,11 @@ impl PairingStore {
     }
 
     pub fn len(&self) -> usize {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).peers.len()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .peers
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -129,13 +131,7 @@ impl PairingStore {
     }
 
     /// 记录/更新对端配对信息（使用当前时间）；返回 `true` 表示首次新增记录。
-    pub fn trust_peer(
-        &self,
-        pubkey: &str,
-        name: &str,
-        platform: &str,
-        sas: &str,
-    ) -> Result<bool> {
+    pub fn trust_peer(&self, pubkey: &str, name: &str, platform: &str, sas: &str) -> Result<bool> {
         self.trust_peer_at(pubkey, name, platform, sas, now_unix_ms())
     }
 
@@ -291,14 +287,32 @@ mod tests {
         assert!(store.is_trusted(&peer_a.pubkey_base64()).is_none());
 
         assert!(store
-            .trust_peer_at(&peer_a.pubkey_base64(), "办公室电脑", "windows", "123456", 1000)
+            .trust_peer_at(
+                &peer_a.pubkey_base64(),
+                "办公室电脑",
+                "windows",
+                "123456",
+                1000
+            )
             .unwrap());
         assert!(store.is_trusted(&peer_a.pubkey_base64()).is_some());
         assert!(!store
-            .trust_peer_at(&peer_a.pubkey_base64(), "办公室电脑-改名", "windows", "654321", 2000)
+            .trust_peer_at(
+                &peer_a.pubkey_base64(),
+                "办公室电脑-改名",
+                "windows",
+                "654321",
+                2000
+            )
             .unwrap());
         assert!(store
-            .trust_peer_at(&peer_b.pubkey_base64(), "我的手机", "android", "111222", 3000)
+            .trust_peer_at(
+                &peer_b.pubkey_base64(),
+                "我的手机",
+                "android",
+                "111222",
+                3000
+            )
             .unwrap());
 
         // 重新打开文件：记录仍在，first_sas/paired_at 不因后续会话 SAS 变化而改变。

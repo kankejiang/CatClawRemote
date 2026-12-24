@@ -43,8 +43,8 @@ impl DirectTlsIdentity {
         }
 
         let sans = default_subject_alt_names(extra_sans);
-        let CertifiedKey { cert, signing_key } = generate_simple_self_signed(sans)
-            .context("生成自签名 TLS 证书失败")?;
+        let CertifiedKey { cert, signing_key } =
+            generate_simple_self_signed(sans).context("生成自签名 TLS 证书失败")?;
         let cert_pem = cert.pem();
         let key_pem = signing_key.serialize_pem();
         let cert_der = cert.der().to_vec();
@@ -78,7 +78,8 @@ impl DirectTlsIdentity {
     /// 构造 rustls 服务端配置（TLS 1.2/1.3，自签名或 ACME 证书链）。
     pub fn server_config(&self) -> Result<Arc<rustls::ServerConfig>> {
         let cert_ders = parse_all_cert_ders(&self.cert_pem)?;
-        let certs: Vec<CertificateDer<'static>> = cert_ders.into_iter().map(CertificateDer::from).collect();
+        let certs: Vec<CertificateDer<'static>> =
+            cert_ders.into_iter().map(CertificateDer::from).collect();
         let key = parse_private_key(&self.key_pem)?;
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(ring_provider()))
             .with_safe_default_protocol_versions()
@@ -127,10 +128,7 @@ fn parse_first_cert_der(cert_pem: &str) -> Result<Vec<u8>> {
 
 fn parse_all_cert_ders(cert_pem: &str) -> Result<Vec<Vec<u8>>> {
     let ders: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
-        .map(|cert| {
-            cert.map(|cert| cert.to_vec())
-                .context("解析证书 PEM 失败")
-        })
+        .map(|cert| cert.map(|cert| cert.to_vec()).context("解析证书 PEM 失败"))
         .collect::<Result<Vec<_>>>()?;
     if ders.is_empty() {
         anyhow::bail!("证书 PEM 中没有 CERTIFICATE 块");
@@ -250,7 +248,9 @@ impl ServerCertVerifier for PinnedFingerprintVerifier {
 pub fn default_cert_dir() -> PathBuf {
     #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(local).join("CatClawRemote").join("direct-tls");
+        return PathBuf::from(local)
+            .join("CatClawRemote")
+            .join("direct-tls");
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home)
@@ -268,10 +268,14 @@ mod tests {
     #[test]
     fn identity_is_persisted_and_fingerprint_is_stable() {
         let dir = std::env::temp_dir().join(format!("mz-direct-tls-test-{}", uuid::Uuid::new_v4()));
-        let first = DirectTlsIdentity::load_or_generate(&dir, &["desktop.example.test".to_string()])
-            .expect("生成直连 TLS 身份失败");
+        let first =
+            DirectTlsIdentity::load_or_generate(&dir, &["desktop.example.test".to_string()])
+                .expect("生成直连 TLS 身份失败");
         assert_eq!(first.fingerprint_sha256.len(), 64);
-        assert!(first.fingerprint_sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(first
+            .fingerprint_sha256
+            .chars()
+            .all(|c| c.is_ascii_hexdigit()));
         assert!(dir.join(CERT_FILE_NAME).exists());
         assert!(dir.join(KEY_FILE_NAME).exists());
         assert!(first.server_config().is_ok());
@@ -293,7 +297,10 @@ mod tests {
         ca_params
             .distinguished_name
             .push(DnType::CommonName, "Test Intermediate");
-        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
         let ca_key = KeyPair::generate().unwrap();
         let ca_issuer: CertifiedIssuer<'static, KeyPair> =
             CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
@@ -305,16 +312,16 @@ mod tests {
         let identity = DirectTlsIdentity::from_pem(chain_pem.clone(), leaf_key.serialize_pem())
             .expect("加载 ACME 证书链失败");
         assert_eq!(parse_all_cert_ders(&chain_pem).unwrap().len(), 2);
-        assert_eq!(identity.cert_der, parse_all_cert_ders(&chain_pem).unwrap()[0]);
+        assert_eq!(
+            identity.cert_der,
+            parse_all_cert_ders(&chain_pem).unwrap()[0]
+        );
         assert!(identity.server_config().is_ok());
     }
 
     #[test]
     fn pinned_client_config_accepts_colon_separated_fingerprint() {
-        let fp = (0..32)
-            .map(|_| "AA")
-            .collect::<Vec<_>>()
-            .join(":");
+        let fp = (0..32).map(|_| "AA").collect::<Vec<_>>().join(":");
         let normalized = normalize_fingerprint(&fp).expect("规范化指纹失败");
         assert_eq!(normalized.len(), 64);
         assert!(normalized.starts_with("aaaa"));

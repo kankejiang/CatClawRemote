@@ -33,7 +33,10 @@ impl IpFamily {
     }
 
     fn matches(self, ip: IpAddr) -> bool {
-        matches!((self, ip), (Self::V4, IpAddr::V4(_)) | (Self::V6, IpAddr::V6(_)))
+        matches!(
+            (self, ip),
+            (Self::V4, IpAddr::V4(_)) | (Self::V6, IpAddr::V6(_))
+        )
     }
 }
 
@@ -127,7 +130,10 @@ pub async fn probe_public_ip(
             }
         }
     }
-    Err(anyhow!("所有 STUN 服务器均探测失败: {}", failures.join("; ")))
+    Err(anyhow!(
+        "所有 STUN 服务器均探测失败: {}",
+        failures.join("; ")
+    ))
 }
 
 async fn resolve_server(server: &str, family: IpFamily) -> Result<Vec<SocketAddr>> {
@@ -170,7 +176,11 @@ fn has_port(server: &str) -> bool {
     matches!(server.rsplit_once(':'), Some((_, port)) if !port.is_empty() && !port.contains(':'))
 }
 
-async fn probe_one(addr: SocketAddr, family: IpFamily, timeout_duration: Duration) -> Result<IpAddr> {
+async fn probe_one(
+    addr: SocketAddr,
+    family: IpFamily,
+    timeout_duration: Duration,
+) -> Result<IpAddr> {
     let socket = UdpSocket::bind(family.bind_addr())
         .await
         .with_context(|| format!("绑定本地 {} UDP 套接字失败", family_name(family)))?;
@@ -233,7 +243,10 @@ pub fn parse_binding_response(packet: &[u8], txid: &[u8; 12]) -> Result<IpAddr> 
         .checked_add(attr_len)
         .ok_or_else(|| anyhow!("STUN 属性长度溢出"))?;
     if end > packet.len() {
-        bail!("STUN 响应被截断（声明 {end} 字节，实际 {} 字节）", packet.len());
+        bail!(
+            "STUN 响应被截断（声明 {end} 字节，实际 {} 字节）",
+            packet.len()
+        );
     }
 
     let mut offset = 20;
@@ -408,7 +421,10 @@ mod tests {
         assert!(parse_binding_response(&bad_type, &txid).is_err());
     }
 
-    async fn spawn_mock_stun(bind: &str, mapped: IpAddr) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    async fn spawn_mock_stun(
+        bind: &str,
+        mapped: IpAddr,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let socket = UdpSocket::bind(bind).await.expect("绑定 mock STUN 失败");
         let addr = socket.local_addr().unwrap();
         let task = tokio::spawn(async move {

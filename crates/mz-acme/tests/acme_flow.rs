@@ -208,7 +208,9 @@ struct MockAcmeServer {
 
 impl MockAcmeServer {
     async fn start(challenge_addr: SocketAddr, cert_validity_days: i64) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定 mock ACME 失败");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定 mock ACME 失败");
         let addr = listener.local_addr().unwrap();
         let base_url = format!("http://{addr}");
 
@@ -257,7 +259,9 @@ impl MockAcmeServer {
                     };
                     {
                         let mut report = state.report.lock().unwrap();
-                        report.requests.push(format!("{} {}", request.method, request.path));
+                        report
+                            .requests
+                            .push(format!("{} {}", request.method, request.path));
                     }
                     let mut response = match handle_request(&mut state, &request).await {
                         Ok(response) => response,
@@ -267,9 +271,7 @@ impl MockAcmeServer {
                             MockResponse::problem(status, kind, &detail)
                         }
                     };
-                    response
-                        .headers
-                        .push(("Replay-Nonce".to_string(), nonce));
+                    response.headers.push(("Replay-Nonce".to_string(), nonce));
                     let reason = if response.status < 300 { "OK" } else { "ERR" };
                     let mut head = format!(
                         "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -329,7 +331,11 @@ async fn handle_request(state: &mut MockState, req: &RecordedRequest) -> MockRes
         });
     }
     if req.method != "POST" {
-        return Err((405, "malformed", format!("method not allowed: {}", req.method)));
+        return Err((
+            405,
+            "malformed",
+            format!("method not allowed: {}", req.method),
+        ));
     }
 
     if path == "/new-account" {
@@ -358,7 +364,8 @@ async fn handle_request(state: &mut MockState, req: &RecordedRequest) -> MockRes
 
     if path == "/new-order" {
         let (_protected, payload) = verify_jws(state, req, true)?;
-        let payload = payload.ok_or_else(|| (400, "malformed", "new-order 缺少 payload".to_string()))?;
+        let payload =
+            payload.ok_or_else(|| (400, "malformed", "new-order 缺少 payload".to_string()))?;
         let domain = payload["identifiers"][0]["value"]
             .as_str()
             .ok_or_else(|| (400, "malformed", "identifiers 缺少域名".to_string()))?
@@ -379,9 +386,10 @@ async fn handle_request(state: &mut MockState, req: &RecordedRequest) -> MockRes
         );
         state.report.lock().unwrap().new_orders += 1;
         let mut response = MockResponse::json(201, order_json(state, id));
-        response
-            .headers
-            .push(("Location".to_string(), format!("{}/order/{id}", state.base_url)));
+        response.headers.push((
+            "Location".to_string(),
+            format!("{}/order/{id}", state.base_url),
+        ));
         return Ok(response);
     }
 
@@ -464,7 +472,8 @@ async fn handle_request(state: &mut MockState, req: &RecordedRequest) -> MockRes
         ("POST", ["finalize", id]) => {
             let id: u64 = parse_id(id)?;
             let (_protected, payload) = verify_jws(state, req, true)?;
-            let payload = payload.ok_or_else(|| (400, "malformed", "finalize 缺少 payload".to_string()))?;
+            let payload =
+                payload.ok_or_else(|| (400, "malformed", "finalize 缺少 payload".to_string()))?;
             let csr_b64 = payload["csr"]
                 .as_str()
                 .ok_or_else(|| (400, "malformed", "finalize 缺少 csr".to_string()))?;
@@ -474,15 +483,23 @@ async fn handle_request(state: &mut MockState, req: &RecordedRequest) -> MockRes
                 .map(|o| o.status.clone())
                 .ok_or_else(|| (404, "malformed", "订单不存在".to_string()))?;
             if status != "ready" {
-                return Err((403, "orderNotReady", format!("订单状态不是 ready: {status}")));
+                return Err((
+                    403,
+                    "orderNotReady",
+                    format!("订单状态不是 ready: {status}"),
+                ));
             }
-            let csr_der = rustls_pki_types::CertificateSigningRequestDer::from(b64url_decode(csr_b64));
+            let csr_der =
+                rustls_pki_types::CertificateSigningRequestDer::from(b64url_decode(csr_b64));
             let mut csr = rcgen::CertificateSigningRequestParams::from_der(&csr_der)
                 .map_err(|err| (400, "badCSR", format!("解析 CSR 失败: {err}")))?;
             let now = OffsetDateTime::now_utc();
             csr.params.not_before = now - TimeDuration::days(1);
             csr.params.not_after = now + TimeDuration::days(state.cert_validity_days);
-            csr.params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
+            csr.params.key_usages = vec![
+                KeyUsagePurpose::DigitalSignature,
+                KeyUsagePurpose::KeyEncipherment,
+            ];
             csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
             let leaf = csr
                 .signed_by(&*state.issuer)
@@ -546,8 +563,12 @@ fn jwk_to_public_key(jwk: &Value) -> MockResult<(Vec<u8>, String)> {
     if jwk["kty"].as_str() != Some("EC") || jwk["crv"].as_str() != Some("P-256") {
         return Err((400, "malformed", "只支持 P-256 JWK".to_string()));
     }
-    let x_str = jwk["x"].as_str().ok_or_else(|| (400, "malformed", "JWK 缺少 x".to_string()))?;
-    let y_str = jwk["y"].as_str().ok_or_else(|| (400, "malformed", "JWK 缺少 y".to_string()))?;
+    let x_str = jwk["x"]
+        .as_str()
+        .ok_or_else(|| (400, "malformed", "JWK 缺少 x".to_string()))?;
+    let y_str = jwk["y"]
+        .as_str()
+        .ok_or_else(|| (400, "malformed", "JWK 缺少 y".to_string()))?;
     let x = b64url_decode(x_str);
     let y = b64url_decode(y_str);
     if x.len() != 32 || y.len() != 32 {
@@ -672,7 +693,11 @@ async fn issues_chain_reuses_valid_certificate_and_persists_account() {
     assert!(first.days_remaining >= 59 && first.days_remaining <= 60);
     let cert_pem = std::fs::read_to_string(&first.cert_path).unwrap();
     let key_pem = std::fs::read_to_string(&first.key_path).unwrap();
-    assert_eq!(cert_pem.matches("BEGIN CERTIFICATE").count(), 2, "应返回叶证书+中间证书链");
+    assert_eq!(
+        cert_pem.matches("BEGIN CERTIFICATE").count(),
+        2,
+        "应返回叶证书+中间证书链"
+    );
     assert!(key_pem.contains("BEGIN PRIVATE KEY"));
     assert!(first.key_path.ends_with("direct-key.pem"));
     assert!(first.cert_path.ends_with("direct-cert.pem"));
@@ -702,8 +727,16 @@ async fn issues_chain_reuses_valid_certificate_and_persists_account() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let key_mode = std::fs::metadata(&first.key_path).unwrap().permissions().mode() & 0o777;
-        let account_mode = std::fs::metadata(&account_path).unwrap().permissions().mode() & 0o777;
+        let key_mode = std::fs::metadata(&first.key_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let account_mode = std::fs::metadata(&account_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(key_mode, 0o600);
         assert_eq!(account_mode, 0o600);
     }
@@ -713,7 +746,10 @@ async fn issues_chain_reuses_valid_certificate_and_persists_account() {
     assert_eq!(report.new_orders, 1);
     assert_eq!(report.challenge_validations, 1);
     assert_eq!(report.certs_issued, 1);
-    assert!(report.jws_verified >= 6, "newAccount/newOrder/authz/challenge/order/finalize/cert 均应验证 JWS");
+    assert!(
+        report.jws_verified >= 6,
+        "newAccount/newOrder/authz/challenge/order/finalize/cert 均应验证 JWS"
+    );
 
     // 已有有效证书：直接复用，不与 CA 交互。
     let requests_before = report.requests.len();
@@ -723,7 +759,11 @@ async fn issues_chain_reuses_valid_certificate_and_persists_account() {
     assert!(!second.issued);
     assert_eq!(second.not_after_unix, first.not_after_unix);
     let report_after = mock.report();
-    assert_eq!(report_after.requests.len(), requests_before, "复用有效证书不应发起 ACME 请求");
+    assert_eq!(
+        report_after.requests.len(),
+        requests_before,
+        "复用有效证书不应发起 ACME 请求"
+    );
     assert_eq!(report_after.certs_issued, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -767,7 +807,11 @@ async fn existing_corrupt_certificate_triggers_reissue() {
     let config = acme_config(&mock.base_url, 30);
     let dir = temp_dir("corrupt");
     std::fs::write(dir.join("direct-cert.pem"), "not a cert").unwrap();
-    std::fs::write(dir.join("direct-key.pem"), "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n").unwrap();
+    std::fs::write(
+        dir.join("direct-key.pem"),
+        "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+    )
+    .unwrap();
     let result = ensure_certificate_with_responder(&config, &dir, Arc::clone(&responder))
         .await
         .expect("损坏证书应触发重新签发");

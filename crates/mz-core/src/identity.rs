@@ -82,8 +82,8 @@ impl DeviceIdentity {
 
     /// 从 32 字节种子构造身份（与 RFC 8032 / ring 的 Ed25519 私钥种子一致）。
     pub fn from_seed(seed: [u8; ED25519_SEED_LEN]) -> Result<Self> {
-        let key_pair = Ed25519KeyPair::from_seed_unchecked(&seed)
-            .map_err(|_| anyhow!("Ed25519 种子无效"))?;
+        let key_pair =
+            Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| anyhow!("Ed25519 种子无效"))?;
         let mut pubkey = [0u8; ED25519_PUBLIC_KEY_LEN];
         let raw = key_pair.public_key().as_ref();
         if raw.len() != ED25519_PUBLIC_KEY_LEN {
@@ -356,7 +356,8 @@ pub fn decode_pubkey(pubkey_base64: &str) -> Result<[u8; ED25519_PUBLIC_KEY_LEN]
     if trimmed.is_empty() {
         bail!("对端 Ed25519 公钥为空");
     }
-    let bytes = decode_base64_flexible(trimmed).map_err(|_| anyhow!("对端 Ed25519 公钥不是有效 Base64"))?;
+    let bytes =
+        decode_base64_flexible(trimmed).map_err(|_| anyhow!("对端 Ed25519 公钥不是有效 Base64"))?;
     if bytes.len() != ED25519_PUBLIC_KEY_LEN {
         bail!(
             "对端 Ed25519 公钥长度无效（需要 {ED25519_PUBLIC_KEY_LEN} 字节，实际 {} 字节）",
@@ -409,7 +410,9 @@ fn decode_base64_flexible(text: &str) -> std::result::Result<Vec<u8>, base64::De
     let trimmed = text.trim();
     match STANDARD.decode(trimmed) {
         Ok(bytes) => Ok(bytes),
-        Err(err) => STANDARD_NO_PAD.decode(trimmed.trim_end_matches('=')).or(Err(err)),
+        Err(err) => STANDARD_NO_PAD
+            .decode(trimmed.trim_end_matches('='))
+            .or(Err(err)),
     }
 }
 
@@ -513,14 +516,20 @@ mod tests {
         let second = DeviceIdentity::generate().expect("生成身份失败");
         assert_eq!(first.pubkey_bytes().len(), 32);
         assert_ne!(first.pubkey_bytes(), second.pubkey_bytes());
-        assert_eq!(decode_pubkey(&first.pubkey_base64()).unwrap(), *first.pubkey_bytes());
+        assert_eq!(
+            decode_pubkey(&first.pubkey_base64()).unwrap(),
+            *first.pubkey_bytes()
+        );
         assert_eq!(first.key_id().len(), 16);
 
         let recreated = DeviceIdentity::from_seed(RFC8032_SEED).unwrap();
         let recreated_again = DeviceIdentity::from_seed(RFC8032_SEED).unwrap();
         assert_eq!(recreated.pubkey_base64(), recreated_again.pubkey_base64());
         assert_eq!(recreated.pubkey_base64(), RFC8032_PUBKEY_B64);
-        assert_eq!(first.key_id(), key_id_from_pubkey(&first.pubkey_base64()).unwrap());
+        assert_eq!(
+            first.key_id(),
+            key_id_from_pubkey(&first.pubkey_base64()).unwrap()
+        );
         assert!(key_id_from_pubkey("LAN-POC-HOST-PUBKEY").is_err());
     }
 
@@ -530,7 +539,10 @@ mod tests {
         assert_eq!(extract_dtls_fingerprint(&raw).unwrap(), SDP_FP_A_NORMALIZED);
 
         let json = serde_json::json!({ "type": "offer", "sdp": raw }).to_string();
-        assert_eq!(extract_dtls_fingerprint(&json).unwrap(), SDP_FP_A_NORMALIZED);
+        assert_eq!(
+            extract_dtls_fingerprint(&json).unwrap(),
+            SDP_FP_A_NORMALIZED
+        );
 
         let lowercase = sample_sdp(&SDP_FP_A.replace(':', "").to_ascii_lowercase());
         assert_eq!(
@@ -566,9 +578,7 @@ mod tests {
         );
         // 跨 session / 跨方向（offer ↔ answer）重放必须失败。
         assert!(verify_sdp_fingerprint(&pubkey, "session-2", SdpKind::Offer, &sdp, &sig).is_err());
-        assert!(
-            verify_sdp_fingerprint(&pubkey, "session-1", SdpKind::Answer, &sdp, &sig).is_err()
-        );
+        assert!(verify_sdp_fingerprint(&pubkey, "session-1", SdpKind::Answer, &sdp, &sig).is_err());
         // 用其他人的公钥或旧占位值验签必须失败。
         let other = DeviceIdentity::generate().unwrap();
         assert!(verify_sdp_fingerprint(
@@ -579,11 +589,22 @@ mod tests {
             &sig
         )
         .is_err());
-        assert!(
-            verify_sdp_fingerprint("LAN-POC-CONTROLLER-PUBKEY", "session-1", SdpKind::Offer, &sdp, &sig)
-                .is_err()
-        );
-        assert!(verify_sdp_fingerprint(&pubkey, "session-1", SdpKind::Offer, &sdp, "lan-poc-unsigned").is_err());
+        assert!(verify_sdp_fingerprint(
+            "LAN-POC-CONTROLLER-PUBKEY",
+            "session-1",
+            SdpKind::Offer,
+            &sdp,
+            &sig
+        )
+        .is_err());
+        assert!(verify_sdp_fingerprint(
+            &pubkey,
+            "session-1",
+            SdpKind::Offer,
+            &sdp,
+            "lan-poc-unsigned"
+        )
+        .is_err());
 
         // 篡改签名本身必须失败。
         let mut sig_bytes = decode_fingerprint_signature(&sig).unwrap();

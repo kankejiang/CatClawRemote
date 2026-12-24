@@ -123,9 +123,9 @@ impl AdaptiveBitrate {
         }
         let gcc = self.fresh_gcc(now);
         let rr_loss = self.fresh_rr_loss(now);
-        let blocked = self.send_blocked_at.is_some_and(|at| {
-            now.saturating_duration_since(at) <= SEND_BLOCK_WINDOW
-        });
+        let blocked = self
+            .send_blocked_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= SEND_BLOCK_WINDOW);
 
         let (mut target, reason) = if let Some(gcc) = gcc {
             (gcc, "gcc")
@@ -141,10 +141,7 @@ impl AdaptiveBitrate {
             && rr_loss.is_none_or(|loss| loss < RR_LOW_LOSS)
         {
             let gain = ((self.current_bps as f64) * RECOVER_GAIN) as u32;
-            (
-                self.current_bps.saturating_add(gain.max(50_000)),
-                "recover",
-            )
+            (self.current_bps.saturating_add(gain.max(50_000)), "recover")
         } else {
             return None;
         };
@@ -152,8 +149,8 @@ impl AdaptiveBitrate {
         if target == self.current_bps {
             return None;
         }
-        let change = (target as f64 - self.current_bps as f64).abs()
-            / (self.current_bps as f64).max(1.0);
+        let change =
+            (target as f64 - self.current_bps as f64).abs() / (self.current_bps as f64).max(1.0);
         if change < MIN_CHANGE_RATIO && target != self.base_bps && target != self.min_bps {
             return None;
         }

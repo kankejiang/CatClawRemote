@@ -221,7 +221,12 @@ impl SessionTuning {
         Duration::from_millis((1000 / self.fps.max(1) as u64).max(16))
     }
 
-    fn apply_config(&mut self, fps: Option<u32>, max_width: Option<u16>, quality: Option<u8>) -> bool {
+    fn apply_config(
+        &mut self,
+        fps: Option<u32>,
+        max_width: Option<u16>,
+        quality: Option<u8>,
+    ) -> bool {
         let before = (self.fps, self.max_width, self.quality);
         if let Some(value) = fps {
             self.fps = value.clamp(1, 60);
@@ -318,7 +323,9 @@ struct HostReply {
     remote_clipboard: Option<String>,
 }
 
-async fn poll_optional_channel(channel: Option<Arc<dyn webrtc::data_channel::DataChannel>>) -> Option<DataChannelEvent> {
+async fn poll_optional_channel(
+    channel: Option<Arc<dyn webrtc::data_channel::DataChannel>>,
+) -> Option<DataChannelEvent> {
     match channel {
         Some(channel) => channel.poll().await,
         None => std::future::pending().await,
@@ -443,7 +450,8 @@ async fn handle_session(
     } else {
         None
     };
-    let (file_dc_tx, mut file_dc_rx) = mpsc::unbounded_channel::<Arc<dyn webrtc::data_channel::DataChannel>>();
+    let (file_dc_tx, mut file_dc_rx) =
+        mpsc::unbounded_channel::<Arc<dyn webrtc::data_channel::DataChannel>>();
     let mut file_dc_rx_open = false;
     if let Some(channel) = pending_file {
         let _ = file_dc_tx.send(channel);
@@ -452,7 +460,12 @@ async fn handle_session(
         file_dc_rx_open = true;
         tokio::spawn(async move {
             while let Some(channel) = channel_rx.recv().await {
-                if channel.label().await.map(|label| label == "file").unwrap_or(false) {
+                if channel
+                    .label()
+                    .await
+                    .map(|label| label == "file")
+                    .unwrap_or(false)
+                {
                     let _ = file_dc_tx.send(channel);
                     break;
                 }

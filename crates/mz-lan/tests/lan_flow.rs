@@ -161,11 +161,10 @@ async fn direct_wss_gateway_registers_with_pinned_certificate() {
     use mz_core::Platform;
     use mz_lan::{
         connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
-        HostRuntime, DirectTlsIdentity,
+        DirectTlsIdentity, HostRuntime,
     };
 
-    let cert_dir =
-        std::env::temp_dir().join(format!("mz-direct-flow-{}", uuid::Uuid::new_v4()));
+    let cert_dir = std::env::temp_dir().join(format!("mz-direct-flow-{}", uuid::Uuid::new_v4()));
     let device_id = "MZ-DIRECT-TEST";
     let password = "123456";
 
@@ -274,8 +273,8 @@ async fn host_rejects_offer_signed_by_other_identity_and_accepts_retry() {
     };
     use mz_lan::signal_client::SignalClient;
     use mz_lan::{
-        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig, HostRuntime,
-        LanOfferer,
+        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
+        HostRuntime, LanOfferer,
     };
 
     let host_pairing = PairingStore::in_memory();
@@ -371,7 +370,8 @@ async fn host_rejects_offer_signed_by_other_identity_and_accepts_retry() {
         .await
         .expect("等待 session_started 超时")
         .expect("接收 session_started 失败");
-    let started: SessionStartedPayload = started_env.payload_as().expect("解析 session_started 失败");
+    let started: SessionStartedPayload =
+        started_env.payload_as().expect("解析 session_started 失败");
 
     let mut offerer = LanOfferer::new().await.expect("创建 offerer 失败");
     let offer_sdp = offerer.create_offer().await.expect("创建 offer 失败");
@@ -447,9 +447,7 @@ async fn controller_rejects_answer_signed_by_other_identity() {
         SessionStartedPayload,
     };
     use mz_lan::signal_client::SignalClient;
-    use mz_lan::{
-        connect_session, start_lan_gateway, ControllerConfig, LanAnswerer,
-    };
+    use mz_lan::{connect_session, start_lan_gateway, ControllerConfig, LanAnswerer};
 
     let (addr, gateway_task) = start_lan_gateway("127.0.0.1:0", 3600)
         .await
@@ -492,10 +490,13 @@ async fn controller_rejects_answer_signed_by_other_identity() {
         )
         .await
         .expect("假主机发送 host_register 失败");
-    timeout(Duration::from_secs(5), host_sig.recv_type(&["host_registered"]))
-        .await
-        .expect("等待 host_registered 超时")
-        .expect("接收 host_registered 失败");
+    timeout(
+        Duration::from_secs(5),
+        host_sig.recv_type(&["host_registered"]),
+    )
+    .await
+    .expect("等待 host_registered 超时")
+    .expect("接收 host_registered 失败");
 
     let ws_for_controller = ws_url.clone();
     let controller_task = tokio::spawn(async move {
@@ -519,8 +520,9 @@ async fn controller_rejects_answer_signed_by_other_identity() {
     .await
     .expect("等待 incoming_connection 超时")
     .expect("接收 incoming_connection 失败");
-    let incoming: IncomingConnectionPayload =
-        incoming_env.payload_as().expect("解析 incoming_connection 失败");
+    let incoming: IncomingConnectionPayload = incoming_env
+        .payload_as()
+        .expect("解析 incoming_connection 失败");
     host_sig
         .send(
             "connection_accepted",
@@ -532,10 +534,13 @@ async fn controller_rejects_answer_signed_by_other_identity() {
         )
         .await
         .expect("假主机发送 connection_accepted 失败");
-    let started_env = timeout(Duration::from_secs(10), host_sig.recv_type(&["session_started"]))
-        .await
-        .expect("等待 session_started 超时")
-        .expect("接收 session_started 失败");
+    let started_env = timeout(
+        Duration::from_secs(10),
+        host_sig.recv_type(&["session_started"]),
+    )
+    .await
+    .expect("等待 session_started 超时")
+    .expect("接收 session_started 失败");
     let started: SessionStartedPayload =
         started_env.payload_as().expect("解析 session_started 失败");
     let offer_env = timeout(Duration::from_secs(20), host_sig.recv_type(&["offer"]))
@@ -546,7 +551,10 @@ async fn controller_rejects_answer_signed_by_other_identity() {
     assert_eq!(offer.session_id, started.session_id);
 
     let mut answerer = LanAnswerer::new().await.expect("创建 answerer 失败");
-    let answer_sdp = answerer.accept_offer(&offer.sdp).await.expect("生成 answer 失败");
+    let answer_sdp = answerer
+        .accept_offer(&offer.sdp)
+        .await
+        .expect("生成 answer 失败");
     let answer_fp = extract_dtls_fingerprint(&answer_sdp).expect("提取 answer 指纹失败");
     let forger = DeviceIdentity::generate().expect("生成伪造身份失败");
     let forged_sig = forger
@@ -564,10 +572,13 @@ async fn controller_rejects_answer_signed_by_other_identity() {
         .await
         .expect("发送伪造 answer 失败");
 
-    let end_env = timeout(Duration::from_secs(10), host_sig.recv_type(&["session_end"]))
-        .await
-        .expect("等待 session_end 超时")
-        .expect("接收 session_end 失败");
+    let end_env = timeout(
+        Duration::from_secs(10),
+        host_sig.recv_type(&["session_end"]),
+    )
+    .await
+    .expect("等待 session_end 超时")
+    .expect("接收 session_end 失败");
     let end: SessionEndPayload = end_env.payload_as().expect("解析 session_end 失败");
     assert_eq!(end.reason, "fingerprint_verify_failed");
 
@@ -591,8 +602,8 @@ async fn controller_rejects_answer_signed_by_other_identity() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pairing_records_persist_and_second_session_is_trusted() {
-    use mz_core::Platform;
     use mz_core::pairing::PAIRING_FILE_NAME;
+    use mz_core::Platform;
     use mz_lan::{
         connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
         HostRuntime,
@@ -759,7 +770,10 @@ async fn pairing_records_persist_and_second_session_is_trusted() {
     let updated = host_store2
         .is_trusted(&controller_pubkey)
         .expect("第二轮后主机配对记录缺失");
-    assert_eq!(updated.first_sas, first_sas, "首次配对 SAS 不应被后续会话覆盖");
+    assert_eq!(
+        updated.first_sas, first_sas,
+        "首次配对 SAS 不应被后续会话覆盖"
+    );
     assert_eq!(updated.last_sas, second_sas, "最近会话 SAS 应更新");
     assert_eq!(host_store2.len(), 1);
     let controller_store2 =
@@ -778,7 +792,8 @@ async fn pairing_records_persist_and_second_session_is_trusted() {
 async fn host_rejects_incoming_request_and_recovers() {
     use mz_core::Platform;
     use mz_lan::{
-        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig, HostRuntime,
+        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
+        HostRuntime,
     };
 
     let mut runtime = HostRuntime::start(HostConfig {
@@ -885,12 +900,13 @@ async fn host_rejects_incoming_request_and_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_passwords_trigger_rate_limited_on_same_signaling_connection() {
     use mz_core::{
-        ConnectFailedPayload, ConnectRequestPayload, ControllerInfo, HelloAckPayload,
-        HelloPayload, Platform, Role,
+        ConnectFailedPayload, ConnectRequestPayload, ControllerInfo, HelloAckPayload, HelloPayload,
+        Platform, Role,
     };
     use mz_lan::signal_client::SignalClient;
     use mz_lan::{
-        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig, HostRuntime,
+        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
+        HostRuntime,
     };
 
     let mut runtime = HostRuntime::start(HostConfig {
@@ -1029,7 +1045,8 @@ async fn wrong_passwords_trigger_rate_limited_on_same_signaling_connection() {
 async fn busy_rejects_second_controller_while_session_active() {
     use mz_core::Platform;
     use mz_lan::{
-        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig, HostRuntime,
+        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
+        HostRuntime,
     };
 
     let mut runtime = HostRuntime::start(HostConfig {

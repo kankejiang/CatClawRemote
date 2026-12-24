@@ -220,7 +220,9 @@ async fn main() -> anyhow::Result<()> {
             "--uninstall-service" => uninstall_service = true,
             "--service-status" => service_status_flag = true,
             "--service-name" => service_name = next("--service-name")?,
-            "--service-config" => service_config_path = Some(PathBuf::from(next("--service-config")?)),
+            "--service-config" => {
+                service_config_path = Some(PathBuf::from(next("--service-config")?))
+            }
             "-h" | "--help" => {
                 println!(
                     "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--auto-accept] [--device-id MZ-WIN-8F3K] [--password 123456] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
@@ -263,7 +265,9 @@ async fn main() -> anyhow::Result<()> {
         );
     }
     if service_action_count > 1 {
-        bail!("--install-service / --uninstall-service / --service-status / --service 不能同时使用");
+        bail!(
+            "--install-service / --uninstall-service / --service-status / --service 不能同时使用"
+        );
     }
     if list_monitors && service_action_count > 0 {
         bail!("--list-monitors 不能与服务管理参数同时使用");
@@ -280,8 +284,8 @@ async fn main() -> anyhow::Result<()> {
         let generated_password = password.is_none();
         let password =
             password.unwrap_or_else(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
-        let config_path = service_config_path
-            .unwrap_or_else(mz_win_core::service::default_service_config_path);
+        let config_path =
+            service_config_path.unwrap_or_else(mz_win_core::service::default_service_config_path);
         let config = mz_win_core::service::ServiceConfig::new(agent_args, &password)
             .context("生成服务配置失败")?;
         config
@@ -329,8 +333,8 @@ async fn main() -> anyhow::Result<()> {
     }
     if service_mode {
         init_file_logging(&mz_win_core::service::default_service_log_path())?;
-        let config_path = service_config_path
-            .unwrap_or_else(mz_win_core::service::default_service_config_path);
+        let config_path =
+            service_config_path.unwrap_or_else(mz_win_core::service::default_service_config_path);
         return mz_win_core::service::run_service_dispatcher(&service_name, &config_path);
     }
     if agent_mode {
@@ -395,7 +399,11 @@ async fn main() -> anyhow::Result<()> {
         if !agent_mode {
             println!(
                 "ACME 证书: {}（域名 {}，剩余 {} 天，目录 {}）",
-                if result.issued { "新签发" } else { "复用有效证书" },
+                if result.issued {
+                    "新签发"
+                } else {
+                    "复用有效证书"
+                },
                 result.domains.join(","),
                 result.days_remaining,
                 cert_dir.display()
@@ -470,8 +478,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(path) = ddns_config_path {
         let config = DdnsConfig::load(&path).context("加载 DDNS 配置失败")?;
         let store = default_secret_store().context("打开 DDNS 凭证存储失败")?;
-        let updater =
-            DdnsUpdater::new(config, Arc::new(store)).context("创建 DDNS 更新器失败")?;
+        let updater = DdnsUpdater::new(config, Arc::new(store)).context("创建 DDNS 更新器失败")?;
         if !agent_mode {
             println!(
                 "DDNS 已启用: provider={} domain={} ttl={}s interval={}s 凭证={}",
@@ -507,7 +514,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     } else {
-        println!("Android 填写：主机地址 {}，设备码 {}，临时密码 {}", info.lan_ws_url, info.device_id, info.password);
+        println!(
+            "Android 填写：主机地址 {}，设备码 {}，临时密码 {}",
+            info.lan_ws_url, info.device_id, info.password
+        );
         println!("等待主控连接... 按 Ctrl+C 退出");
         tokio::signal::ctrl_c().await?;
         println!("正在退出...");

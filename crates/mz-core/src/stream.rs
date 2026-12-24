@@ -359,8 +359,12 @@ mod tests {
                 max_width: None,
                 quality: Some(50),
             },
-            ControlMessage::Ping { ts: 1_700_000_000_000 },
-            ControlMessage::Pong { ts: 1_700_000_000_000 },
+            ControlMessage::Ping {
+                ts: 1_700_000_000_000,
+            },
+            ControlMessage::Pong {
+                ts: 1_700_000_000_000,
+            },
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
             },

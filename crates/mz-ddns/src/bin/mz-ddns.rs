@@ -63,7 +63,8 @@ async fn main() -> Result<()> {
 
     match command.as_str() {
         "validate" => {
-            let path = config_path.ok_or_else(|| anyhow::anyhow!("validate 需要 --config <文件>"))?;
+            let path =
+                config_path.ok_or_else(|| anyhow::anyhow!("validate 需要 --config <文件>"))?;
             let config = DdnsConfig::load(&path)?;
             println!(
                 "配置有效: provider={} domain={} ttl={}s interval={}s credential={} state={}",
@@ -77,8 +78,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "once" | "run" => {
-            let path = config_path
-                .ok_or_else(|| anyhow::anyhow!("{command} 需要 --config <文件>"))?;
+            let path =
+                config_path.ok_or_else(|| anyhow::anyhow!("{command} 需要 --config <文件>"))?;
             let config = DdnsConfig::load(&path)?;
             let store = open_store(store_path)?;
             let mut updater = DdnsUpdater::new(config, store)?;
@@ -116,11 +117,17 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "delete-secret" => {
-            let name =
-                name.ok_or_else(|| anyhow::anyhow!("delete-secret 需要 --name <凭证名>"))?;
+            let name = name.ok_or_else(|| anyhow::anyhow!("delete-secret 需要 --name <凭证名>"))?;
             let store = open_store(store_path)?;
             let removed = store.delete(&name)?;
-            println!("{}", if removed { "已删除凭证" } else { "凭证不存在" });
+            println!(
+                "{}",
+                if removed {
+                    "已删除凭证"
+                } else {
+                    "凭证不存在"
+                }
+            );
             Ok(())
         }
         "help" => {

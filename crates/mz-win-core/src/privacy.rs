@@ -14,11 +14,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    PostMessageW, RegisterClassW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    TranslateMessage, UnregisterClassW, MSG, SW_SHOW, SWP_SHOWWINDOW,
-    WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
+    RegisterClassW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
+    UnregisterClassW, MSG, SWP_SHOWWINDOW, SW_SHOW, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY,
+    WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_VISIBLE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, SWP_NOACTIVATE};
 
@@ -111,10 +111,7 @@ fn run_privacy_window(
 ) -> Result<()> {
     let module = unsafe { GetModuleHandleW(std::ptr::null()) };
     if module.is_null() {
-        let err = format!(
-            "GetModuleHandleW 失败: {}",
-            std::io::Error::last_os_error()
-        );
+        let err = format!("GetModuleHandleW 失败: {}", std::io::Error::last_os_error());
         let _ = tx.send(Err(err.clone()));
         bail!(err);
     }
@@ -144,9 +141,7 @@ fn run_privacy_window(
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if !monitor.is_null()
-            && unsafe { GetMonitorInfoW(monitor, &mut monitor_info) } != 0
-        {
+        if !monitor.is_null() && unsafe { GetMonitorInfoW(monitor, &mut monitor_info) } != 0 {
             (
                 monitor_info.rcMonitor.left,
                 monitor_info.rcMonitor.top,
@@ -177,10 +172,7 @@ fn run_privacy_window(
     };
     let atom = unsafe { RegisterClassW(&wc) };
     if atom == 0 {
-        let err = format!(
-            "RegisterClassW 失败: {}",
-            std::io::Error::last_os_error()
-        );
+        let err = format!("RegisterClassW 失败: {}", std::io::Error::last_os_error());
         let _ = tx.send(Err(err.clone()));
         bail!(err);
     }
@@ -202,10 +194,7 @@ fn run_privacy_window(
         )
     };
     if hwnd.is_null() {
-        let err = format!(
-            "CreateWindowExW 失败: {}",
-            std::io::Error::last_os_error()
-        );
+        let err = format!("CreateWindowExW 失败: {}", std::io::Error::last_os_error());
         unsafe {
             UnregisterClassW(class_name.as_ptr(), hinstance);
         }

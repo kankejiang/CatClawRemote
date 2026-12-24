@@ -80,8 +80,8 @@ pub fn parse_connection_confirmation(line: &str) -> bool {
 /// [`HostRuntime::wait_incoming`] + [`HostRuntime::accept_incoming`] / [`HostRuntime::reject_incoming`]。
 pub async fn prompt_connection_confirmation(incoming: &HostIncoming) -> bool {
     use std::io::Write as _;
-    let key_id = key_id_from_pubkey(&incoming.controller.pubkey)
-        .unwrap_or_else(|_| "invalid".to_string());
+    let key_id =
+        key_id_from_pubkey(&incoming.controller.pubkey).unwrap_or_else(|_| "invalid".to_string());
     println!();
     println!(
         "收到主控连接请求：{}（{}，公钥标识 {}）",
@@ -94,7 +94,11 @@ pub async fn prompt_connection_confirmation(incoming: &HostIncoming) -> bool {
     }
     println!(
         "一次性密码校验：{}",
-        if incoming.password_ok { "通过" } else { "未通过" }
+        if incoming.password_ok {
+            "通过"
+        } else {
+            "未通过"
+        }
     );
     println!("防诈骗提醒：如非本人预期，或对方要求转账、提供验证码，请拒绝并立即挂断。");
     print!("允许对方控制本机？输入 y 接受，其他输入拒绝 [y/N]: ");
@@ -460,7 +464,8 @@ impl HostRuntime {
     ///
     /// 返回时 DataChannel 可能尚未触发 `OnOpen`，调用方首次 `poll()` 时即可收到打开事件。
     pub async fn accept_session(&mut self, incoming_timeout: Duration) -> Result<HostSession> {
-        self.accept_session_with_options(incoming_timeout, false).await
+        self.accept_session_with_options(incoming_timeout, false)
+            .await
     }
 
     /// 与 [`accept_session`](Self::accept_session) 相同，但当主控 offer 含 `m=video` 且
@@ -486,13 +491,8 @@ impl HostRuntime {
         enable_video: bool,
         initial_video_bitrate: u32,
     ) -> Result<HostSession> {
-        self.accept_session_with_media(
-            incoming_timeout,
-            enable_video,
-            false,
-            initial_video_bitrate,
-        )
-        .await
+        self.accept_session_with_media(incoming_timeout, enable_video, false, initial_video_bitrate)
+            .await
     }
 
     /// 同 [`accept_session_with_video_bitrate`](Self::accept_session_with_video_bitrate)，额外通过
@@ -506,7 +506,8 @@ impl HostRuntime {
     ) -> Result<HostSession> {
         let incoming = self.wait_incoming(incoming_timeout).await?;
         if self.config.require_confirmation && !prompt_connection_confirmation(&incoming).await {
-            self.reject_incoming(&incoming.session_id, "user_rejected").await?;
+            self.reject_incoming(&incoming.session_id, "user_rejected")
+                .await?;
             bail!("已拒绝主控连接请求（user_rejected）");
         }
         self.accept_incoming_with_media(incoming, enable_video, enable_audio, initial_video_bitrate)
@@ -683,7 +684,8 @@ impl HostRuntime {
                 },
             )
             .await?;
-        let peer_key = key_id_from_pubkey(&started.peer.pubkey).unwrap_or_else(|_| "invalid".to_string());
+        let peer_key =
+            key_id_from_pubkey(&started.peer.pubkey).unwrap_or_else(|_| "invalid".to_string());
         let peer_trusted = self.pairing.is_trusted(&started.peer.pubkey).is_some();
         tracing::info!(
             session_id = %started.session_id,
@@ -821,8 +823,7 @@ impl HostHandle {
         cert_dir: &std::path::Path,
         extra_sans: &[String],
     ) -> Result<Self> {
-        let runtime =
-            HostRuntime::start_direct(config, direct_bind, cert_dir, extra_sans).await?;
+        let runtime = HostRuntime::start_direct(config, direct_bind, cert_dir, extra_sans).await?;
         Self::from_runtime(runtime)
     }
 

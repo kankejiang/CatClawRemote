@@ -93,7 +93,9 @@ impl ControllerSession {
     pub fn take_media_tracks(
         &mut self,
     ) -> Option<
-        tokio::sync::mpsc::UnboundedReceiver<Arc<dyn webrtc::media_stream::track_remote::TrackRemote>>,
+        tokio::sync::mpsc::UnboundedReceiver<
+            Arc<dyn webrtc::media_stream::track_remote::TrackRemote>,
+        >,
     > {
         self.offerer.take_media_tracks()
     }
@@ -102,7 +104,9 @@ impl ControllerSession {
     pub fn take_video_tracks(
         &mut self,
     ) -> Option<
-        tokio::sync::mpsc::UnboundedReceiver<Arc<dyn webrtc::media_stream::track_remote::TrackRemote>>,
+        tokio::sync::mpsc::UnboundedReceiver<
+            Arc<dyn webrtc::media_stream::track_remote::TrackRemote>,
+        >,
     > {
         self.take_media_tracks()
     }
@@ -217,11 +221,8 @@ pub async fn connect_session_with_media(
     };
     let offer_sdp = offerer.create_offer().await?;
     let offer_fingerprint = extract_dtls_fingerprint(&offer_sdp)?;
-    let fingerprint_sig = identity.sign_dtls_fingerprint(
-        &started.session_id,
-        SdpKind::Offer,
-        &offer_fingerprint,
-    )?;
+    let fingerprint_sig =
+        identity.sign_dtls_fingerprint(&started.session_id, SdpKind::Offer, &offer_fingerprint)?;
     sig.send(
         "offer",
         &SdpPayload {
@@ -273,7 +274,8 @@ pub async fn connect_session_with_media(
         &offer_fingerprint,
         &answer_fingerprint,
     )?;
-    let peer_key = key_id_from_pubkey(&started.peer.pubkey).unwrap_or_else(|_| "invalid".to_string());
+    let peer_key =
+        key_id_from_pubkey(&started.peer.pubkey).unwrap_or_else(|_| "invalid".to_string());
     let peer_trusted = pairing.is_trusted(&started.peer.pubkey).is_some();
     tracing::info!(
         session_id = %started.session_id,

@@ -50,7 +50,10 @@ pub fn video_dimensions(screen_width: u16, screen_height: u16, max_width: u16) -
         max_width as u32
     };
     let dh = ((sh * dw + sw / 2) / sw).max(1);
-    (((dw / 16) * 16).max(16) as u16, ((dh / 16) * 16).max(16) as u16)
+    (
+        ((dw / 16) * 16).max(16) as u16,
+        ((dh / 16) * 16).max(16) as u16,
+    )
 }
 
 /// Linux 被控端 H.264 编码器（OpenH264，Baseline + ScreenContentRealTime + CBR）。
@@ -67,11 +70,7 @@ pub struct LinuxH264Encoder {
 impl LinuxH264Encoder {
     /// 创建固定尺寸编码器；`width`/`height` 需为 16 的倍数（I420 4:2:0 要求偶数）。
     pub fn new(width: u16, height: u16, fps: u32, bitrate: u32) -> Result<Self> {
-        if width == 0
-            || height == 0
-            || !width.is_multiple_of(16)
-            || !height.is_multiple_of(16)
-        {
+        if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
             bail!("H.264 编码尺寸需为 16 的正整数倍: {width}x{height}");
         }
         let fps = fps.clamp(1, 60);
@@ -139,7 +138,11 @@ impl LinuxH264Encoder {
             );
             self.bitrate = clamped;
         } else {
-            tracing::warn!(bitrate = clamped, code = result, "OpenH264 动态更新码率失败");
+            tracing::warn!(
+                bitrate = clamped,
+                code = result,
+                "OpenH264 动态更新码率失败"
+            );
         }
         clamped
     }
@@ -175,7 +178,8 @@ pub struct LinuxH264Decoder {
 
 impl LinuxH264Decoder {
     pub fn new() -> Result<Self> {
-        let decoder = Decoder::new().map_err(|err| anyhow!("初始化 OpenH264 解码器失败: {err:?}"))?;
+        let decoder =
+            Decoder::new().map_err(|err| anyhow!("初始化 OpenH264 解码器失败: {err:?}"))?;
         Ok(Self { decoder })
     }
 
