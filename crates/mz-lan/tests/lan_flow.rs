@@ -157,6 +157,141 @@ async fn host_runtime_accepts_two_sessions_in_a_row() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn temporary_connection_code_is_single_use_and_ip_only_connect_works() {
+    use mz_core::Platform;
+    use mz_lan::{
+        connect_session, send_ping_and_wait_pong, wait_ping_and_reply, ControllerConfig,
+        HostRuntime,
+    };
+
+    let mut runtime = HostRuntime::start(HostConfig {
+        bind: "0.0.0.0:0".to_string(),
+        device_id: "MZ-LAN-TEMP".to_string(),
+        password: "654321".to_string(),
+        name: "连接码测试主机".to_string(),
+        platform: Platform::Windows,
+        identity: Some(test_identity()),
+        pairing: Some(PairingStore::in_memory()),
+        require_confirmation: false,
+    })
+    .await
+    .expect("启动 HostRuntime 失败");
+    let info = runtime.info();
+    assert_ne!(info.temporary_code, "654321");
+    assert_eq!(info.temporary_code.len(), 6);
+    assert!(info.temporary_code.chars().all(|c| c.is_ascii_digit()));
+    let lan_ws_url = info.lan_ws_url;
+    let temporary_code = info.temporary_code;
+
+    let host_task = tokio::spawn(async move {
+        for i in 0..2 {
+            let session = timeout(
+                Duration::from_secs(10),
+                runtime.accept_session(Duration::from_secs(10)),
+            )
+            .await
+            .expect("等待主控连接超时")
+            .expect("接受会话失败");
+            let nonce = wait_ping_and_reply(session.channel.clone(), Duration::from_secs(10))
+                .await
+                .expect("主机 ping/pong 失败");
+            assert_eq!(nonce, format!("code-round-{i}"));
+            let session_id = session.session_id.clone();
+            session.close().await;
+            runtime.end_session(&session_id, "round_done").await;
+        }
+    });
+
+    let controller_identity = test_identity();
+    let controller_pairing = PairingStore::in_memory();
+
+    // 第 1 次：只填 IP（device_id 留空）+ 临时连接码。
+    let first = timeout(
+        Duration::from_secs(10),
+        connect_session(ControllerConfig {
+            ws_url: lan_ws_url.clone(),
+            device_id: String::new(),
+            password: temporary_code.clone(),
+            controller_name: "IP+连接码主控-1".to_string(),
+            platform: Platform::Linux,
+            tls_fingerprint: None,
+            identity: Some(controller_identity.clone()),
+            pairing: Some(controller_pairing.clone()),
+        }),
+    )
+    .await
+    .expect("主控连接超时")
+    .expect("临时连接码首次连接失败");
+    send_ping_and_wait_pong(
+        first.channel.clone(),
+        "code-round-0",
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("主控 ping/pong 失败");
+    first.close().await;
+
+    // 给主机一点时间完成会话收尾并标记临时连接码失效。
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // 第 2 次：同一临时连接码在会话结束后不能再连接。
+    let rejected = match timeout(
+        Duration::from_secs(10),
+        connect_session(ControllerConfig {
+            ws_url: lan_ws_url.clone(),
+            device_id: String::new(),
+            password: temporary_code.clone(),
+            controller_name: "IP+连接码主控-2".to_string(),
+            platform: Platform::Linux,
+            tls_fingerprint: None,
+            identity: Some(controller_identity.clone()),
+            pairing: Some(controller_pairing.clone()),
+        }),
+    )
+    .await
+    .expect("等待拒绝结果超时")
+    {
+        Ok(_) => panic!("临时连接码在会话结束后不应允许再次连接"),
+        Err(err) => err.to_string(),
+    };
+    assert!(
+        rejected.contains("temporary_code_expired"),
+        "unexpected error: {rejected}"
+    );
+
+    // 第 3 次：永久连接码 + 不填设备码仍可建立新会话。
+    let permanent = timeout(
+        Duration::from_secs(10),
+        connect_session(ControllerConfig {
+            ws_url: lan_ws_url,
+            device_id: String::new(),
+            password: "654321".to_string(),
+            controller_name: "IP+连接码主控-3".to_string(),
+            platform: Platform::Linux,
+            tls_fingerprint: None,
+            identity: Some(controller_identity),
+            pairing: Some(controller_pairing),
+        }),
+    )
+    .await
+    .expect("主控连接超时")
+    .expect("永久连接码连接失败");
+    send_ping_and_wait_pong(
+        permanent.channel.clone(),
+        "code-round-1",
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("主控 ping/pong 失败");
+    permanent.close().await;
+
+    timeout(Duration::from_secs(10), host_task)
+        .await
+        .expect("等待主机任务超时")
+        .expect("主机任务异常");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_wss_gateway_registers_with_pinned_certificate() {
     use mz_core::Platform;
     use mz_lan::{

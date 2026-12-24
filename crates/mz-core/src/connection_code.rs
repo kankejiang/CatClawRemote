@@ -108,10 +108,7 @@ mod tests {
 
     #[test]
     fn permanent_code_is_persisted_and_reloaded() {
-        let dir = std::env::temp_dir().join(format!(
-            "catclaw-code-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("catclaw-code-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("permanent_code.txt");
         let first = load_or_create_permanent_code(&path).unwrap();
@@ -123,10 +120,7 @@ mod tests {
 
     #[test]
     fn invalid_permanent_code_file_is_rejected() {
-        let dir = std::env::temp_dir().join(format!(
-            "catclaw-code-invalid-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("catclaw-code-invalid-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("permanent_code.txt");

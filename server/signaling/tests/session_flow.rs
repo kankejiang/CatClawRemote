@@ -694,3 +694,303 @@ async fn repeated_bad_passwords_trigger_backoff() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn temporary_code_is_single_use_after_session_end_and_permanent_code_keeps_working() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app(AppState::with_password_ttl(60));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let device_id = "MZ-CODE-1";
+    let temporary_code = "123456";
+    let permanent_code = "654321";
+    let mut host = connect(addr).await;
+    hello(
+        &mut host,
+        Role::Host,
+        "办公室电脑",
+        Platform::Windows,
+        "HOST_PUB_CODE",
+    )
+    .await;
+    send_envelope(
+        &mut host,
+        "host_register",
+        "h1",
+        &HostRegisterPayload {
+            device_id: device_id.to_string(),
+            name: "办公室电脑".to_string(),
+            one_time_password_hash: hash_one_time_password(device_id, temporary_code),
+            permanent_code_hash: Some(hash_one_time_password(device_id, permanent_code)),
+            allow_unattended: true,
+        },
+    )
+    .await;
+    assert_eq!(next_envelope(&mut host).await.msg_type, "host_registered");
+
+    let mut controller = connect(addr).await;
+    hello(
+        &mut controller,
+        Role::Controller,
+        "测试手机",
+        Platform::Android,
+        "CTRL_PUB",
+    )
+    .await;
+
+    // 只填 IP（目标设备码留空）+ 临时连接码：单主机网关自动解析目标。
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-temp-1",
+        &ConnectRequestPayload {
+            target_device_id: String::new(),
+            password: temporary_code.to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let incoming: IncomingConnectionPayload = next_envelope(&mut host).await.payload_as().unwrap();
+    send_envelope(
+        &mut host,
+        "connection_accepted",
+        "h2",
+        &ConnectionAcceptedPayload {
+            session_id: incoming.session_id.clone(),
+            allow_clipboard: true,
+            allow_file: false,
+        },
+    )
+    .await;
+    let host_started: SessionStartedPayload = next_envelope(&mut host).await.payload_as().unwrap();
+    let controller_started: SessionStartedPayload =
+        next_envelope(&mut controller).await.payload_as().unwrap();
+    assert_eq!(host_started.session_id, incoming.session_id);
+    assert_eq!(controller_started.session_id, incoming.session_id);
+
+    send_envelope(
+        &mut controller,
+        "session_end",
+        "c-end-1",
+        &SessionEndPayload {
+            session_id: incoming.session_id.clone(),
+            reason: "controller_done".to_string(),
+        },
+    )
+    .await;
+    let end: SessionEndPayload = next_envelope(&mut host).await.payload_as().unwrap();
+    assert_eq!(end.session_id, incoming.session_id);
+    assert_eq!(end.reason, "controller_done");
+
+    // 会话结束后临时连接码立即失效。
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-temp-2",
+        &ConnectRequestPayload {
+            target_device_id: String::new(),
+            password: temporary_code.to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let failed: ConnectFailedPayload = next_envelope(&mut controller).await.payload_as().unwrap();
+    assert_eq!(failed.reason, "temporary_code_expired");
+
+    // 永久连接码仍可继续建立新会话。
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-perm-1",
+        &ConnectRequestPayload {
+            target_device_id: String::new(),
+            password: permanent_code.to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let incoming_perm: IncomingConnectionPayload =
+        next_envelope(&mut host).await.payload_as().unwrap();
+    assert!(incoming_perm.session_id != incoming.session_id);
+    assert!(incoming_perm.password_ok);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn omitted_device_id_requires_single_online_host() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app(AppState::with_password_ttl(60));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mut host_a = connect(addr).await;
+    hello(
+        &mut host_a,
+        Role::Host,
+        "主机 A",
+        Platform::Windows,
+        "HOST_A",
+    )
+    .await;
+    send_envelope(
+        &mut host_a,
+        "host_register",
+        "ha",
+        &HostRegisterPayload {
+            device_id: "MZ-A".to_string(),
+            name: "主机 A".to_string(),
+            one_time_password_hash: hash_one_time_password("MZ-A", "111111"),
+            permanent_code_hash: Some(hash_one_time_password("MZ-A", "222222")),
+            allow_unattended: true,
+        },
+    )
+    .await;
+    assert_eq!(next_envelope(&mut host_a).await.msg_type, "host_registered");
+
+    let mut host_b = connect(addr).await;
+    hello(
+        &mut host_b,
+        Role::Host,
+        "主机 B",
+        Platform::Windows,
+        "HOST_B",
+    )
+    .await;
+    send_envelope(
+        &mut host_b,
+        "host_register",
+        "hb",
+        &HostRegisterPayload {
+            device_id: "MZ-B".to_string(),
+            name: "主机 B".to_string(),
+            one_time_password_hash: hash_one_time_password("MZ-B", "333333"),
+            permanent_code_hash: Some(hash_one_time_password("MZ-B", "444444")),
+            allow_unattended: true,
+        },
+    )
+    .await;
+    assert_eq!(next_envelope(&mut host_b).await.msg_type, "host_registered");
+
+    let mut controller = connect(addr).await;
+    hello(
+        &mut controller,
+        Role::Controller,
+        "测试手机",
+        Platform::Android,
+        "CTRL_PUB",
+    )
+    .await;
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-multi",
+        &ConnectRequestPayload {
+            target_device_id: String::new(),
+            password: "222222".to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let failed: ConnectFailedPayload = next_envelope(&mut controller).await.payload_as().unwrap();
+    assert_eq!(failed.reason, "device_id_required");
+
+    // 显式指定设备码仍可按旧模式连接。
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-explicit",
+        &ConnectRequestPayload {
+            target_device_id: "MZ-A".to_string(),
+            password: "222222".to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let incoming: IncomingConnectionPayload =
+        next_envelope(&mut host_a).await.payload_as().unwrap();
+    assert!(incoming.password_ok);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn permanent_code_survives_temporary_code_ttl_expiry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app(AppState::with_password_ttl(1));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let device_id = "MZ-PERM";
+    let mut host = connect(addr).await;
+    hello(
+        &mut host,
+        Role::Host,
+        "办公室电脑",
+        Platform::Windows,
+        "HOST_PUB_PERM",
+    )
+    .await;
+    send_envelope(
+        &mut host,
+        "host_register",
+        "h1",
+        &HostRegisterPayload {
+            device_id: device_id.to_string(),
+            name: "办公室电脑".to_string(),
+            one_time_password_hash: hash_one_time_password(device_id, "123456"),
+            permanent_code_hash: Some(hash_one_time_password(device_id, "654321")),
+            allow_unattended: true,
+        },
+    )
+    .await;
+    assert_eq!(next_envelope(&mut host).await.msg_type, "host_registered");
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let mut controller = connect(addr).await;
+    hello(
+        &mut controller,
+        Role::Controller,
+        "测试手机",
+        Platform::Android,
+        "CTRL_PUB",
+    )
+    .await;
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-temp",
+        &ConnectRequestPayload {
+            target_device_id: String::new(),
+            password: "123456".to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let failed: ConnectFailedPayload = next_envelope(&mut controller).await.payload_as().unwrap();
+    assert_eq!(failed.reason, "password_expired");
+
+    send_envelope(
+        &mut controller,
+        "connect_request",
+        "c-perm",
+        &ConnectRequestPayload {
+            target_device_id: String::new(),
+            password: "654321".to_string(),
+            controller: controller_info(),
+        },
+    )
+    .await;
+    let incoming: IncomingConnectionPayload = next_envelope(&mut host).await.payload_as().unwrap();
+    assert!(incoming.password_ok);
+
+    server.abort();
+}

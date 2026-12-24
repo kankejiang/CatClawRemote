@@ -290,8 +290,7 @@ async fn main() -> anyhow::Result<()> {
             );
         }
         let generated_password = password.is_none();
-        let password = password
-            .unwrap_or_else(mz_core::connection_code::generate_connection_code);
+        let password = password.unwrap_or_else(mz_core::connection_code::generate_connection_code);
         let config_path =
             service_config_path.unwrap_or_else(mz_win_core::service::default_service_config_path);
         let config = mz_win_core::service::ServiceConfig::new(agent_args, &password)

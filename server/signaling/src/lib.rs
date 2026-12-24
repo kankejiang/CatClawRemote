@@ -870,9 +870,10 @@ fn handle_connect_request(
         return Ok(());
     };
 
-    let permanent_ok = device.permanent_code_hash.as_deref().is_some_and(|hash| {
-        verify_one_time_password(&target_device_id, &payload.password, hash)
-    });
+    let permanent_ok = device
+        .permanent_code_hash
+        .as_deref()
+        .is_some_and(|hash| verify_one_time_password(&target_device_id, &payload.password, hash));
     let legacy_host = device.permanent_code_hash.is_none();
     let mut uses_temporary_code = false;
     let password_ok = if permanent_ok {
