@@ -16,7 +16,7 @@ use windows::Graphics::Capture::{
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0,
@@ -36,14 +36,15 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, SRCCOPY,
+    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, SetForegroundWindow, ShowWindow,
-    CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO, PW_RENDERFULLCONTENT, SW_RESTORE,
+    DrawIconEx, GetClientRect, GetCursorInfo, GetIconInfo, GetWindowRect,
+    SetForegroundWindow, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+    PW_RENDERFULLCONTENT, SW_RESTORE,
 };
 /// 已初始化的屏幕捕获上下文（默认主显示器，可通过 [`WindowsScreen::new_for_monitor`] 选择）。
 ///
@@ -55,6 +56,7 @@ pub struct WindowsScreen {
     monitor: MonitorInfo,
     backend: CaptureBackend,
     window_hwnd: Option<isize>,
+    window_uses_client_rect: bool,
 }
 
 // GDI 句柄不标记 Send；这里保证只由持有它的单一异步任务按序访问。
@@ -91,6 +93,7 @@ impl WindowsScreen {
                     monitor,
                     backend: CaptureBackend::Wgc(wgc),
                     window_hwnd: None,
+                    window_uses_client_rect: false,
                 })
             }
             Err(err) => {
@@ -113,6 +116,7 @@ impl WindowsScreen {
                     monitor,
                     backend: CaptureBackend::Gdi(gdi),
                     window_hwnd: None,
+                    window_uses_client_rect: false,
                 })
             }
         }
@@ -146,10 +150,26 @@ impl WindowsScreen {
     /// 捕获指定顶层窗口（PrintWindow，窗口需可见）。
     pub fn new_for_window(hwnd: isize) -> Result<Self> {
         ensure_process_dpi_awareness();
-        let capture = WindowGdiCapture::new(hwnd)?;
-        let (width, height) = capture.size();
+        unsafe {
+            ShowWindow(hwnd as *mut core::ffi::c_void, SW_RESTORE);
+            SetForegroundWindow(hwnd as *mut core::ffi::c_void);
+        }
         let monitor =
             resolve_monitor(&MonitorSelector::Primary).context("解析窗口所在显示器失败")?;
+        if let Ok(wgc) = WgcCapture::new_for_window(&monitor, hwnd) {
+            let (width, height) = wgc.size();
+            tracing::info!(hwnd, width, height, "屏幕捕获后端: Window WGC");
+            return Ok(Self {
+                width,
+                height,
+                monitor,
+                backend: CaptureBackend::Wgc(wgc),
+                window_hwnd: Some(hwnd),
+                window_uses_client_rect: true,
+            });
+        }
+        let capture = WindowGdiCapture::new(hwnd)?;
+        let (width, height) = capture.size();
         tracing::info!(hwnd, width, height, "屏幕捕获后端: Window PrintWindow");
         Ok(Self {
             width,
@@ -157,6 +177,7 @@ impl WindowsScreen {
             monitor,
             backend: CaptureBackend::Window(capture),
             window_hwnd: Some(hwnd),
+            window_uses_client_rect: false,
         })
     }
 
@@ -185,6 +206,15 @@ impl WindowsScreen {
         ))
     }
 
+    /// 输入映射应使用的窗口矩形：WGC 捕获客户区，PrintWindow 捕获完整窗口。
+    pub fn window_input_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        if !self.window_uses_client_rect {
+            return self.window_rect();
+        }
+        let hwnd = self.window_hwnd?;
+        window_client_rect(hwnd)
+    }
+
     /// 本地光标模式下关闭视频帧内的光标合成（控制端会自己绘制）。
     pub fn set_cursor_composited(&mut self, enabled: bool) {
         match &mut self.backend {
@@ -206,6 +236,24 @@ impl WindowsScreen {
 
 type FrameReply = mpsc::SyncSender<Result<RgbImage>>;
 
+fn window_client_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    let window = hwnd as *mut core::ffi::c_void;
+    let mut rect = windows_sys::Win32::Foundation::RECT::default();
+    if unsafe { GetClientRect(window, &mut rect) } == 0 {
+        return None;
+    }
+    let mut origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    if unsafe { ClientToScreen(window, &mut origin) } == 0 {
+        return None;
+    }
+    Some((
+        origin.x,
+        origin.y,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
+}
+
 enum WgcRequest {
     Capture(FrameReply),
     SetCursorCapture(bool),
@@ -222,12 +270,20 @@ struct WgcCapture {
 
 impl WgcCapture {
     fn new(monitor: &MonitorInfo) -> Result<Self> {
+        Self::spawn(monitor, None)
+    }
+
+    fn new_for_window(monitor: &MonitorInfo, hwnd: isize) -> Result<Self> {
+        Self::spawn(monitor, Some(hwnd))
+    }
+
+    fn spawn(monitor: &MonitorInfo, window: Option<isize>) -> Result<Self> {
         let (request_tx, request_rx) = mpsc::sync_channel::<WgcRequest>(1);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u16, u16), String>>(1);
         let monitor = monitor.clone();
         let join = std::thread::Builder::new()
             .name("mz-win-wgc".to_string())
-            .spawn(move || wgc_worker(&monitor, request_rx, ready_tx))
+            .spawn(move || wgc_worker(&monitor, window, request_rx, ready_tx))
             .context("启动 WGC 捕获线程失败")?;
         match ready_rx.recv() {
             Ok(Ok((width, height))) => Ok(Self {
@@ -279,11 +335,12 @@ impl Drop for WgcCapture {
 
 fn wgc_worker(
     monitor: &MonitorInfo,
+    window: Option<isize>,
     requests: mpsc::Receiver<WgcRequest>,
     ready: mpsc::SyncSender<Result<(u16, u16), String>>,
 ) {
     let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let mut worker = match WgcWorker::new(monitor) {
+    let mut worker = match WgcWorker::new_with_target(monitor, window) {
         Ok(worker) => worker,
         Err(err) => {
             let _ = ready.send(Err(format!("{err:#}")));
@@ -343,7 +400,7 @@ struct WgcWorker {
 }
 
 impl WgcWorker {
-    fn new(monitor_info: &MonitorInfo) -> Result<Self> {
+    fn new_with_target(monitor_info: &MonitorInfo, window: Option<isize>) -> Result<Self> {
         let (device, context) = create_d3d11_device()?;
         let winrt_device: IDirect3DDevice = {
             let dxgi_device: IDXGIDevice = device.cast().context("获取 IDXGIDevice 失败")?;
@@ -351,29 +408,33 @@ impl WgcWorker {
                 .context("创建 WinRT Direct3D11 设备失败")?;
             inspectable.cast().context("转换为 IDirect3DDevice 失败")?
         };
-        let (center_x, center_y) = monitor_info.center();
-        let monitor = unsafe {
-            MonitorFromPoint(
-                POINT {
-                    x: center_x,
-                    y: center_y,
-                },
-                MONITOR_DEFAULTTONEAREST,
-            )
-        };
-        if monitor.0.is_null() {
-            bail!("获取显示器句柄失败: {}", monitor_info.summary());
-        }
         let interop: IGraphicsCaptureItemInterop =
             factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                 .context("激活 GraphicsCaptureItem 工厂失败")?;
-        let item: GraphicsCaptureItem =
+        let item: GraphicsCaptureItem = if let Some(hwnd) = window {
+            unsafe { interop.CreateForWindow(HWND(hwnd as *mut core::ffi::c_void)) }
+                .with_context(|| format!("创建窗口捕获项失败: hwnd={hwnd}"))?
+        } else {
+            let (center_x, center_y) = monitor_info.center();
+            let monitor = unsafe {
+                MonitorFromPoint(
+                    POINT {
+                        x: center_x,
+                        y: center_y,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            if monitor.0.is_null() {
+                bail!("获取显示器句柄失败: {}", monitor_info.summary());
+            }
             unsafe { interop.CreateForMonitor(monitor) }.with_context(|| {
                 format!(
                     "创建显示器捕获项失败（{}；可能缺少交互式桌面）",
                     monitor_info.summary()
                 )
-            })?;
+            })?
+        };
         let size = item.Size().context("读取捕获项尺寸失败")?;
         if size.Width <= 0 || size.Height <= 0 {
             bail!("捕获项尺寸异常: {}x{}", size.Width, size.Height);

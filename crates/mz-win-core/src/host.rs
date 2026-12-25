@@ -487,7 +487,7 @@ fn sync_window_geometry(
     input: &mut WindowsInput,
     last_rect: &mut Option<(i32, i32, i32, i32)>,
 ) {
-    let Some(rect) = screen.window_rect() else {
+    let Some(rect) = screen.window_input_rect() else {
         *last_rect = None;
         return;
     };
@@ -1084,8 +1084,12 @@ async fn handle_session(
                                 {
                                     let result = screen.switch_window(hwnd);
                                     if result.is_ok() {
-                                        if let Err(err) = input.switch_to_window(hwnd) {
-                                            tracing::warn!(%err, "切换窗口输入坐标失败");
+                                        if let Some(rect) = screen.window_input_rect() {
+                                            if let Err(err) = input.switch_to_rect(
+                                                rect.0, rect.1, rect.2, rect.3,
+                                            ) {
+                                                tracing::warn!(%err, "切换窗口输入坐标失败");
+                                            }
                                         }
                                     }
                                     result
