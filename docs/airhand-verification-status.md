@@ -27,7 +27,7 @@
 | P3 Flutter Desktop 音频、音画同步、麦克风 | 未实现 | 桌面端播放/回传链路未接入 |
 | P4 ConPTY/ANSI/resize、独立 DataChannel、桌面终端 UI | 未实现 | 当前为管道终端 MVP；VM 嵌套控制台环境下 ConPTY 验证失败 |
 | P5 多显示器同时多路流、光标归属 | 未实现 | 仅支持单路显示器切换；VM 只有一块屏 |
-| P5 远程应用输入 | 部分 | WGC/PrintWindow 画面正常，窗口移动可跟随；`PostMessage`/前台激活在 Chromium/Notepad 菜单点击上仍未验证成功 |
+| P5 远程应用输入 | 部分 | WGC/PrintWindow 画面正常，窗口移动可跟随；在目标窗口被管理员终端覆盖/前台锁场景下，`PostMessage`（含 `WM_ACTIVATE`/`WM_SETFOCUS`）与 `SendInput` 均未成功点击。需要活动桌面或服务会话继续验证 |
 | P5 Windows 安全桌面（锁屏/UAC/登录界面） | 未验证 | 服务已有 `winsta0\Winlogon` 启动路径，但未在安全桌面实机验证 |
 
 ## 环境限制
