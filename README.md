@@ -7,6 +7,20 @@
 - 当前阶段：**v0.1.0 技术预览版（局域网直连）**——信令服务、Windows / Linux 被控端、PC Flutter Desktop 真实 FFI 会话与 Android 主控均已实现并经局域网实测；Cloudflare 公网穿透与真实 DDNS/ACME 账号联调暂缓，留待后续版本
 - 下载：[GitHub Releases](https://github.com/kankejiang/CatClawRemote/releases)
 
+## Airhand 移植能力（Windows 被控端 + Android 主控）
+
+在保持现有 WebRTC 传输不变的前提下，已按 P0–P5 路线补齐：
+
+- **P0**：Android 本地光标真实形状/位置绘制；
+- **P2**：仅观看、文件发送（进度/速度/剩余时间）、前台保活、灵敏度/滚动速度、HUD 折叠、显示器快速切换；
+- **P3**：Android 接收 Opus 系统音频、静音/恢复；保留诊断用 440Hz 测试音；
+- **P4**：PowerShell 远程终端、断线重连保留、命令历史；
+- **P5**：远程应用窗口（PrintWindow/WGC）捕获与移动坐标跟随、窗口关闭自动回退桌面、`--keep-awake` 保持唤醒。
+
+已验证项、未完成项与环境限制见
+[`docs/airhand-verification-status.md`](docs/airhand-verification-status.md)，
+分阶段实现计划见 [`docs/airhand-porting-plan.md`](docs/airhand-porting-plan.md)。
+
 ## 为什么是猫爪远程
 
 | 痛点 | 猫爪远程的做法 |
