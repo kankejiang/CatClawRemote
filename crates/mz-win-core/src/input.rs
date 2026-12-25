@@ -21,9 +21,9 @@ use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION,
-    TOUCH_MASK_PRESSURE,
+    GetCursorPos, GetSystemMetrics, GetWindowRect, SetForegroundWindow, ShowWindow, PT_TOUCH,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE,
 };
 
 const VK_F1: u16 = 0x70;
@@ -63,13 +63,15 @@ impl WindowsInput {
 
     /// 目标显示器输入注入器：坐标按该显示器矩形映射到虚拟桌面（`MOUSEEVENTF_VIRTUALDESK`）。
     pub fn new_for_monitor(monitor: &MonitorInfo) -> Result<Self> {
-        ensure_process_dpi_awareness();
         let (left, top, width, height) = monitor.rect();
+        Self::new_for_rect(left, top, width, height)
+    }
+
+    /// 输入映射到屏幕上的任意矩形（远程应用窗口使用完整窗口 rect）。
+    pub fn new_for_rect(left: i32, top: i32, width: i32, height: i32) -> Result<Self> {
+        ensure_process_dpi_awareness();
         if width <= 0 || height <= 0 {
-            bail!(
-                "目标显示器尺寸异常: {width}x{height}（{}）",
-                monitor.summary()
-            );
+            bail!("目标显示器尺寸异常: {width}x{height}（{}）", "window");
         }
         let virtual_left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
         let virtual_top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
@@ -97,6 +99,26 @@ impl WindowsInput {
     pub fn switch_monitor(&mut self, selector: &MonitorSelector) -> Result<()> {
         let monitor = resolve_monitor(selector)?;
         *self = Self::new_for_monitor(&monitor)?;
+        Ok(())
+    }
+
+    /// 将输入坐标映射到指定顶层窗口（先恢复并置前，保证点击落在窗口上）。
+    pub fn switch_to_window(&mut self, hwnd: isize) -> Result<()> {
+        let hwnd = hwnd as *mut core::ffi::c_void;
+        let mut rect = RECT::default();
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                bail!("读取目标窗口位置失败");
+            }
+        }
+        *self = Self::new_for_rect(
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        )?;
         Ok(())
     }
 

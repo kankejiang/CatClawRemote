@@ -645,6 +645,9 @@ fun SessionScreen(state: AppState) {
         if (state.monitorPanelVisible) {
             MonitorOverlay(state)
         }
+        if (state.windowPanelVisible) {
+            WindowOverlay(state)
+        }
     }
 }
 
@@ -804,6 +807,19 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.035f))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(8.dp))
+                .clickable { state.openWindowPanel() }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
+            Text(
+                "应用",
+                style = MzType.mono(size = 10, color = MzColors.Muted),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
                 .background(
                     if (state.audioMuted) MzColors.Accent2.copy(alpha = 0.16f)
                     else Color.White.copy(alpha = 0.035f),
@@ -863,6 +879,92 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
             danger = true,
             onClick = { state.disconnect() },
         )
+    }
+}
+
+@Composable
+private fun WindowOverlay(state: AppState) {
+    BackHandler { state.closeWindowPanel() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xE6000000))
+            .clickable { },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .padding(18.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0A0F18))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(14.dp))
+                .padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "选择远程应用",
+                    color = Color(0xFFB8F5E4),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.weight(1f))
+                MzTextButton("关闭", onClick = { state.closeWindowPanel() })
+            }
+            Spacer(Modifier.height(10.dp))
+            WindowRow(
+                title = "完整桌面",
+                detail = "所有显示器 · 原桌面",
+                selected = state.currentWindow < 0,
+                onClick = { state.selectWindow(-1) },
+            )
+            Spacer(Modifier.height(8.dp))
+            state.windows.forEach { window ->
+                WindowRow(
+                    title = window.title,
+                    detail = "${window.width}×${window.height}",
+                    selected = state.currentWindow == window.index,
+                    onClick = { state.selectWindow(window.index) },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowRow(
+    title: String,
+    detail: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                if (selected) MzColors.Accent2.copy(alpha = 0.12f)
+                else Color.White.copy(alpha = 0.03f),
+            )
+            .border(
+                1.dp,
+                if (selected) MzColors.Accent2.copy(alpha = 0.45f) else MzColors.Line,
+                RoundedCornerShape(9.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = MzColors.Text, fontSize = 12.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(detail, style = MzType.mono(size = 10, color = MzColors.Muted))
+        }
+        if (selected) {
+            Text("当前", color = MzColors.Accent2, fontSize = 10.sp)
+        }
     }
 }
 

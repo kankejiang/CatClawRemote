@@ -24,6 +24,15 @@ pub struct MonitorDescription {
     pub primary: bool,
 }
 
+/// 被控端可捕获的顶层窗口摘要（`WindowList`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowDescription {
+    pub index: u8,
+    pub title: String,
+    pub width: u16,
+    pub height: u16,
+}
+
 /// 经 DataChannel 文本发送的控制消息。
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -95,6 +104,13 @@ pub enum ControlMessage {
     },
     /// 主控端 → 被控端：切换捕获/控制的显示器。
     SelectMonitor { index: u8 },
+    /// 被控端 → 主控端：可捕获的顶层窗口；current=-1 表示完整桌面。
+    WindowList {
+        windows: Vec<WindowDescription>,
+        current: i32,
+    },
+    /// 主控端 → 被控端：捕获指定窗口；index=-1 回到完整桌面。
+    SelectWindow { index: i32 },
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
@@ -145,6 +161,8 @@ impl ControlMessage {
             ControlMessage::TerminalClose => "terminal_close",
             ControlMessage::MonitorList { .. } => "monitor_list",
             ControlMessage::SelectMonitor { .. } => "select_monitor",
+            ControlMessage::WindowList { .. } => "window_list",
+            ControlMessage::SelectWindow { .. } => "select_window",
             ControlMessage::Clipboard { .. } => "clipboard",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
@@ -260,6 +278,15 @@ impl fmt::Debug for ControlMessage {
                 .finish(),
             ControlMessage::SelectMonitor { index } => f
                 .debug_struct("SelectMonitor")
+                .field("index", index)
+                .finish(),
+            ControlMessage::WindowList { windows, current } => f
+                .debug_struct("WindowList")
+                .field("windows", windows)
+                .field("current", current)
+                .finish(),
+            ControlMessage::SelectWindow { index } => f
+                .debug_struct("SelectWindow")
                 .field("index", index)
                 .finish(),
             ControlMessage::Clipboard { text } => f
@@ -560,6 +587,16 @@ mod tests {
                 current: 0,
             },
             ControlMessage::SelectMonitor { index: 1 },
+            ControlMessage::WindowList {
+                windows: vec![WindowDescription {
+                    index: 0,
+                    title: "记事本".to_string(),
+                    width: 800,
+                    height: 600,
+                }],
+                current: -1,
+            },
+            ControlMessage::SelectWindow { index: 0 },
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
             },

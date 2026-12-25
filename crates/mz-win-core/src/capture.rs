@@ -40,8 +40,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ, SRCCOPY,
 };
+use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+    DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, SetForegroundWindow, ShowWindow,
+    CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO, PW_RENDERFULLCONTENT, SW_RESTORE,
 };
 /// 已初始化的屏幕捕获上下文（默认主显示器，可通过 [`WindowsScreen::new_for_monitor`] 选择）。
 ///
@@ -52,6 +54,7 @@ pub struct WindowsScreen {
     height: u16,
     monitor: MonitorInfo,
     backend: CaptureBackend,
+    window_hwnd: Option<isize>,
 }
 
 // GDI 句柄不标记 Send；这里保证只由持有它的单一异步任务按序访问。
@@ -60,6 +63,7 @@ unsafe impl Send for WindowsScreen {}
 enum CaptureBackend {
     Wgc(WgcCapture),
     Gdi(GdiCapture),
+    Window(WindowGdiCapture),
 }
 
 impl WindowsScreen {
@@ -86,6 +90,7 @@ impl WindowsScreen {
                     height,
                     monitor,
                     backend: CaptureBackend::Wgc(wgc),
+                    window_hwnd: None,
                 })
             }
             Err(err) => {
@@ -107,6 +112,7 @@ impl WindowsScreen {
                     height,
                     monitor,
                     backend: CaptureBackend::Gdi(gdi),
+                    window_hwnd: None,
                 })
             }
         }
@@ -126,6 +132,7 @@ impl WindowsScreen {
         match self.backend {
             CaptureBackend::Wgc(_) => "wgc",
             CaptureBackend::Gdi(_) => "gdi",
+            CaptureBackend::Window(_) => "window",
         }
     }
 
@@ -136,11 +143,39 @@ impl WindowsScreen {
         Ok(())
     }
 
+    /// 捕获指定顶层窗口（PrintWindow，窗口需可见）。
+    pub fn new_for_window(hwnd: isize) -> Result<Self> {
+        ensure_process_dpi_awareness();
+        let capture = WindowGdiCapture::new(hwnd)?;
+        let (width, height) = capture.size();
+        let monitor =
+            resolve_monitor(&MonitorSelector::Primary).context("解析窗口所在显示器失败")?;
+        tracing::info!(hwnd, width, height, "屏幕捕获后端: Window PrintWindow");
+        Ok(Self {
+            width,
+            height,
+            monitor,
+            backend: CaptureBackend::Window(capture),
+            window_hwnd: Some(hwnd),
+        })
+    }
+
+    pub fn switch_window(&mut self, hwnd: isize) -> Result<()> {
+        let replacement = Self::new_for_window(hwnd)?;
+        *self = replacement;
+        Ok(())
+    }
+
+    pub fn window_hwnd(&self) -> Option<isize> {
+        self.window_hwnd
+    }
+
     /// 本地光标模式下关闭视频帧内的光标合成（控制端会自己绘制）。
     pub fn set_cursor_composited(&mut self, enabled: bool) {
         match &mut self.backend {
             CaptureBackend::Wgc(wgc) => wgc.set_cursor_capture(enabled),
             CaptureBackend::Gdi(gdi) => gdi.draw_cursor = enabled,
+            CaptureBackend::Window(_) => {}
         }
     }
 
@@ -149,6 +184,7 @@ impl WindowsScreen {
         match &mut self.backend {
             CaptureBackend::Wgc(wgc) => wgc.capture(),
             CaptureBackend::Gdi(gdi) => gdi.capture(),
+            CaptureBackend::Window(window) => window.capture(),
         }
     }
 }
@@ -771,6 +807,129 @@ fn draw_cursor_into_dc(mem_dc: HDC, origin_x: i32, origin_y: i32, width: i32, he
         }
         if !info.hbmColor.is_null() {
             DeleteObject(info.hbmColor);
+        }
+    }
+}
+
+/// 顶层窗口捕获：PrintWindow 将窗口内容绘制到内存 DC，再转 RGB。
+struct WindowGdiCapture {
+    hwnd: isize,
+    width: u16,
+    height: u16,
+    screen_dc: HDC,
+    mem_dc: HDC,
+    bitmap: HBITMAP,
+    old_obj: HGDIOBJ,
+    bgra: Vec<u8>,
+    bmi: BITMAPINFO,
+}
+
+impl WindowGdiCapture {
+    fn new(hwnd: isize) -> Result<Self> {
+        let window = hwnd as *mut core::ffi::c_void;
+        let mut rect = windows_sys::Win32::Foundation::RECT::default();
+        unsafe {
+            ShowWindow(window, SW_RESTORE);
+            SetForegroundWindow(window);
+            if GetWindowRect(window, &mut rect) == 0 {
+                bail!("读取目标窗口位置失败");
+            }
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width < 80 || height < 60 {
+            bail!("目标窗口尺寸异常: {width}x{height}");
+        }
+        let width_u16 = u16::try_from(width).context("窗口宽度超出协议 u16 范围")?;
+        let height_u16 = u16::try_from(height).context("窗口高度超出协议 u16 范围")?;
+        let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
+        if screen_dc.is_null() {
+            bail!("获取窗口捕获设备上下文失败");
+        }
+        let mem_dc = unsafe { CreateCompatibleDC(screen_dc) };
+        if mem_dc.is_null() {
+            unsafe { ReleaseDC(std::ptr::null_mut(), screen_dc) };
+            bail!("创建窗口捕获内存 DC 失败");
+        }
+        let bitmap = unsafe { CreateCompatibleBitmap(screen_dc, width, height) };
+        if bitmap.is_null() {
+            unsafe {
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+            }
+            bail!("创建窗口捕获位图失败");
+        }
+        let old_obj = unsafe { SelectObject(mem_dc, bitmap) };
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Ok(Self {
+            hwnd,
+            width: width_u16,
+            height: height_u16,
+            screen_dc,
+            mem_dc,
+            bitmap,
+            old_obj,
+            bgra: vec![0u8; width as usize * height as usize * 4],
+            bmi,
+        })
+    }
+
+    fn size(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+
+    fn capture(&mut self) -> Result<RgbImage> {
+        let height = self.height as i32;
+        unsafe {
+            if PrintWindow(
+                self.hwnd as *mut core::ffi::c_void,
+                self.mem_dc,
+                PW_RENDERFULLCONTENT,
+            ) == 0
+            {
+                bail!("PrintWindow 捕获窗口失败");
+            }
+            SelectObject(self.mem_dc, self.old_obj);
+            let lines = GetDIBits(
+                self.mem_dc,
+                self.bitmap,
+                0,
+                self.height as u32,
+                self.bgra.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut self.bmi,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(self.mem_dc, self.bitmap);
+            if lines != height {
+                bail!("GetDIBits 读取窗口像素失败: 期望 {height} 行，实际 {lines}");
+            }
+        }
+        let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
+        for px in self.bgra.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+        RgbImage::new(self.width, self.height, rgb)
+    }
+}
+
+impl Drop for WindowGdiCapture {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem_dc, self.old_obj);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.mem_dc);
+            ReleaseDC(std::ptr::null_mut(), self.screen_dc);
         }
     }
 }

@@ -4,7 +4,7 @@ use crate::audio::WindowsAudioLoopback;
 use crate::capture::WindowsScreen;
 use crate::clipboard::{read_clipboard_text, write_clipboard_text};
 use crate::cursor::CursorTracker;
-use crate::display::{enumerate_monitors, MonitorSelector};
+use crate::display::{enumerate_monitors, enumerate_windows, MonitorSelector};
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 use crate::input::WindowsInput;
 use crate::privacy::WindowsPrivacyScreen;
@@ -17,7 +17,7 @@ use mz_core::identity::DeviceIdentity;
 use mz_core::image::{encode_jpeg, scale_down};
 use mz_core::pairing::PairingStore;
 use mz_core::stream::{
-    encode_frame_chunks, truncate_clipboard, ControlMessage, MonitorDescription,
+    encode_frame_chunks, truncate_clipboard, ControlMessage, MonitorDescription, WindowDescription,
 };
 use mz_core::{Platform, REDACTED_SECRET};
 use mz_lan::frame_flow::{next_frame_deadline, FrameDeduper};
@@ -392,6 +392,8 @@ struct HostMessageReply {
     terminal_close: bool,
     /// 主控端选择的新显示器序号（0 起始）。
     select_monitor: Option<u8>,
+    /// 主控端选择的窗口序号（-1 回到桌面）。
+    select_window: Option<i32>,
 }
 
 async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
@@ -446,6 +448,30 @@ async fn send_monitor_list(dc: &Arc<dyn DataChannel>, screen: &mut WindowsScreen
     .to_json()?;
     dc.send_text(&message).await.context("发送显示器列表失败")?;
     Ok(())
+}
+
+async fn send_window_list(dc: &Arc<dyn DataChannel>, current: i32) -> Result<Vec<isize>> {
+    let windows = enumerate_windows();
+    let mut targets = Vec::with_capacity(windows.len());
+    let descriptions = windows
+        .into_iter()
+        .map(|window| {
+            targets.push(window.hwnd);
+            WindowDescription {
+                index: window.index,
+                title: window.title.chars().take(120).collect(),
+                width: window.width,
+                height: window.height,
+            }
+        })
+        .collect();
+    let message = ControlMessage::WindowList {
+        windows: descriptions,
+        current,
+    }
+    .to_json()?;
+    dc.send_text(&message).await.context("发送窗口列表失败")?;
+    Ok(targets)
 }
 
 async fn recv_peer_state(
@@ -531,6 +557,8 @@ async fn handle_session(
     let mut seen_rr_reports: u64 = 0;
     let mut gcc_announced = false;
     let mut screen_size = screen.size();
+    let mut window_targets: Vec<isize> = Vec::new();
+    let mut current_window: i32 = -1;
     let video_sender = match session.video_sender().await {
         Ok(sender) => sender,
         Err(err) => {
@@ -746,6 +774,13 @@ async fn handle_session(
                             if let Err(err) = send_monitor_list(&dc, screen).await {
                                 tracing::debug!(%err, "发送显示器列表失败");
                             }
+                            match send_window_list(&dc, -1).await {
+                                Ok(targets) => {
+                                    window_targets = targets;
+                                    current_window = -1;
+                                }
+                                Err(err) => tracing::debug!(%err, "发送窗口列表失败"),
+                            }
                             let initial = input.normalized_cursor_position();
                             let (cursor_x, cursor_y) = initial.unwrap_or((0.5, 0.5));
                             let cursor = ControlMessage::Cursor {
@@ -943,6 +978,10 @@ async fn handle_session(
                                             if let Err(err) = send_monitor_list(&dc, screen).await {
                                                 tracing::debug!(%err, "发送切换后的显示器列表失败");
                                             }
+                                            current_window = -1;
+                                            if let Ok(targets) = send_window_list(&dc, -1).await {
+                                                window_targets = targets;
+                                            }
                                             cursor_tracker = CursorTracker::new();
                                             frame_dedupe.reset();
                                             force_next_frame = true;
@@ -989,6 +1028,105 @@ async fn handle_session(
                                             {
                                                 tracing::debug!(%list_err, "回退显示器列表发送失败");
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(index) = reply.select_window {
+                                let switch_result = if index < 0 {
+                                    let result =
+                                        screen.switch_monitor(&MonitorSelector::Primary);
+                                    if result.is_ok() {
+                                        if let Err(err) =
+                                            input.switch_monitor(&MonitorSelector::Primary)
+                                        {
+                                            tracing::warn!(%err, "恢复桌面输入坐标失败");
+                                        }
+                                    }
+                                    result
+                                } else if let Some(hwnd) =
+                                    window_targets.get(index as usize).copied()
+                                {
+                                    let result = screen.switch_window(hwnd);
+                                    if result.is_ok() {
+                                        if let Err(err) = input.switch_to_window(hwnd) {
+                                            tracing::warn!(%err, "切换窗口输入坐标失败");
+                                        }
+                                    }
+                                    result
+                                } else {
+                                    Err(anyhow::anyhow!("窗口序号不存在: {index}"))
+                                };
+                                match switch_result {
+                                    Ok(()) => {
+                                        current_window = index;
+                                        screen_size = screen.size();
+                                        let (width, height) = screen_size;
+                                        let hello =
+                                            ControlMessage::Hello { width, height }.to_json()?;
+                                        dc.send_text(&hello)
+                                            .await
+                                            .context("发送切换窗口后的 hello 失败")?;
+                                        if let Err(err) = send_monitor_list(&dc, screen).await {
+                                            tracing::debug!(%err, "发送切换后的显示器列表失败");
+                                        }
+                                        match send_window_list(&dc, current_window).await {
+                                            Ok(targets) => window_targets = targets,
+                                            Err(err) => {
+                                                tracing::debug!(%err, "发送切换后的窗口列表失败")
+                                            }
+                                        }
+                                        cursor_tracker = CursorTracker::new();
+                                        frame_dedupe.reset();
+                                        force_next_frame = true;
+                                        next_frame_at = Instant::now();
+                                        if let Some((encoder, sender)) = h264.take() {
+                                            drop(encoder);
+                                            let (vw, vh) = video_dimensions(
+                                                screen_size.0,
+                                                screen_size.1,
+                                                tuning.max_width,
+                                            );
+                                            let bitrate = video_bitrate(&tuning);
+                                            match H264Encoder::new_with_preference(
+                                                vw,
+                                                vh,
+                                                tuning.fps as u32,
+                                                bitrate,
+                                                !options.software_encoder,
+                                            ) {
+                                                Ok(new_encoder) => {
+                                                    adaptive = AdaptiveBitrate::new(bitrate);
+                                                    let stats = sender.bandwidth_stats();
+                                                    seen_gcc_updates = stats.estimate_updates;
+                                                    seen_rr_reports = stats.rr_reports;
+                                                    h264 = Some((new_encoder, sender));
+                                                    tracing::info!(
+                                                        index,
+                                                        width = vw,
+                                                        height = vh,
+                                                        "已切换远程应用窗口并重建 H.264 编码器"
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    tracing::warn!(%err, "切换窗口后重建编码器失败");
+                                                }
+                                            }
+                                        } else {
+                                            tracing::info!(
+                                                index,
+                                                width,
+                                                height,
+                                                "已切换远程应用窗口"
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(%err, index, "切换远程应用窗口失败");
+                                        if let Err(list_err) =
+                                            send_window_list(&dc, current_window).await
+                                        {
+                                            tracing::debug!(%list_err, "回退窗口列表发送失败");
                                         }
                                     }
                                 }
@@ -1596,6 +1734,9 @@ fn handle_control_message(
         }
         Ok(ControlMessage::SelectMonitor { index }) => {
             reply.select_monitor = Some(index);
+        }
+        Ok(ControlMessage::SelectWindow { index }) => {
+            reply.select_window = Some(index);
         }
         Ok(ControlMessage::Clipboard { text }) => {
             if !text.is_empty() && !watch_only {

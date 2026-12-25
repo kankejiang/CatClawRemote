@@ -47,6 +47,13 @@ data class RemoteMonitor(
     val primary: Boolean,
 )
 
+data class RemoteWindow(
+    val index: Int,
+    val title: String,
+    val width: Int,
+    val height: Int,
+)
+
 /** 将 `connect_failed.reason` / `session_end.reason` 转为面向用户的中文提示。 */
 internal fun translateConnectionFailureReason(reason: String): String = when (reason) {
     "bad_password" -> "连接码错误"
@@ -99,6 +106,7 @@ class RemoteSession(
         fun onFileResult(id: String, ok: Boolean, reason: String?) {}
         fun onRemoteSizeChanged(width: Int, height: Int) {}
         fun onMonitorList(monitors: List<RemoteMonitor>, current: Int) {}
+        fun onWindowList(windows: List<RemoteWindow>, current: Int) {}
         fun onAudioTrackAvailable(available: Boolean) {}
         fun onClosed(reason: String)
         fun onError(message: String)
@@ -317,6 +325,10 @@ class RemoteSession(
 
     fun sendSelectMonitor(index: Int) {
         sendText(JSONObject().put("t", "select_monitor").put("index", index).toString())
+    }
+
+    fun sendSelectWindow(index: Int) {
+        sendText(JSONObject().put("t", "select_window").put("index", index).toString())
     }
 
     fun openTerminal(cols: Int = 100, rows: Int = 30) {
@@ -931,6 +943,30 @@ class RemoteSession(
                 main.post {
                     if (!stopped.get() && connected.get()) {
                         listener.onMonitorList(monitors, current)
+                    }
+                }
+            }
+            "window_list" -> {
+                val array = json.optJSONArray("windows")
+                val windows = buildList {
+                    if (array != null) {
+                        for (i in 0 until array.length()) {
+                            val item = array.optJSONObject(i) ?: continue
+                            add(
+                                RemoteWindow(
+                                    index = item.optInt("index"),
+                                    title = item.optString("title"),
+                                    width = item.optInt("width"),
+                                    height = item.optInt("height"),
+                                ),
+                            )
+                        }
+                    }
+                }
+                val current = json.optInt("current", -1)
+                main.post {
+                    if (!stopped.get() && connected.get()) {
+                        listener.onWindowList(windows, current)
                     }
                 }
             }

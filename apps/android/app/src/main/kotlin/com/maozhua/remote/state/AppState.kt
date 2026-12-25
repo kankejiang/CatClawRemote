@@ -23,6 +23,7 @@ import com.maozhua.remote.net.RecentConnection
 import com.maozhua.remote.net.RecentConnectionStore
 import com.maozhua.remote.net.RemoteSession
 import com.maozhua.remote.net.RemoteMonitor
+import com.maozhua.remote.net.RemoteWindow
 import com.maozhua.remote.SessionKeepAliveService
 import com.maozhua.remote.net.SharedPreferencesPairingStore
 import com.maozhua.remote.net.SharedPreferencesRecentConnectionStore
@@ -210,6 +211,9 @@ class AppState(
     var monitorPanelVisible by mutableStateOf(false)
     var audioAvailable by mutableStateOf(false)
     var audioMuted by mutableStateOf(false)
+    var windows by mutableStateOf<List<RemoteWindow>>(emptyList())
+    var currentWindow by mutableStateOf(-1)
+    var windowPanelVisible by mutableStateOf(false)
     private var pendingFileUri: Uri? = null
     private var pendingFileId: String? = null
     @Volatile private var fileCancelRequested = false
@@ -531,6 +535,9 @@ class AppState(
                 monitors = emptyList()
                 currentMonitor = 0
                 monitorPanelVisible = false
+                windows = emptyList()
+                currentWindow = -1
+                windowPanelVisible = false
                 keyboardVisible = false
                 screen = MzScreen.Session
                 applyStreamConfig()
@@ -673,6 +680,12 @@ class AppState(
             override fun onAudioTrackAvailable(available: Boolean) {
                 if (session !== created) return
                 audioAvailable = available
+            }
+
+            override fun onWindowList(windows: List<RemoteWindow>, current: Int) {
+                if (session !== created) return
+                this@AppState.windows = windows
+                currentWindow = current
             }
 
             override fun onClosed(reason: String) {
@@ -1265,6 +1278,24 @@ class AppState(
         session?.sendSelectMonitor(index)
         monitorPanelVisible = false
         showToast("正在切换显示器…")
+    }
+
+    fun openWindowPanel() {
+        if (windows.isEmpty() && currentWindow < 0) {
+            showToast("被控端尚未上报应用窗口")
+            return
+        }
+        windowPanelVisible = true
+    }
+
+    fun closeWindowPanel() {
+        windowPanelVisible = false
+    }
+
+    fun selectWindow(index: Int) {
+        windowPanelVisible = false
+        session?.sendSelectWindow(index)
+        showToast(if (index < 0) "正在返回完整桌面…" else "正在切换远程应用…")
     }
 
     fun toggleAudioMute() {

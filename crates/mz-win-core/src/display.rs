@@ -12,7 +12,10 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{SetProcessDPIAware, MONITORINFOF_PRIMARY};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, SetProcessDPIAware,
+    MONITORINFOF_PRIMARY,
+};
 
 static DPI_AWARENESS: Once = Once::new();
 
@@ -187,6 +190,72 @@ pub fn select_monitor(monitors: &[MonitorInfo], selector: &MonitorSelector) -> R
             )
         }),
     }
+}
+
+/// 可远程捕获的顶层窗口摘要。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub index: u8,
+    pub title: String,
+    pub width: u16,
+    pub height: u16,
+    pub hwnd: isize,
+}
+
+/// 枚举可见、非最小化、有标题的顶层窗口（最多 32 个，用于远程应用）。
+pub fn enumerate_windows() -> Vec<WindowInfo> {
+    ensure_process_dpi_awareness();
+    let mut found: Vec<(isize, String, i32, i32)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_window_proc),
+            &mut found as *mut Vec<(isize, String, i32, i32)> as LPARAM,
+        );
+    }
+    found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    found
+        .into_iter()
+        .take(32)
+        .enumerate()
+        .filter_map(|(index, (hwnd, title, width, height))| {
+            Some(WindowInfo {
+                index: u8::try_from(index).ok()?,
+                title,
+                width: u16::try_from(width).ok()?,
+                height: u16::try_from(height).ok()?,
+                hwnd,
+            })
+        })
+        .collect()
+}
+
+unsafe extern "system" fn enum_window_proc(hwnd: *mut core::ffi::c_void, lparam: LPARAM) -> i32 {
+    if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
+        return 1;
+    }
+    let mut buffer = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 0 {
+        return 1;
+    }
+    let title = String::from_utf16_lossy(&buffer[..len as usize])
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return 1;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return 1;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width < 80 || height < 60 {
+        return 1;
+    }
+    let list = unsafe { &mut *(lparam as *mut Vec<(isize, String, i32, i32)>) };
+    list.push((hwnd as isize, title, width, height));
+    1
 }
 
 /// 枚举并选择目标显示器（内部已确保 DPI 感知）。
