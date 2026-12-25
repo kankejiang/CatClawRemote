@@ -4,8 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -29,6 +31,10 @@ import com.maozhua.remote.net.isNonRetryableFailure
 import okhttp3.Dns
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
+import java.security.MessageDigest
+import java.util.UUID
+import java.io.File
+import java.io.InputStream
 
 /** Android 端主控页面。 */
 enum class MzScreen { Home, Devices, Settings, Connecting, Session }
@@ -190,6 +196,17 @@ class AppState(
     var terminalRunning by mutableStateOf(false)
     var terminalInput by mutableStateOf("")
     var terminalOutput by mutableStateOf("")
+    var filePanelVisible by mutableStateOf(false)
+    var fileName by mutableStateOf("")
+    var fileSize by mutableStateOf(0L)
+    var fileSent by mutableStateOf(0L)
+    var fileStatus by mutableStateOf("")
+    var fileSending by mutableStateOf(false)
+    var fileError by mutableStateOf<String?>(null)
+    private var pendingFileUri: Uri? = null
+    private var pendingFileId: String? = null
+    @Volatile private var fileCancelRequested = false
+    private var fileSendThread: Thread? = null
     private var touchDown = false
     val mods = mutableStateListOf<String>()
     var cursorX by mutableStateOf(0.5f)
@@ -490,6 +507,16 @@ class AppState(
                 terminalRunning = false
                 terminalInput = ""
                 terminalOutput = ""
+                filePanelVisible = false
+                fileName = ""
+                fileSize = 0L
+                fileSent = 0L
+                fileStatus = ""
+                fileSending = false
+                fileError = null
+                pendingFileUri = null
+                pendingFileId = null
+                fileCancelRequested = false
                 keyboardVisible = false
                 screen = MzScreen.Session
                 applyStreamConfig()
@@ -567,6 +594,43 @@ class AppState(
                     else -> "终端已关闭\n"
                 }
                 appendTerminalOutput("\n$message")
+            }
+
+            override fun onFileAccepted(id: String, offset: Long) {
+                if (session !== created) return
+                if (id != pendingFileId) return
+                if (offset >= fileSize) {
+                    fileSending = false
+                    fileSent = fileSize
+                    fileStatus = "目标文件已存在且内容一致"
+                    return
+                }
+                fileSent = offset
+                fileStatus = "正在发送…"
+                startFileSender(created, id, offset)
+            }
+
+            override fun onFileRejected(id: String, reason: String) {
+                if (session !== created) return
+                if (id != pendingFileId) return
+                fileSending = false
+                fileError = translateFileReason(reason)
+                fileStatus = "接收端拒绝：${fileError}"
+            }
+
+            override fun onFileResult(id: String, ok: Boolean, reason: String?) {
+                if (session !== created) return
+                if (id != pendingFileId) return
+                fileSending = false
+                fileCancelRequested = false
+                if (ok) {
+                    fileError = null
+                    fileSent = fileSize
+                    fileStatus = "已完成（SHA-256 校验通过）"
+                } else {
+                    fileError = reason?.let(::translateFileReason) ?: "未知错误"
+                    fileStatus = "发送失败：${fileError}"
+                }
             }
 
             override fun onClosed(reason: String) {
@@ -1034,6 +1098,8 @@ class AppState(
         if (enabled == watchOnly) return
         if (enabled) {
             closeTerminal()
+            if (fileSending) cancelFileSend()
+            closeFilePanel()
             if (touchDown) {
                 session?.sendTouch(0, "cancel", cursorX, cursorY)
                 touchDown = false
@@ -1095,6 +1161,225 @@ class AppState(
 
     private fun appendTerminalOutput(text: String) {
         terminalOutput = (terminalOutput + text).takeLast(TERMINAL_MAX_CHARS)
+    }
+
+    fun openFilePanel() {
+        if (watchOnly) {
+            showToast("仅观看模式不能发送文件")
+            return
+        }
+        filePanelVisible = true
+    }
+
+    fun closeFilePanel() {
+        filePanelVisible = false
+    }
+
+    /** 仅调试构建使用：不经过系统文件选择器，直接发送缓存目录中的测试文件。 */
+    fun sendDebugTestFile() {
+        val dir = appContext?.cacheDir ?: return
+        val file = File(dir, "mz-file-test.txt")
+        file.writeText("hello from android file transfer\n", Charsets.UTF_8)
+        sendPickedFile(Uri.fromFile(file))
+    }
+
+    /** 选择文件后：后台计算 SHA-256，再发送 file_offer 等待接收端确认。 */
+    fun sendPickedFile(uri: Uri) {
+        if (fileSending) return
+        val active = session ?: return
+        val id = UUID.randomUUID().toString()
+        pendingFileUri = uri
+        pendingFileId = id
+        fileCancelRequested = false
+        fileError = null
+        fileName = ""
+        fileSize = 0L
+        fileSent = 0L
+        fileSending = true
+        fileStatus = "正在读取文件并计算 SHA-256…"
+        fileSendThread = Thread {
+            try {
+                val meta = queryFileMeta(uri) ?: throw IllegalStateException("无法读取文件信息")
+                if (meta.second <= 0) throw IllegalStateException("空文件或无法获取文件大小")
+                val digest = sha256OfUri(uri)
+                mainHandler.post {
+                    if (pendingFileId != id) return@post
+                    fileName = meta.first
+                    fileSize = meta.second
+                    fileStatus = "等待接收端确认…"
+                    active.sendFileOffer(id, meta.first, meta.second, digest)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "准备文件发送失败", t)
+                mainHandler.post {
+                    if (pendingFileId != id) return@post
+                    fileSending = false
+                    fileError = t.message ?: "准备文件失败"
+                    fileStatus = "准备文件失败"
+                }
+            }
+        }.also { it.start() }
+    }
+
+    /** 接收端接受文件后，从 offset 开始按 64KB 分块发送。 */
+    private fun startFileSender(active: RemoteSession, id: String, offset: Long) {
+        val uri = pendingFileUri ?: return
+        val total = fileSize
+        fileSendThread?.interrupt()
+        fileSendThread = Thread {
+            try {
+                val input = openPickedInput(uri)
+                    ?: throw IllegalStateException("无法打开文件输入流")
+                input.use { stream ->
+                    var skipped = offset
+                    while (skipped > 0 && !fileCancelRequested) {
+                        val step = stream.skip(skipped)
+                        if (step > 0) {
+                            skipped -= step
+                        } else if (stream.read() < 0) {
+                            break
+                        } else {
+                            skipped -= 1
+                        }
+                    }
+                    var seq = (offset / FILE_CHUNK_SIZE).toInt()
+                    var sent = offset
+                    var lastUpdate = 0L
+                    val buffer = ByteArray(FILE_CHUNK_SIZE.toInt())
+                    while (!fileCancelRequested) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        val payload = if (read == buffer.size) buffer else buffer.copyOf(read)
+                        var attempts = 0
+                        while (!fileCancelRequested) {
+                            if (active.sendFileChunk(id, seq, payload)) break
+                            attempts += 1
+                            if (attempts > 750) {
+                                throw IllegalStateException("文件通道发送超时")
+                            }
+                            Thread.sleep(20)
+                        }
+                        if (fileCancelRequested) break
+                        sent += read
+                        seq += 1
+                        val now = System.currentTimeMillis()
+                        if (now - lastUpdate > 150) {
+                            lastUpdate = now
+                            val snapshot = sent
+                            mainHandler.post {
+                                if (pendingFileId == id) fileSent = snapshot
+                            }
+                        }
+                    }
+                    if (fileCancelRequested) {
+                        active.sendFileCancel(id)
+                        mainHandler.post {
+                            if (pendingFileId == id) {
+                                fileSending = false
+                                fileStatus = "已取消（接收端保留断点）"
+                            }
+                        }
+                        return@use
+                    }
+                    if (sent < total) {
+                        throw IllegalStateException("文件读取提前结束（已发送 $sent / $total 字节）")
+                    }
+                    active.sendFileComplete(id)
+                    mainHandler.post {
+                        if (pendingFileId == id) fileStatus = "等待接收端校验…"
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "发送文件失败", t)
+                mainHandler.post {
+                    if (pendingFileId == id) {
+                        fileSending = false
+                        fileError = t.message ?: "发送文件失败"
+                        fileStatus = "发送失败"
+                    }
+                }
+            }
+        }.also { it.start() }
+    }
+
+    fun cancelFileSend() {
+        if (!fileSending) return
+        fileCancelRequested = true
+        pendingFileId?.let { session?.sendFileCancel(it) }
+        fileSending = false
+        fileStatus = "已取消（接收端保留断点）"
+    }
+
+    private fun translateFileReason(reason: String): String = when (reason) {
+        "busy" -> "接收端正在接收另一个文件"
+        "too_large" -> "文件超过接收端大小限制"
+        "destination_exists" -> "目标目录已有同名但内容不同的文件"
+        "invalid_name" -> "文件名不合法"
+        "invalid_hash" -> "SHA-256 不合法"
+        "invalid_id" -> "传输 ID 不合法"
+        "insufficient_space" -> "接收端磁盘空间不足"
+        "user_rejected" -> "接收端用户拒绝"
+        "file_transfer_disabled" -> "接收端未启用文件接收"
+        "hash_mismatch" -> "接收端 SHA-256 校验失败"
+        "size_mismatch" -> "文件大小不一致"
+        "sequence_error" -> "分块顺序错误"
+        "io_error" -> "接收端写入文件失败"
+        else -> reason.ifBlank { "未知错误" }
+    }
+
+    private fun queryFileMeta(uri: Uri): Pair<String, Long>? {
+        val resolver = appContext?.contentResolver ?: return null
+        if (uri.scheme == "file") {
+            val file = uri.path?.let(::File)
+            if (file != null && file.isFile) return file.name to file.length()
+        }
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "文件"
+        var size = -1L
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0) {
+                    cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { name = it }
+                }
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
+            }
+        }
+        if (size <= 0) {
+            try {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
+                    if (fd.length > 0) size = fd.length
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return if (name.isNotBlank()) name to size else null
+    }
+
+    private fun sha256OfUri(uri: Uri): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        openPickedInput(uri)?.use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        } ?: throw IllegalStateException("无法读取文件内容")
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private fun openPickedInput(uri: Uri): InputStream? {
+        if (uri.scheme == "file") {
+            return uri.path?.let { file -> runCatching { File(file).inputStream() }.getOrNull() }
+        }
+        return appContext?.contentResolver?.openInputStream(uri)
     }
 
     /** 触屏模式：在归一化坐标处按下 Windows 触摸触点（当前只使用触点 0）。 */
@@ -1256,6 +1541,7 @@ class AppState(
         const val DEFAULT_DEVICE_NAME = "被控电脑"
         const val MAX_CONNECTION_CODE_LENGTH = 512
         private const val TERMINAL_MAX_CHARS = 80_000
+        private const val FILE_CHUNK_SIZE = 64L * 1024L
         private const val PERMANENT_CODE_PREFIX = "MZP1."
 
         /** 连接码：6 位临时数字码，或 MZP1. 开头、携带设备信息的 base64url 加密长令牌。 */

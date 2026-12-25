@@ -86,6 +86,9 @@ class RemoteSession(
         fun onTerminalOpened(cols: Int, rows: Int) {}
         fun onTerminalOutput(text: String) {}
         fun onTerminalExit(code: Int?, error: String?) {}
+        fun onFileAccepted(id: String, offset: Long) {}
+        fun onFileRejected(id: String, reason: String) {}
+        fun onFileResult(id: String, ok: Boolean, reason: String?) {}
         fun onClosed(reason: String)
         fun onError(message: String)
         /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
@@ -102,6 +105,8 @@ class RemoteSession(
     private var ws: WebSocket? = null
     private var pc: PeerConnection? = null
     private var dataChannel: DataChannel? = null
+    private var fileChannel: DataChannel? = null
+    private val fileChannelOpen = AtomicBoolean(false)
     private var factory: PeerConnectionFactory? = null
     private var factoryEglBase: EglBase? = null
     private var identity: DeviceIdentity? = null
@@ -313,6 +318,43 @@ class RemoteSession(
         sendText(JSONObject().put("t", "terminal_close").toString())
     }
 
+    fun sendFileOffer(id: String, name: String, size: Long, sha256: String) {
+        sendText(
+            JSONObject()
+                .put("t", "file_offer")
+                .put("id", id)
+                .put("name", name)
+                .put("size", size)
+                .put("sha256", sha256)
+                .toString(),
+        )
+    }
+
+    /** 发送一个 64KB 文件分块；file 通道未打开或缓冲区满时返回 false。 */
+    fun sendFileChunk(id: String, seq: Int, payload: ByteArray): Boolean {
+        val channel = fileChannel ?: return false
+        if (!fileChannelOpen.get() || payload.size > 64 * 1024) return false
+        val idBytes = id.toByteArray(Charsets.UTF_8)
+        if (idBytes.isEmpty() || idBytes.size > 64) return false
+        val buffer = ByteBuffer.allocate(4 + idBytes.size + 4 + payload.size)
+        buffer.putInt(idBytes.size)
+        buffer.put(idBytes)
+        buffer.putInt(seq)
+        buffer.put(payload)
+        buffer.flip()
+        return channel.send(DataChannel.Buffer(buffer, true))
+    }
+
+    fun fileBufferedAmount(): Long = fileChannel?.bufferedAmount() ?: 0L
+
+    fun sendFileComplete(id: String) {
+        sendText(JSONObject().put("t", "file_complete").put("id", id).toString())
+    }
+
+    fun sendFileCancel(id: String) {
+        sendText(JSONObject().put("t", "file_cancel").put("id", id).toString())
+    }
+
     /**
      * 触屏模式：发送 Windows 触摸事件。
      *
@@ -497,6 +539,28 @@ class RemoteSession(
                 }
             }
         })
+
+        // 文件传输通道：与 control 分开，承载 64KB 二进制分块。
+        val fileInit = DataChannel.Init().apply {
+            ordered = true
+            protocol = ""
+        }
+        peer.createDataChannel("file", fileInit)?.let { file ->
+            fileChannel = file
+            file.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) {}
+
+                override fun onStateChange() {
+                    val open = file.state() == DataChannel.State.OPEN
+                    fileChannelOpen.set(open)
+                    Log.i(TAG, "文件 DataChannel 状态: ${file.state()}")
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer?) {
+                    // 接收端当前只上传文件；file 通道上的回复走 control。
+                }
+            })
+        } ?: Log.w(TAG, "创建 file DataChannel 失败，文件上传禁用")
 
         // Unified Plan 下由显式 recvonly 视频 transceiver 生成 m=video，不再使用旧版约束开关。
         val constraints = MediaConstraints()
@@ -782,6 +846,28 @@ class RemoteSession(
                     if (!stopped.get() && connected.get()) listener.onTerminalExit(code, error)
                 }
             }
+            "file_accept" -> {
+                val id = json.optString("id")
+                val offset = json.optLong("offset", 0L)
+                main.post {
+                    if (!stopped.get() && connected.get()) listener.onFileAccepted(id, offset)
+                }
+            }
+            "file_reject" -> {
+                val id = json.optString("id")
+                val reason = json.optString("reason")
+                main.post {
+                    if (!stopped.get() && connected.get()) listener.onFileRejected(id, reason)
+                }
+            }
+            "file_result" -> {
+                val id = json.optString("id")
+                val ok = json.optBoolean("ok")
+                val reason = json.optString("reason").takeIf { it.isNotEmpty() && it != "null" }
+                main.post {
+                    if (!stopped.get() && connected.get()) listener.onFileResult(id, ok, reason)
+                }
+            }
         }
     }
 
@@ -936,6 +1022,14 @@ class RemoteSession(
         } catch (_: Throwable) {
         }
         dataChannel = null
+        fileChannelOpen.set(false)
+        try {
+            fileChannel?.unregisterObserver()
+            fileChannel?.close()
+            fileChannel?.dispose()
+        } catch (_: Throwable) {
+        }
+        fileChannel = null
         try {
             pc?.close()
             pc?.dispose()

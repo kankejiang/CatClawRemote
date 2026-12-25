@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -99,6 +103,7 @@ import org.webrtc.VideoTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import java.util.Locale
 
 private val modKeys = listOf("Ctrl", "Alt", "Del", "Win", "Tab", "Esc")
 
@@ -627,6 +632,9 @@ fun SessionScreen(state: AppState) {
         if (state.terminalVisible) {
             TerminalOverlay(state)
         }
+        if (state.filePanelVisible) {
+            FileTransferOverlay(state)
+        }
     }
 }
 
@@ -747,6 +755,19 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
                 style = MzType.mono(size = 10, color = MzColors.Muted),
             )
         }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.035f))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(8.dp))
+                .clickable { state.openFilePanel() }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
+            Text(
+                "文件",
+                style = MzType.mono(size = 10, color = MzColors.Muted),
+            )
+        }
         Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
         modKeys.forEach { mod ->
             val active = state.mods.contains(mod)
@@ -787,6 +808,119 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
             onClick = { state.disconnect() },
         )
     }
+}
+
+@Composable
+private fun FileTransferOverlay(state: AppState) {
+    val debugBuild =
+        (LocalContext.current.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) state.sendPickedFile(uri)
+    }
+    BackHandler {
+        if (state.fileSending) state.cancelFileSend() else state.closeFilePanel()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF0000000))
+            .clickable { },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 720.dp)
+                .padding(18.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0A0F18))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(14.dp))
+                .padding(18.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "发送文件到电脑",
+                    color = Color(0xFFB8F5E4),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.weight(1f))
+                if (!state.fileSending) {
+                    MzTextButton("关闭", onClick = { state.closeFilePanel() })
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (state.fileName.isEmpty()) {
+                Text(
+                    "选择手机中的文件发送到被控端。接收端需要以 --file-dir 启动并启用文件接收。",
+                    color = MzColors.Muted,
+                    fontSize = 11.sp,
+                )
+            } else {
+                Text(
+                    state.fileName,
+                    color = Color(0xFFD9E2F0),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${formatBytes(state.fileSent)} / ${formatBytes(state.fileSize)}",
+                    style = MzType.mono(size = 10, color = MzColors.Muted),
+                )
+                Spacer(Modifier.height(8.dp))
+                val progress = if (state.fileSize > 0) {
+                    (state.fileSent.toDouble() / state.fileSize).toFloat().coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MzColors.Accent2,
+                    trackColor = Color(0xFF1A2432),
+                )
+            }
+            if (state.fileStatus.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    state.fileStatus,
+                    color = if (state.fileError != null) Color(0xFFFFB4A8) else MzColors.Muted,
+                    fontSize = 11.sp,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!state.fileSending) {
+                    MzTextButton("选择文件", onClick = { launcher.launch(arrayOf("*/*")) })
+                    if (debugBuild) {
+                        Spacer(Modifier.width(8.dp))
+                        MzTextButton("测试文件", onClick = { state.sendDebugTestFile() })
+                    }
+                } else {
+                    MzTextButton("取消发送", onClick = { state.cancelFileSend() })
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "64KB 分块 · SHA-256 校验",
+                    color = MzColors.Muted,
+                    fontSize = 9.sp,
+                )
+            }
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unit = -1
+    while (value >= 1024 && unit < units.lastIndex) {
+        value /= 1024
+        unit += 1
+    }
+    return String.format(Locale.US, "%.1f %s", value, units[unit])
 }
 
 @Composable
