@@ -1222,6 +1222,9 @@ private fun TerminalOverlay(state: AppState) {
                     keyboardActions = KeyboardActions(onSend = { state.sendTerminalLine() }),
                 )
                 Spacer(Modifier.width(8.dp))
+                MzTextButton("↑", onClick = { state.recallTerminalHistory(-1) })
+                MzTextButton("↓", onClick = { state.recallTerminalHistory(1) })
+                Spacer(Modifier.width(4.dp))
                 MzTextButton("发送", onClick = { state.sendTerminalLine() })
             }
         }

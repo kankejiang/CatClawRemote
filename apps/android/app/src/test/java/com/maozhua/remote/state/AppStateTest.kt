@@ -350,4 +350,16 @@ class AppStateTest {
         state.toggleAudioMute()
         assertFalse(state.audioMuted)
     }
+
+    @Test
+    fun terminalHistory_recallsUpAndDown() {
+        val state = AppState()
+        state.terminalHistory = listOf("echo one", "echo two")
+        state.recallTerminalHistory(-1)
+        assertEquals("echo two", state.terminalInput)
+        state.recallTerminalHistory(-1)
+        assertEquals("echo one", state.terminalInput)
+        state.recallTerminalHistory(1)
+        assertEquals("echo two", state.terminalInput)
+    }
 }

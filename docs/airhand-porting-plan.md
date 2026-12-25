@@ -58,6 +58,7 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 - [x] Windows PowerShell 管道终端 MVP（`terminal_open/input/output/exit/close` 控制消息）
 - [x] Android 终端面板（命令输入、输出滚动、清屏、关闭、仅观看模式拦截）
 - [x] 终端跨主控重连保留：终端管理器在 host 进程内缓存 shell，断线期间输出暂存，重连后继续同一终端
+- [x] Android 终端本地命令历史（最近 50 条，↑/↓ 回看）
 - [ ] Windows ConPTY / Unix pty（真正的终端、ANSI 行编辑与 resize）
 - [ ] 终端独立 DataChannel、断线重连与桌面端终端 UI
 

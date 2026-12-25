@@ -199,6 +199,8 @@ class AppState(
     var terminalRunning by mutableStateOf(false)
     var terminalInput by mutableStateOf("")
     var terminalOutput by mutableStateOf("")
+    var terminalHistory by mutableStateOf<List<String>>(emptyList())
+    var terminalHistoryIndex by mutableStateOf(-1)
     var filePanelVisible by mutableStateOf(false)
     var fileName by mutableStateOf("")
     var fileSize by mutableStateOf(0L)
@@ -1236,8 +1238,24 @@ class AppState(
         }
         if (line.isNotEmpty()) {
             appendTerminalOutput("> $line\n")
+            if (line.isNotBlank() && terminalHistory.lastOrNull() != line) {
+                terminalHistory = (terminalHistory + line).takeLast(50)
+            }
+            terminalHistoryIndex = -1
         }
         active.sendTerminalInput((line + "\r\n").toByteArray(Charsets.UTF_8))
+    }
+
+    /** step<0 上一条，step>0 下一条；回到 -1 时清空输入。 */
+    fun recallTerminalHistory(step: Int) {
+        if (terminalHistory.isEmpty()) return
+        val next = if (terminalHistoryIndex < 0) {
+            if (step < 0) terminalHistory.lastIndex else -1
+        } else {
+            (terminalHistoryIndex + step).coerceIn(-1, terminalHistory.lastIndex)
+        }
+        terminalHistoryIndex = next
+        terminalInput = if (next < 0) "" else terminalHistory[next]
     }
 
     private fun appendTerminalOutput(text: String) {
