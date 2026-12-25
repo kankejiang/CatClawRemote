@@ -394,6 +394,8 @@ struct HostMessageReply {
     select_monitor: Option<u8>,
     /// 主控端选择的窗口序号（-1 回到桌面）。
     select_window: Option<i32>,
+    /// 主控端要求刷新窗口列表。
+    refresh_windows: bool,
 }
 
 async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
@@ -1131,6 +1133,12 @@ async fn handle_session(
                                     }
                                 }
                             }
+                            if reply.refresh_windows {
+                                match send_window_list(&dc, current_window).await {
+                                    Ok(targets) => window_targets = targets,
+                                    Err(err) => tracing::debug!(%err, "刷新窗口列表失败"),
+                                }
+                            }
                             if let Some(ts) = reply.pong_ts {
                                 let pong = ControlMessage::Pong { ts }.to_json()?;
                                 if let Err(err) = dc.send_text(&pong).await {
@@ -1737,6 +1745,9 @@ fn handle_control_message(
         }
         Ok(ControlMessage::SelectWindow { index }) => {
             reply.select_window = Some(index);
+        }
+        Ok(ControlMessage::RefreshWindows) => {
+            reply.refresh_windows = true;
         }
         Ok(ControlMessage::Clipboard { text }) => {
             if !text.is_empty() && !watch_only {

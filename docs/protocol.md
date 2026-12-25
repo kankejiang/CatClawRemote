@@ -167,6 +167,7 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | `select_monitor` | 主控 → 被控 | `{"t":"select_monitor","index":1}` | 切换捕获与输入映射到指定显示器；被控端重建捕获后端与 H.264 编码器 |
 | `window_list` | 被控 → 主控 | `{"t":"window_list","windows":[{"index":0,"title":"记事本","width":800,"height":600}],"current":-1}` | 可远程捕获的顶层窗口；`current=-1` 表示完整桌面 |
 | `select_window` | 主控 → 被控 | `{"t":"select_window","index":0}` 或 `{"t":"select_window","index":-1}` | 捕获指定窗口/返回完整桌面；被控端切换捕获后端并重建编码器 |
+| `refresh_windows` | 主控 → 被控 | `{"t":"refresh_windows"}` | 重新枚举顶层窗口并返回新的 `window_list` |
 | `terminal_open` | 主控 → 被控 | `{"t":"terminal_open","cols":100,"rows":30}` | 请求打开远程终端（当前 Windows 被控端启动 PowerShell 管道终端） |
 | `terminal_opened` | 被控 → 主控 | `{"t":"terminal_opened","cols":100,"rows":30}` | 终端已启动 |
 | `terminal_input` | 主控 → 被控 | `{"t":"terminal_input","data":"<base64>"}` | 终端输入字节（UTF-8 命令文本或控制字节） |

@@ -910,6 +910,7 @@ private fun WindowOverlay(state: AppState) {
                     fontWeight = FontWeight.Medium,
                 )
                 Spacer(Modifier.weight(1f))
+                MzTextButton("刷新", onClick = { state.refreshWindows() })
                 MzTextButton("关闭", onClick = { state.closeWindowPanel() })
             }
             Spacer(Modifier.height(10.dp))

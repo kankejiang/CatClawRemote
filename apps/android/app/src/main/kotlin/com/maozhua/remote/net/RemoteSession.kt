@@ -331,6 +331,10 @@ class RemoteSession(
         sendText(JSONObject().put("t", "select_window").put("index", index).toString())
     }
 
+    fun requestWindowList() {
+        sendText(JSONObject().put("t", "refresh_windows").toString())
+    }
+
     fun openTerminal(cols: Int = 100, rows: Int = 30) {
         sendText(
             JSONObject()

@@ -111,6 +111,8 @@ pub enum ControlMessage {
     },
     /// 主控端 → 被控端：捕获指定窗口；index=-1 回到完整桌面。
     SelectWindow { index: i32 },
+    /// 主控端 → 被控端：重新枚举窗口并返回 `WindowList`。
+    RefreshWindows,
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
@@ -163,6 +165,7 @@ impl ControlMessage {
             ControlMessage::SelectMonitor { .. } => "select_monitor",
             ControlMessage::WindowList { .. } => "window_list",
             ControlMessage::SelectWindow { .. } => "select_window",
+            ControlMessage::RefreshWindows => "refresh_windows",
             ControlMessage::Clipboard { .. } => "clipboard",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
@@ -289,6 +292,7 @@ impl fmt::Debug for ControlMessage {
                 .debug_struct("SelectWindow")
                 .field("index", index)
                 .finish(),
+            ControlMessage::RefreshWindows => f.debug_struct("RefreshWindows").finish(),
             ControlMessage::Clipboard { text } => f
                 .debug_struct("Clipboard")
                 .field("chars", &text.chars().count())
@@ -597,6 +601,7 @@ mod tests {
                 current: -1,
             },
             ControlMessage::SelectWindow { index: 0 },
+            ControlMessage::RefreshWindows,
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
             },

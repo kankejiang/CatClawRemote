@@ -13,8 +13,8 @@ use windows_sys::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, SetProcessDPIAware,
-    MONITORINFOF_PRIMARY,
+    EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible,
+    SetProcessDPIAware, MONITORINFOF_PRIMARY,
 };
 
 static DPI_AWARENESS: Once = Once::new();
@@ -242,6 +242,15 @@ unsafe extern "system" fn enum_window_proc(hwnd: *mut core::ffi::c_void, lparam:
         .trim()
         .to_string();
     if title.is_empty() {
+        return 1;
+    }
+    let mut class_buffer = [0u16; 128];
+    let class_len = unsafe { GetClassNameW(hwnd, class_buffer.as_mut_ptr(), class_buffer.len() as i32) };
+    let class = String::from_utf16_lossy(&class_buffer[..class_len.max(0) as usize]);
+    if matches!(
+        class.as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "ApplicationFrameWindow"
+    ) {
         return 1;
     }
     let mut rect = RECT::default();

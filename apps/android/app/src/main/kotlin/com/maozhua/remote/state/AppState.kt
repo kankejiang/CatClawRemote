@@ -1292,6 +1292,11 @@ class AppState(
         windowPanelVisible = false
     }
 
+    fun refreshWindows() {
+        session?.requestWindowList()
+        showToast("正在刷新应用列表…")
+    }
+
     fun selectWindow(index: Int) {
         windowPanelVisible = false
         session?.sendSelectWindow(index)
