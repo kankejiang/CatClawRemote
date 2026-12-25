@@ -364,6 +364,8 @@ struct HostMessageReply {
     file_control: Option<ControlMessage>,
     /// 主控端要求切换本地光标绘制。
     local_cursor: Option<bool>,
+    /// 主控端要求切换仅观看模式。
+    watch_only: Option<bool>,
 }
 
 async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
@@ -576,6 +578,8 @@ async fn handle_session(
     // 主控端可以在会话中要求本地绘制光标：被控端停止把光标合进视频，改发形状/位置。
     let mut local_cursor = false;
     let mut cursor_tracker = CursorTracker::new();
+    // 仅观看模式：主控端请求后，被控端拒绝输入与剪贴板写入（避免客户端漏洞绕过 UI）。
+    let mut watch_only = false;
 
     let mut opened = false;
     let mut seq: u32 = 0;
@@ -679,6 +683,7 @@ async fn handle_session(
                         let reply = handle_control_message(
                             input,
                             message,
+                            watch_only,
                             &mut awaiting_ack,
                             seq,
                             &mut last_acked_seq,
@@ -738,6 +743,10 @@ async fn handle_session(
                                 local = enable_local,
                                 "主控端切换本地光标模式"
                             );
+                        }
+                        if let Some(enabled) = reply.watch_only {
+                            watch_only = enabled;
+                            tracing::info!(enabled, "主控端切换仅观看模式");
                         }
                         if let Some(ts) = reply.pong_ts {
                             let pong = ControlMessage::Pong { ts }.to_json()?;
@@ -1201,6 +1210,7 @@ async fn run_audio_pipeline(sender: AudioSampleSender, mut cancel_rx: watch::Rec
 fn handle_control_message(
     input: &WindowsInput,
     message: RTCDataChannelMessage,
+    watch_only: bool,
     awaiting_ack: &mut Option<(u32, Instant)>,
     last_sent_seq: u32,
     last_acked_seq: &mut u32,
@@ -1226,7 +1236,9 @@ fn handle_control_message(
             reply.new_ack = is_new;
         }
         Ok(ControlMessage::Input { event }) => {
-            if let Err(err) = input.apply_input(&event) {
+            if watch_only {
+                tracing::debug!(event = event.kind(), "仅观看模式，忽略远端输入事件");
+            } else if let Err(err) = input.apply_input(&event) {
                 tracing::warn!(%err, event = event.kind(), "应用远端输入事件失败");
             } else {
                 tracing::debug!(event = event.kind(), "已应用远端输入事件");
@@ -1255,8 +1267,11 @@ fn handle_control_message(
         Ok(ControlMessage::CursorMode { local }) => {
             reply.local_cursor = Some(local);
         }
+        Ok(ControlMessage::WatchOnly { enabled }) => {
+            reply.watch_only = Some(enabled);
+        }
         Ok(ControlMessage::Clipboard { text }) => {
-            if !text.is_empty() {
+            if !text.is_empty() && !watch_only {
                 reply.remote_clipboard = Some(truncate_clipboard(&text));
             }
         }
@@ -1316,8 +1331,15 @@ mod tests {
         let mut awaiting = None;
         let mut last_acked = 0;
         let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
-        let reply =
-            handle_control_message(&input, msg, &mut awaiting, 10, &mut last_acked, &mut tuning);
+        let reply = handle_control_message(
+            &input,
+            msg,
+            false,
+            &mut awaiting,
+            10,
+            &mut last_acked,
+            &mut tuning,
+        );
         assert!(!reply.new_ack);
         assert!(reply.pong_ts.is_none());
         assert!(!reply.config_changed);
@@ -1335,8 +1357,15 @@ mod tests {
             data: BytesMut::from(&br#"{"t":"ping","ts":12345}"#[..]),
             is_string: true,
         };
-        let reply =
-            handle_control_message(&input, ping, &mut awaiting, 0, &mut last_acked, &mut tuning);
+        let reply = handle_control_message(
+            &input,
+            ping,
+            false,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
         assert_eq!(reply.pong_ts, Some(12345));
 
         let long_text = "汉".repeat(mz_core::stream::CLIPBOARD_MAX_CHARS + 10);
@@ -1352,6 +1381,7 @@ mod tests {
         let reply = handle_control_message(
             &input,
             clipboard,
+            false,
             &mut awaiting,
             0,
             &mut last_acked,
@@ -1374,8 +1404,15 @@ mod tests {
             data: BytesMut::from(&br#"{"t":"config","fps":12,"max_width":1600,"quality":78}"#[..]),
             is_string: true,
         };
-        let reply =
-            handle_control_message(&input, msg, &mut awaiting, 0, &mut last_acked, &mut tuning);
+        let reply = handle_control_message(
+            &input,
+            msg,
+            false,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
         assert!(reply.config_changed);
         assert_eq!(tuning.fps, 12);
         assert_eq!(tuning.max_width, 1600);
@@ -1398,6 +1435,7 @@ mod tests {
         let reply = handle_control_message(
             &input,
             offer,
+            false,
             &mut awaiting,
             0,
             &mut last_acked,
@@ -1414,6 +1452,7 @@ mod tests {
         let reply = handle_control_message(
             &input,
             complete,
+            false,
             &mut awaiting,
             0,
             &mut last_acked,
@@ -1423,5 +1462,49 @@ mod tests {
             reply.file_control,
             Some(ControlMessage::FileComplete { ref id }) if id == "f1"
         ));
+    }
+
+    #[test]
+    fn watch_only_message_disables_remote_clipboard_and_input_acknowledges() {
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        let mut awaiting = None;
+        let mut last_acked = 0;
+        let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
+        let watch = RTCDataChannelMessage {
+            data: BytesMut::from(&br#"{"t":"watch_only","enabled":true}"#[..]),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            watch,
+            false,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert_eq!(reply.watch_only, Some(true));
+
+        let clipboard = RTCDataChannelMessage {
+            data: BytesMut::from(
+                ControlMessage::Clipboard {
+                    text: "不应写入".to_string(),
+                }
+                .to_json()
+                .unwrap()
+                .as_bytes(),
+            ),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            clipboard,
+            true,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert!(reply.remote_clipboard.is_none());
     }
 }

@@ -281,6 +281,11 @@ class RemoteSession(
         sendText(JSONObject().put("t", "cursor_mode").put("local", local).toString())
     }
 
+    /** 仅观看模式：true 时被控端也会拒绝输入与剪贴板写入。 */
+    fun sendWatchOnly(enabled: Boolean) {
+        sendText(JSONObject().put("t", "watch_only").put("enabled", enabled).toString())
+    }
+
     /**
      * 触屏模式：发送 Windows 触摸事件。
      *

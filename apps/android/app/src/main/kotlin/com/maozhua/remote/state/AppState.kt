@@ -185,6 +185,7 @@ class AppState(
     var keyboardVisible by mutableStateOf(false)
     var dragActive by mutableStateOf(false)
     var inputMode by mutableStateOf(InputMode.Mouse)
+    var watchOnly by mutableStateOf(false)
     private var touchDown = false
     val mods = mutableStateListOf<String>()
     var cursorX by mutableStateOf(0.5f)
@@ -480,6 +481,7 @@ class AppState(
                 cursorHotX = 0
                 cursorHotY = 0
                 cursorVisible = false
+                watchOnly = false
                 keyboardVisible = false
                 screen = MzScreen.Session
                 applyStreamConfig()
@@ -756,6 +758,7 @@ class AppState(
     }
 
     private fun onLocalClipboardChanged() {
+        if (watchOnly) return
         if (!clipboardSync) return
         if (screen != MzScreen.Session || reconnecting) return
         val text = readLocalClipboard()?.takeIf { it.isNotBlank() } ?: return
@@ -920,6 +923,7 @@ class AppState(
 
     /** 直接触摸远端画面：移动到归一化坐标并点击。 */
     fun sendTap(x: Float, y: Float, button: Int = 1) {
+        if (watchOnly) return
         val nx = x.coerceIn(0f, 1f)
         val ny = y.coerceIn(0f, 1f)
         cursorX = nx
@@ -932,6 +936,7 @@ class AppState(
 
     /** 移动远端鼠标到归一化坐标。 */
     fun sendMouseMove(x: Float, y: Float) {
+        if (watchOnly) return
         val nx = x.coerceIn(0f, 1f)
         val ny = y.coerceIn(0f, 1f)
         cursorX = nx
@@ -944,6 +949,7 @@ class AppState(
      * dx/dy 是本次移动量占画面宽/高的比例；慢速细调 1.35×，快速滑动最多约 2.1×。
      */
     fun moveCursorBy(dx: Float, dy: Float) {
+        if (watchOnly) return
         if (dx == 0f && dy == 0f) return
         val speed = kotlin.math.sqrt(dx * dx + dy * dy)
         val gain = 1.35f * (1f + (speed / 0.06f).coerceIn(0f, 1f) * 0.55f)
@@ -954,6 +960,7 @@ class AppState(
 
     /** 鼠标模式：长按达到阈值后在当前光标处按下左键（不移动光标、不跳变）。 */
     fun beginDragAtCursor() {
+        if (watchOnly) return
         if (dragActive) return
         dragActive = true
         session?.sendMouseButton(1, true)
@@ -961,6 +968,7 @@ class AppState(
 
     /** 在当前虚拟光标处点击（底栏右键/左键按钮使用）。 */
     fun sendClickAtCursor(button: Int = 1) {
+        if (watchOnly) return
         val active = session ?: return
         active.sendMouseButton(button, true)
         active.sendMouseButton(button, false)
@@ -986,8 +994,34 @@ class AppState(
         )
     }
 
+    /**
+     * 仅观看模式：停止向远端发送鼠标/触摸/键盘/滚轮/剪贴板输入，只保留画面与音频。
+     * 进入前先释放可能按住的触点/左键，避免远端一直保持按下。
+     */
+    fun updateWatchOnly(enabled: Boolean) {
+        if (enabled == watchOnly) return
+        if (enabled) {
+            if (touchDown) {
+                session?.sendTouch(0, "cancel", cursorX, cursorY)
+                touchDown = false
+            }
+            if (dragActive) {
+                session?.sendMouseButton(1, false)
+                dragActive = false
+            }
+        }
+        watchOnly = enabled
+        session?.sendWatchOnly(enabled)
+        showToast(if (enabled) "仅观看模式：已暂停远端输入" else "已恢复远端控制")
+    }
+
+    fun toggleWatchOnly() {
+        updateWatchOnly(!watchOnly)
+    }
+
     /** 触屏模式：在归一化坐标处按下 Windows 触摸触点（当前只使用触点 0）。 */
     fun sendTouchDown(x: Float, y: Float) {
+        if (watchOnly) return
         val nx = x.coerceIn(0f, 1f)
         val ny = y.coerceIn(0f, 1f)
         cursorX = nx
@@ -999,6 +1033,7 @@ class AppState(
 
     /** 触屏模式：移动当前触摸触点。 */
     fun sendTouchMove(x: Float, y: Float) {
+        if (watchOnly) return
         if (!touchDown) return
         val nx = x.coerceIn(0f, 1f)
         val ny = y.coerceIn(0f, 1f)
@@ -1009,6 +1044,7 @@ class AppState(
 
     /** 触屏模式：抬起当前触摸触点。 */
     fun sendTouchUp(x: Float, y: Float) {
+        if (watchOnly) return
         if (!touchDown) return
         touchDown = false
         val nx = x.coerceIn(0f, 1f)
@@ -1020,6 +1056,7 @@ class AppState(
 
     /** 触屏模式：取消当前触摸（例如第二个手指进入双指缩放）。 */
     fun sendTouchCancel() {
+        if (watchOnly) return
         if (!touchDown) return
         touchDown = false
         session?.sendTouch(0, "cancel", cursorX, cursorY)
@@ -1027,11 +1064,13 @@ class AppState(
 
     /** 外接鼠标按键按下/抬起（1 左键、2 中键、3 右键、4 后退、5 前进；位置由 sendMouseMove 定位）。 */
     fun sendMouseButton(button: Int, down: Boolean) {
+        if (watchOnly) return
         session?.sendMouseButton(button, down)
     }
 
     /** 长按进入拖拽：在触点按下鼠标左键并保持。 */
     fun startDrag(x: Float, y: Float) {
+        if (watchOnly) return
         val nx = x.coerceIn(0f, 1f)
         val ny = y.coerceIn(0f, 1f)
         cursorX = nx
@@ -1044,6 +1083,7 @@ class AppState(
 
     /** 拖拽中移动手指：仅移动光标，左键保持按下。 */
     fun dragTo(x: Float, y: Float) {
+        if (watchOnly) return
         if (!dragActive) return
         val nx = x.coerceIn(0f, 1f)
         val ny = y.coerceIn(0f, 1f)
@@ -1054,6 +1094,7 @@ class AppState(
 
     /** 结束拖拽：抬起鼠标左键。 */
     fun endDrag() {
+        if (watchOnly) return
         if (!dragActive) return
         dragActive = false
         session?.sendMouseButton(1, false)
@@ -1061,6 +1102,7 @@ class AppState(
 
     /** 发送滚轮事件（双指滚动/外接鼠标滚轮使用）；dy > 0 向上，单位格。 */
     fun sendWheel(dx: Double, dy: Double) {
+        if (watchOnly) return
         if (dx == 0.0 && dy == 0.0) return
         session?.sendWheel(dx, dy)
     }
@@ -1103,6 +1145,7 @@ class AppState(
     }
 
     fun sendKey(key: String) {
+        if (watchOnly) return
         if (key == "Shift") {
             shiftOn = !shiftOn
             showToast(if (shiftOn) "Shift 已开启" else "Shift 已关闭")

@@ -162,6 +162,7 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | `cursor_mode` | 主控 → 被控 | `{"t":"cursor_mode","local":true}` | 主控端请求本地绘制光标；`local=true` 时被控端停止把光标合成进视频帧并改发 `cursor`/`cursor_shape`，旧客户端不发送此消息时仍使用视频帧内光标 |
 | `cursor` | 被控 → 主控 | `{"t":"cursor","x":0.512,"y":0.331,"visible":true}` | 被控显示器内归一化 0–1 的光标位置与可见性；光标隐藏（游戏/触屏）时 `visible=false` |
 | `cursor_shape` | 被控 → 主控 | `{"t":"cursor_shape","width":32,"height":32,"hot_x":1,"hot_y":1,"rgba":"<base64 RGBA>"}` | 光标形状变化时发送；像素按 RGBA 排列，热点相对左上角。主控端缓存形状并在本地叠加绘制 |
+| `watch_only` | 主控 → 被控 | `{"t":"watch_only","enabled":true}` | 仅观看模式；被控端忽略输入事件与剪贴板写入，主控端同时停止发送输入 |
 
 ### 4.1 Linux 端当前实现（`mz-linux`，局域网 X11）
 

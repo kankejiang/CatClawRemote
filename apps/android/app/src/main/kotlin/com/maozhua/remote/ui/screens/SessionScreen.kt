@@ -543,7 +543,7 @@ fun SessionScreen(state: AppState) {
         }
 
         // 顶部手势提示（短暂显示）
-        if (showHint && !state.keyboardVisible) {
+        if (showHint && !state.keyboardVisible && !state.watchOnly) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -568,6 +568,25 @@ fun SessionScreen(state: AppState) {
                         "鼠标模式（触控板）：滑动移光标 · 轻点左键 · 双击双击 · 长按松手右键 · 长按滑动拖拽 · 双指滚轮/捏合缩放"
                     },
                     color = Color(0xFFD9E2F0),
+                    fontSize = 10.sp,
+                )
+            }
+        }
+
+        if (state.watchOnly) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 46.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCC3A1F13))
+                    .border(1.dp, Color(0x66FFB26B), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "仅观看模式 · 远端输入已暂停",
+                    color = Color(0xFFFFD0B5),
                     fontSize = 10.sp,
                 )
             }
@@ -680,6 +699,30 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
                 state.showToast("已发送鼠标右键")
             },
         )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    if (state.watchOnly) MzColors.Accent2.copy(alpha = 0.18f)
+                    else Color.White.copy(alpha = 0.035f),
+                )
+                .border(
+                    1.dp,
+                    if (state.watchOnly) MzColors.Accent2.copy(alpha = 0.45f) else MzColors.Line,
+                    RoundedCornerShape(8.dp),
+                )
+                .clickable { state.toggleWatchOnly() }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
+            Text(
+                if (state.watchOnly) "观看中" else "观看",
+                style = MzType.mono(
+                    size = 10,
+                    color = if (state.watchOnly) Color(0xFFFFD0B5) else MzColors.Muted,
+                    weight = if (state.watchOnly) FontWeight.Medium else FontWeight.Normal,
+                ),
+            )
+        }
         Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
         modKeys.forEach { mod ->
             val active = state.mods.contains(mod)

@@ -285,4 +285,25 @@ class AppStateTest {
         state.endDrag()
         assertFalse(state.dragActive)
     }
+
+    @Test
+    fun watchOnly_gatesPointerMovementAndCanBeReleased() {
+        val state = AppState()
+        state.updateWatchOnly(true)
+        assertTrue(state.watchOnly)
+        state.sendMouseMove(0.9f, 0.8f)
+        assertEquals(0.5f, state.cursorX, 0.0001f)
+        assertEquals(0.5f, state.cursorY, 0.0001f)
+        state.moveCursorBy(0.2f, 0.2f)
+        assertEquals(0.5f, state.cursorX, 0.0001f)
+        assertEquals(0.5f, state.cursorY, 0.0001f)
+        state.sendTouchDown(0.9f, 0.9f)
+        state.sendTouchUp(0.9f, 0.9f)
+        assertEquals(0.5f, state.cursorX, 0.0001f)
+        state.updateWatchOnly(false)
+        assertFalse(state.watchOnly)
+        state.sendMouseMove(0.9f, 0.8f)
+        assertEquals(0.9f, state.cursorX, 0.0001f)
+        assertEquals(0.8f, state.cursorY, 0.0001f)
+    }
 }

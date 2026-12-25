@@ -57,6 +57,8 @@ pub enum ControlMessage {
         hot_y: u16,
         rgba: String,
     },
+    /// 主控端 → 被控端：仅观看模式（true 时被控端忽略输入与剪贴板写入）。
+    WatchOnly { enabled: bool },
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
@@ -97,6 +99,7 @@ impl ControlMessage {
             ControlMessage::CursorMode { .. } => "cursor_mode",
             ControlMessage::Cursor { .. } => "cursor",
             ControlMessage::CursorShape { .. } => "cursor_shape",
+            ControlMessage::WatchOnly { .. } => "watch_only",
             ControlMessage::Clipboard { .. } => "clipboard",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
@@ -171,6 +174,10 @@ impl fmt::Debug for ControlMessage {
                 .field("hot_x", hot_x)
                 .field("hot_y", hot_y)
                 .field("rgba_len", &rgba.len())
+                .finish(),
+            ControlMessage::WatchOnly { enabled } => f
+                .debug_struct("WatchOnly")
+                .field("enabled", enabled)
                 .finish(),
             ControlMessage::Clipboard { text } => f
                 .debug_struct("Clipboard")
@@ -435,6 +442,7 @@ mod tests {
                 hot_y: 0,
                 rgba: "AQIDBA==".to_string(),
             },
+            ControlMessage::WatchOnly { enabled: true },
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
             },
