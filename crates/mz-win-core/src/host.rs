@@ -476,6 +476,32 @@ async fn send_window_list(dc: &Arc<dyn DataChannel>, current: i32) -> Result<Vec
     Ok(targets)
 }
 
+fn sync_window_geometry(
+    screen: &WindowsScreen,
+    input: &mut WindowsInput,
+    last_rect: &mut Option<(i32, i32, i32, i32)>,
+) {
+    let Some(rect) = screen.window_rect() else {
+        *last_rect = None;
+        return;
+    };
+    if *last_rect == Some(rect) {
+        return;
+    }
+    *last_rect = Some(rect);
+    if let Err(err) = input.switch_to_rect(rect.0, rect.1, rect.2, rect.3) {
+        tracing::warn!(%err, "同步远程应用窗口位置失败");
+    } else {
+        tracing::info!(
+            left = rect.0,
+            top = rect.1,
+            width = rect.2,
+            height = rect.3,
+            "远程应用窗口位置已同步"
+        );
+    }
+}
+
 async fn recv_peer_state(
     rx: &mut Option<mpsc::UnboundedReceiver<RTCPeerConnectionState>>,
 ) -> Option<RTCPeerConnectionState> {
@@ -561,6 +587,7 @@ async fn handle_session(
     let mut screen_size = screen.size();
     let mut window_targets: Vec<isize> = Vec::new();
     let mut current_window: i32 = -1;
+    let mut last_window_rect: Option<(i32, i32, i32, i32)> = None;
     let video_sender = match session.video_sender().await {
         Ok(sender) => sender,
         Err(err) => {
@@ -1336,6 +1363,7 @@ async fn handle_session(
                             );
                         }
                         let started = StdInstant::now();
+                        sync_window_geometry(screen, input, &mut last_window_rect);
                         let full = screen.capture().context("捕获 Windows 屏幕失败")?;
                         if !force_frame && !frame_dedupe.is_new(&full) {
                             skipped_static_frames += 1;
@@ -1415,6 +1443,7 @@ async fn handle_session(
                         tracing::debug!(ack_seq, "等待 frame_ack 超时，继续发送下一帧");
                     }
                     let started = Instant::now();
+                    sync_window_geometry(screen, input, &mut last_window_rect);
                     let full = screen.capture().context("捕获 Windows 屏幕失败")?;
                     // 画面未变化时跳过 JPEG 编码/发送；每 5 秒补发一帧维持 frame_ack 看门狗与对端刷新。
                     let recently_sent = last_jpeg_sent_at

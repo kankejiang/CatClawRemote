@@ -66,6 +66,7 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 
 - [x] Android 显示器列表与单路热切换（`monitor_list` / `select_monitor`，重建 capture/encoder；VM 单显示器路径已实测）
 - [x] 远程应用窗口捕获 MVP（`window_list` / `select_window`，PrintWindow + 窗口坐标输入映射；记事本窗口实测）
+- [x] 远程应用窗口移动跟踪：每帧检查窗口矩形，变化时同步输入坐标映射
 - [ ] 多显示器同时多路流与光标归属
 - [ ] 窗口级 WGC 捕获（远程应用）
 - [ ] Windows 服务安全桌面（锁屏/UAC/登录界面）

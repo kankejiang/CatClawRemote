@@ -245,7 +245,8 @@ unsafe extern "system" fn enum_window_proc(hwnd: *mut core::ffi::c_void, lparam:
         return 1;
     }
     let mut class_buffer = [0u16; 128];
-    let class_len = unsafe { GetClassNameW(hwnd, class_buffer.as_mut_ptr(), class_buffer.len() as i32) };
+    let class_len =
+        unsafe { GetClassNameW(hwnd, class_buffer.as_mut_ptr(), class_buffer.len() as i32) };
     let class = String::from_utf16_lossy(&class_buffer[..class_len.max(0) as usize]);
     if matches!(
         class.as_str(),

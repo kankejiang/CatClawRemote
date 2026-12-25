@@ -122,6 +122,11 @@ impl WindowsInput {
         Ok(())
     }
 
+    pub fn switch_to_rect(&mut self, left: i32, top: i32, width: i32, height: i32) -> Result<()> {
+        *self = Self::new_for_rect(left, top, width, height)?;
+        Ok(())
+    }
+
     /// 应用一条来自主控端的输入事件（坐标归一化到目标显示器 0..=1）。
     pub fn apply_input(&self, event: &InputEvent) -> Result<()> {
         match *event {

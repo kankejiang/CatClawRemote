@@ -170,6 +170,21 @@ impl WindowsScreen {
         self.window_hwnd
     }
 
+    /// 窗口当前屏幕矩形（仅窗口捕获模式）；用于跟踪窗口移动后的输入映射。
+    pub fn window_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let hwnd = self.window_hwnd?;
+        let mut rect = windows_sys::Win32::Foundation::RECT::default();
+        if unsafe { GetWindowRect(hwnd as *mut core::ffi::c_void, &mut rect) } == 0 {
+            return None;
+        }
+        Some((
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    }
+
     /// 本地光标模式下关闭视频帧内的光标合成（控制端会自己绘制）。
     pub fn set_cursor_composited(&mut self, enabled: bool) {
         match &mut self.backend {
