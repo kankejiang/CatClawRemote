@@ -37,16 +37,16 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::Threading::AttachThreadInput;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DrawIconEx, GetClientRect, GetCursorInfo,
-    GetForegroundWindow, GetIconInfo, GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow,
-    SetWindowPos, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HWND_TOP, ICONINFO,
-    PW_RENDERFULLCONTENT, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
+    BringWindowToTop, DrawIconEx, GetClientRect, GetCursorInfo, GetForegroundWindow, GetIconInfo,
+    GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow,
+    CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HWND_TOP, ICONINFO, PW_RENDERFULLCONTENT, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
 };
 /// 已初始化的屏幕捕获上下文（默认主显示器，可通过 [`WindowsScreen::new_for_monitor`] 选择）。
 ///
@@ -275,14 +275,12 @@ unsafe fn force_foreground(window: *mut core::ffi::c_void) {
         unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) }
     };
     let target_thread = unsafe { GetWindowThreadProcessId(window, std::ptr::null_mut()) };
-    let attached = if foreground_thread != 0
-        && target_thread != 0
-        && foreground_thread != target_thread
-    {
-        (unsafe { AttachThreadInput(foreground_thread, target_thread, 1) }) != 0
-    } else {
-        false
-    };
+    let attached =
+        if foreground_thread != 0 && target_thread != 0 && foreground_thread != target_thread {
+            (unsafe { AttachThreadInput(foreground_thread, target_thread, 1) }) != 0
+        } else {
+            false
+        };
     unsafe {
         let _ = SetForegroundWindow(window);
     }

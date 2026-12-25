@@ -6,7 +6,7 @@ use crate::clipboard::{read_clipboard_text, write_clipboard_text};
 use crate::cursor::CursorTracker;
 use crate::display::{enumerate_monitors, enumerate_windows, MonitorSelector};
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
-use crate::input::WindowsInput;
+use crate::input::{post_window_mouse, WindowMouseEvent, WindowsInput};
 use crate::power::KeepAwake;
 use crate::privacy::WindowsPrivacyScreen;
 use crate::terminal::TerminalManager;
@@ -18,7 +18,8 @@ use mz_core::identity::DeviceIdentity;
 use mz_core::image::{encode_jpeg, scale_down};
 use mz_core::pairing::PairingStore;
 use mz_core::stream::{
-    encode_frame_chunks, truncate_clipboard, ControlMessage, MonitorDescription, WindowDescription,
+    encode_frame_chunks, truncate_clipboard, ControlMessage, InputEvent, MonitorDescription,
+    TouchPhase, WindowDescription,
 };
 use mz_core::{Platform, REDACTED_SECRET};
 use mz_lan::frame_flow::{next_frame_deadline, FrameDeduper};
@@ -594,6 +595,7 @@ async fn handle_session(
     let mut window_targets: Vec<isize> = Vec::new();
     let mut current_window: i32 = -1;
     let mut last_window_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut last_window_cursor: Option<(f64, f64)> = None;
     let video_sender = match session.video_sender().await {
         Ok(sender) => sender,
         Err(err) => {
@@ -854,6 +856,11 @@ async fn handle_session(
                             }
                         }
                         Some(DataChannelEvent::OnMessage(message)) => {
+                            let window_target = screen.window_hwnd().and_then(|hwnd| {
+                                screen.window_input_rect().map(|(_, _, width, height)| {
+                                    (hwnd, width as u16, height as u16)
+                                })
+                            });
                             let reply = handle_control_message(
                                 input,
                                 message,
@@ -862,6 +869,8 @@ async fn handle_session(
                                 seq,
                                 &mut last_acked_seq,
                                 &mut tuning,
+                                window_target,
+                                &mut last_window_cursor,
                             );
                             if reply.new_ack {
                                 last_ack_at = Instant::now();
@@ -1014,6 +1023,7 @@ async fn handle_session(
                                                 tracing::debug!(%err, "发送切换后的显示器列表失败");
                                             }
                                             current_window = -1;
+                                            last_window_cursor = None;
                                             if let Ok(targets) = send_window_list(&dc, -1).await {
                                                 window_targets = targets;
                                             }
@@ -1099,6 +1109,11 @@ async fn handle_session(
                                 match switch_result {
                                     Ok(()) => {
                                         current_window = index;
+                                        last_window_cursor = if index >= 0 {
+                                            Some((0.5, 0.5))
+                                        } else {
+                                            None
+                                        };
                                         screen_size = screen.size();
                                         let (width, height) = screen_size;
                                         let hello =
@@ -1709,6 +1724,8 @@ fn handle_control_message(
     last_sent_seq: u32,
     last_acked_seq: &mut u32,
     tuning: &mut SessionTuning,
+    window_target: Option<(isize, u16, u16)>,
+    last_window_cursor: &mut Option<(f64, f64)>,
 ) -> HostMessageReply {
     let mut reply = HostMessageReply::default();
     if !message.is_string {
@@ -1732,6 +1749,56 @@ fn handle_control_message(
         Ok(ControlMessage::Input { event }) => {
             if watch_only {
                 tracing::debug!(event = event.kind(), "仅观看模式，忽略远端输入事件");
+            } else if let Some((hwnd, width, height)) = window_target {
+                let routed = match &event {
+                    InputEvent::MouseMove { x, y } => {
+                        *last_window_cursor = Some((*x, *y));
+                        if let Err(err) =
+                            post_window_mouse(hwnd, WindowMouseEvent::Move, *x, *y, width, height)
+                        {
+                            tracing::debug!(%err, "窗口鼠标移动投递失败");
+                        }
+                        true
+                    }
+                    InputEvent::MouseButton { button, down } => {
+                        let (x, y) = (*last_window_cursor).unwrap_or((0.5, 0.5));
+                        let mapped = match (button, down) {
+                            (1, true) => Some(WindowMouseEvent::LeftDown),
+                            (1, false) => Some(WindowMouseEvent::LeftUp),
+                            (2, true) => Some(WindowMouseEvent::MiddleDown),
+                            (2, false) => Some(WindowMouseEvent::MiddleUp),
+                            (3, true) => Some(WindowMouseEvent::RightDown),
+                            (3, false) => Some(WindowMouseEvent::RightUp),
+                            _ => None,
+                        };
+                        if let Some(mapped) = mapped {
+                            if let Err(err) = post_window_mouse(hwnd, mapped, x, y, width, height) {
+                                tracing::debug!(%err, "窗口鼠标按键投递失败");
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    InputEvent::Touch { phase, x, y, .. } => {
+                        *last_window_cursor = Some((*x, *y));
+                        let mapped = match phase {
+                            TouchPhase::Down => WindowMouseEvent::LeftDown,
+                            TouchPhase::Move => WindowMouseEvent::Move,
+                            TouchPhase::Up | TouchPhase::Cancel => WindowMouseEvent::LeftUp,
+                        };
+                        if let Err(err) = post_window_mouse(hwnd, mapped, *x, *y, width, height) {
+                            tracing::debug!(%err, "窗口触摸转鼠标投递失败");
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if !routed {
+                    if let Err(err) = input.apply_input(&event) {
+                        tracing::warn!(%err, event = event.kind(), "应用远端输入事件失败");
+                    }
+                }
             } else if let Err(err) = input.apply_input(&event) {
                 tracing::warn!(%err, event = event.kind(), "应用远端输入事件失败");
             } else {

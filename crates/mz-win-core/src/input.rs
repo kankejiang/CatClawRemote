@@ -21,10 +21,51 @@ use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, GetWindowRect, SetForegroundWindow, ShowWindow, PT_TOUCH,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
-    TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE,
+    GetCursorPos, GetSystemMetrics, GetWindowRect, PostMessageW, SetForegroundWindow, ShowWindow,
+    PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_RESTORE, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
 };
+
+#[derive(Clone, Copy, Debug)]
+pub enum WindowMouseEvent {
+    Move,
+    LeftDown,
+    LeftUp,
+    MiddleDown,
+    MiddleUp,
+    RightDown,
+    RightUp,
+}
+
+/// 直接把鼠标消息投递到目标窗口（绕过前台窗口与 z-order，用于远程应用窗口捕获）。
+pub fn post_window_mouse(
+    hwnd: isize,
+    event: WindowMouseEvent,
+    x: f64,
+    y: f64,
+    width: u16,
+    height: u16,
+) -> Result<()> {
+    let px = (x.clamp(0.0, 1.0) * width.saturating_sub(1).max(1) as f64) as i32;
+    let py = (y.clamp(0.0, 1.0) * height.saturating_sub(1).max(1) as f64) as i32;
+    let (message, wparam) = match event {
+        WindowMouseEvent::Move => (WM_MOUSEMOVE, 0usize),
+        WindowMouseEvent::LeftDown => (WM_LBUTTONDOWN, 1usize),
+        WindowMouseEvent::LeftUp => (WM_LBUTTONUP, 0usize),
+        WindowMouseEvent::MiddleDown => (WM_MBUTTONDOWN, 0x10usize),
+        WindowMouseEvent::MiddleUp => (WM_MBUTTONUP, 0usize),
+        WindowMouseEvent::RightDown => (WM_RBUTTONDOWN, 2usize),
+        WindowMouseEvent::RightUp => (WM_RBUTTONUP, 0usize),
+    };
+    let lparam = ((py as isize & 0xffff) << 16) | (px as isize & 0xffff);
+    let ok = unsafe { PostMessageW(hwnd as *mut core::ffi::c_void, message, wparam, lparam) };
+    if ok == 0 {
+        bail!("向远程应用窗口投递鼠标消息失败");
+    }
+    Ok(())
+}
 
 const VK_F1: u16 = 0x70;
 const VK_F13: u16 = 0x7c;
