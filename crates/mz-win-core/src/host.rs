@@ -1389,7 +1389,67 @@ async fn handle_session(
                         }
                         let started = StdInstant::now();
                         sync_window_geometry(screen, input, &mut last_window_rect);
-                        let full = screen.capture().context("捕获 Windows 屏幕失败")?;
+                        let capture = if screen.window_alive() {
+                            screen.capture()
+                        } else {
+                            Err(anyhow::anyhow!("远程应用窗口已关闭"))
+                        };
+                        let full = match capture {
+                            Ok(frame) => frame,
+                            Err(err) if screen.window_hwnd().is_some() => {
+                                tracing::warn!(
+                                    %err,
+                                    "远程应用窗口已失效，回退到完整桌面"
+                                );
+                                screen.switch_monitor(&MonitorSelector::Primary)?;
+                                input.switch_monitor(&MonitorSelector::Primary)?;
+                                screen_size = screen.size();
+                                let (width, height) = screen_size;
+                                let hello = ControlMessage::Hello { width, height }.to_json()?;
+                                dc.send_text(&hello)
+                                    .await
+                                    .context("发送回退桌面后的 hello 失败")?;
+                                let _ = send_monitor_list(&dc, screen).await;
+                                match send_window_list(&dc, -1).await {
+                                    Ok(targets) => window_targets = targets,
+                                    Err(err) => {
+                                        tracing::debug!(%err, "回退桌面后刷新窗口列表失败")
+                                    }
+                                }
+                                current_window = -1;
+                                last_window_rect = None;
+                                last_window_cursor = None;
+                                frame_dedupe.reset();
+                                force_next_frame = true;
+                                next_frame_at = Instant::now();
+                                if let Some((encoder, sender)) = h264.take() {
+                                    drop(encoder);
+                                    let (vw, vh) = video_dimensions(
+                                        screen_size.0,
+                                        screen_size.1,
+                                        tuning.max_width,
+                                    );
+                                    let bitrate = video_bitrate(&tuning);
+                                    if let Ok(new_encoder) = H264Encoder::new_with_preference(
+                                        vw,
+                                        vh,
+                                        tuning.fps as u32,
+                                        bitrate,
+                                        !options.software_encoder,
+                                    ) {
+                                        adaptive = AdaptiveBitrate::new(bitrate);
+                                        let stats = sender.bandwidth_stats();
+                                        seen_gcc_updates = stats.estimate_updates;
+                                        seen_rr_reports = stats.rr_reports;
+                                        h264 = Some((new_encoder, sender));
+                                    }
+                                }
+                                continue;
+                            }
+                            Err(err) => {
+                                return Err(err).context("捕获 Windows 屏幕失败");
+                            }
+                        };
                         if !force_frame && !frame_dedupe.is_new(&full) {
                             skipped_static_frames += 1;
                             if skipped_static_frames == 1 {
