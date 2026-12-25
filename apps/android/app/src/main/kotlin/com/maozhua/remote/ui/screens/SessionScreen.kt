@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -677,13 +678,23 @@ private fun RemoteVideoSurface(
         },
         update = { renderer ->
             if (attachedTrack !== track) {
-                attachedTrack?.removeSink(renderer)
-                track.addSink(renderer)
-                attachedTrack = track
+                try {
+                    attachedTrack?.removeSink(renderer)
+                    track.addSink(renderer)
+                    attachedTrack = track
+                } catch (err: IllegalStateException) {
+                    // 会话重建时 Compose 可能拿到已被 WebRTC 释放的旧 VideoTrack。
+                    Log.w("MzRemote", "视频轨已释放，跳过绑定", err)
+                    attachedTrack = null
+                }
             }
         },
         onRelease = { renderer ->
-            attachedTrack?.removeSink(renderer)
+            try {
+                attachedTrack?.removeSink(renderer)
+            } catch (err: IllegalStateException) {
+                Log.w("MzRemote", "视频轨已释放，跳过解绑", err)
+            }
             attachedTrack = null
             renderer.release()
         },

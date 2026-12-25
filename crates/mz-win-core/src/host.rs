@@ -78,6 +78,8 @@ pub struct WindowsHostOptions {
     pub audio: bool,
     /// 诊断用：用 440Hz 测试音替代 WASAPI loopback（需同时开启 `audio`）。
     pub audio_test_tone: bool,
+    /// 强制使用软件 H.264 编码器（跳过硬件 MFT，默认 `false`）。
+    pub software_encoder: bool,
 }
 
 impl std::fmt::Debug for WindowsHostOptions {
@@ -100,6 +102,7 @@ impl std::fmt::Debug for WindowsHostOptions {
             .field("file_confirm", &self.file_confirm)
             .field("audio", &self.audio)
             .field("audio_test_tone", &self.audio_test_tone)
+            .field("software_encoder", &self.software_encoder)
             .finish()
     }
 }
@@ -124,6 +127,7 @@ impl Default for WindowsHostOptions {
             file_confirm: true,
             audio: false,
             audio_test_tone: false,
+            software_encoder: false,
         }
     }
 }
@@ -420,10 +424,7 @@ async fn send_terminal_message(dc: &Arc<dyn DataChannel>, message: ControlMessag
     }
 }
 
-async fn send_monitor_list(
-    dc: &Arc<dyn DataChannel>,
-    screen: &mut WindowsScreen,
-) -> Result<()> {
+async fn send_monitor_list(dc: &Arc<dyn DataChannel>, screen: &mut WindowsScreen) -> Result<()> {
     let monitors = enumerate_monitors()?
         .into_iter()
         .map(|monitor| MonitorDescription {
@@ -606,7 +607,13 @@ async fn handle_session(
         video_sender.and_then(|sender| {
             let (vw, vh) = video_dimensions(screen_size.0, screen_size.1, tuning.max_width);
             let bitrate = video_bitrate(&tuning);
-            match H264Encoder::new(vw, vh, tuning.fps as u32, bitrate) {
+            match H264Encoder::new_with_preference(
+                vw,
+                vh,
+                tuning.fps as u32,
+                bitrate,
+                !options.software_encoder,
+            ) {
                 Ok(encoder) => {
                     tracing::info!(
                         width = vw,
@@ -801,7 +808,13 @@ async fn handle_session(
                                     let (vw, vh) =
                                         video_dimensions(screen_size.0, screen_size.1, tuning.max_width);
                                     let bitrate = video_bitrate(&tuning);
-                                    match H264Encoder::new(vw, vh, tuning.fps as u32, bitrate) {
+                                    match H264Encoder::new_with_preference(
+                                        vw,
+                                        vh,
+                                        tuning.fps as u32,
+                                        bitrate,
+                                        !options.software_encoder,
+                                    ) {
                                         Ok(new_encoder) => {
                                             tracing::info!(
                                                 width = vw,
@@ -942,11 +955,12 @@ async fn handle_session(
                                                     tuning.max_width,
                                                 );
                                                 let bitrate = video_bitrate(&tuning);
-                                                match H264Encoder::new(
+                                                match H264Encoder::new_with_preference(
                                                     vw,
                                                     vh,
                                                     tuning.fps as u32,
                                                     bitrate,
+                                                    !options.software_encoder,
                                                 ) {
                                                     Ok(new_encoder) => {
                                                         adaptive = AdaptiveBitrate::new(bitrate);

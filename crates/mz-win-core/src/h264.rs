@@ -235,6 +235,17 @@ pub struct H264Encoder {
 impl H264Encoder {
     /// 创建固定尺寸的 H.264 编码器；`width`/`height` 需为 16 的倍数。
     pub fn new(width: u16, height: u16, fps: u32, bitrate: u32) -> Result<Self> {
+        Self::new_with_preference(width, height, fps, bitrate, true)
+    }
+
+    /// `allow_hardware=false` 时跳过硬件 MFT，直接使用软件编码器（便于排查驱动/兼容性问题）。
+    pub fn new_with_preference(
+        width: u16,
+        height: u16,
+        fps: u32,
+        bitrate: u32,
+        allow_hardware: bool,
+    ) -> Result<Self> {
         if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
             bail!("H.264 编码尺寸需为 16 的正整数倍: {width}x{height}");
         }
@@ -255,6 +266,7 @@ impl H264Encoder {
                     height,
                     fps,
                     bitrate,
+                    allow_hardware,
                     worker_flag,
                     worker_bitrate,
                     rx,
@@ -346,6 +358,7 @@ fn encoder_worker(
     height: u16,
     fps: u32,
     bitrate: u32,
+    allow_hardware: bool,
     force_keyframe: Arc<AtomicBool>,
     target_bitrate: Arc<AtomicU32>,
     rx: mpsc::Receiver<EncodeRequest>,
@@ -360,7 +373,14 @@ fn encoder_worker(
             MFStartup(MF_VERSION, MFSTARTUP_LITE).context("MFStartup 失败")?;
             mf_started = true;
         }
-        MfEncoder::new(width as u32, height as u32, fps, bitrate, force_keyframe)
+        MfEncoder::new(
+            width as u32,
+            height as u32,
+            fps,
+            bitrate,
+            force_keyframe,
+            allow_hardware,
+        )
     };
     let mut encoder = match setup() {
         Ok(encoder) => {
@@ -441,20 +461,24 @@ impl MfEncoder {
         fps: u32,
         bitrate: u32,
         force_keyframe: Arc<AtomicBool>,
+        allow_hardware: bool,
     ) -> Result<Self> {
         // 硬件编码 MFT 优先（含异步 MFT，激活后需解锁）；硬件不可用或初始化失败时回退软件 MFT。
-        let passes: [(&str, MFT_ENUM_FLAG); 2] = [
-            (
-                "hardware",
-                MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            ),
-            (
-                "software",
-                MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            ),
-        ];
+        let hardware_pass: (&str, MFT_ENUM_FLAG) = (
+            "hardware",
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+        );
+        let software_pass: (&str, MFT_ENUM_FLAG) = (
+            "software",
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        );
+        let passes: &[(&str, MFT_ENUM_FLAG)] = if allow_hardware {
+            &[hardware_pass, software_pass]
+        } else {
+            &[software_pass]
+        };
         let mut failures: Vec<String> = Vec::new();
-        for (pass, flags) in passes {
+        for &(pass, flags) in passes {
             let candidates = match enumerate_encoder_mfts(flags) {
                 Ok(candidates) => candidates,
                 Err(err) => {
