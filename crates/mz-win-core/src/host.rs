@@ -861,7 +861,7 @@ async fn handle_session(
                                     (hwnd, width as u16, height as u16)
                                 })
                             });
-                            let reply = handle_control_message(
+                            let reply = handle_control_message_routed(
                                 input,
                                 message,
                                 watch_only,
@@ -1716,7 +1716,7 @@ async fn run_audio_test_tone(sender: AudioSampleSender, mut cancel_rx: watch::Re
 }
 
 /// 处理来自主控端的一条消息；收到新的 `frame_ack` 时返回 `true`。
-fn handle_control_message(
+fn handle_control_message_routed(
     input: &WindowsInput,
     message: RTCDataChannelMessage,
     watch_only: bool,
@@ -1884,6 +1884,29 @@ fn handle_control_message(
 mod tests {
     use super::*;
     use mz_core::stream::InputEvent;
+
+    fn handle_control_message(
+        input: &WindowsInput,
+        message: RTCDataChannelMessage,
+        watch_only: bool,
+        awaiting_ack: &mut Option<(u32, Instant)>,
+        last_sent_seq: u32,
+        last_acked_seq: &mut u32,
+        tuning: &mut SessionTuning,
+    ) -> HostMessageReply {
+        let mut last_window_cursor = None;
+        handle_control_message_routed(
+            input,
+            message,
+            watch_only,
+            awaiting_ack,
+            last_sent_seq,
+            last_acked_seq,
+            tuning,
+            None,
+            &mut last_window_cursor,
+        )
+    }
 
     #[test]
     fn default_options_are_windows_and_lan_friendly() {
