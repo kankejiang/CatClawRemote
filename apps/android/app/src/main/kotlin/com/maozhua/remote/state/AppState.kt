@@ -22,6 +22,7 @@ import com.maozhua.remote.net.PairingStore
 import com.maozhua.remote.net.RecentConnection
 import com.maozhua.remote.net.RecentConnectionStore
 import com.maozhua.remote.net.RemoteSession
+import com.maozhua.remote.net.RemoteMonitor
 import com.maozhua.remote.SessionKeepAliveService
 import com.maozhua.remote.net.SharedPreferencesPairingStore
 import com.maozhua.remote.net.SharedPreferencesRecentConnectionStore
@@ -204,6 +205,9 @@ class AppState(
     var fileStatus by mutableStateOf("")
     var fileSending by mutableStateOf(false)
     var fileError by mutableStateOf<String?>(null)
+    var monitors by mutableStateOf<List<RemoteMonitor>>(emptyList())
+    var currentMonitor by mutableStateOf(0)
+    var monitorPanelVisible by mutableStateOf(false)
     private var pendingFileUri: Uri? = null
     private var pendingFileId: String? = null
     @Volatile private var fileCancelRequested = false
@@ -522,6 +526,9 @@ class AppState(
                 pendingFileUri = null
                 pendingFileId = null
                 fileCancelRequested = false
+                monitors = emptyList()
+                currentMonitor = 0
+                monitorPanelVisible = false
                 keyboardVisible = false
                 screen = MzScreen.Session
                 applyStreamConfig()
@@ -640,6 +647,23 @@ class AppState(
                     fileError = reason?.let(::translateFileReason) ?: "未知错误"
                     fileStatus = "发送失败：${fileError}"
                 }
+            }
+
+            override fun onRemoteSizeChanged(width: Int, height: Int) {
+                if (session !== created) return
+                remoteWidth = width.takeIf { it > 0 } ?: remoteWidth
+                remoteHeight = height.takeIf { it > 0 } ?: remoteHeight
+                cursorX = 0.5f
+                cursorY = 0.5f
+                zoom = 1f
+                panX = 0f
+                panY = 0f
+            }
+
+            override fun onMonitorList(monitors: List<RemoteMonitor>, current: Int) {
+                if (session !== created) return
+                this@AppState.monitors = monitors
+                currentMonitor = current
             }
 
             override fun onClosed(reason: String) {
@@ -1208,6 +1232,30 @@ class AppState(
 
     fun closeFilePanel() {
         filePanelVisible = false
+    }
+
+    fun openMonitorPanel() {
+        if (monitors.isEmpty()) {
+            showToast("被控端尚未上报显示器列表")
+            return
+        }
+        monitorPanelVisible = true
+    }
+
+    fun closeMonitorPanel() {
+        monitorPanelVisible = false
+    }
+
+    fun selectMonitor(index: Int) {
+        if (index == currentMonitor) {
+            monitorPanelVisible = false
+            session?.sendSelectMonitor(index)
+            showToast("正在重新初始化当前显示器…")
+            return
+        }
+        session?.sendSelectMonitor(index)
+        monitorPanelVisible = false
+        showToast("正在切换显示器…")
     }
 
     /** 选择文件后：后台计算 SHA-256，再发送 file_offer 等待接收端确认。 */

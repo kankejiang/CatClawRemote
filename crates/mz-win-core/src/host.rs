@@ -4,7 +4,7 @@ use crate::audio::WindowsAudioLoopback;
 use crate::capture::WindowsScreen;
 use crate::clipboard::{read_clipboard_text, write_clipboard_text};
 use crate::cursor::CursorTracker;
-use crate::display::MonitorSelector;
+use crate::display::{enumerate_monitors, MonitorSelector};
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 use crate::input::WindowsInput;
 use crate::privacy::WindowsPrivacyScreen;
@@ -16,7 +16,9 @@ use mz_core::audio::{OpusAudioEncoder, DEFAULT_AUDIO_BITRATE_BPS, OPUS_FRAME_MS}
 use mz_core::identity::DeviceIdentity;
 use mz_core::image::{encode_jpeg, scale_down};
 use mz_core::pairing::PairingStore;
-use mz_core::stream::{encode_frame_chunks, truncate_clipboard, ControlMessage};
+use mz_core::stream::{
+    encode_frame_chunks, truncate_clipboard, ControlMessage, MonitorDescription,
+};
 use mz_core::{Platform, REDACTED_SECRET};
 use mz_lan::frame_flow::{next_frame_deadline, FrameDeduper};
 use mz_lan::{
@@ -266,7 +268,7 @@ impl Drop for WindowsHostHandle {
 async fn serve_loop(
     mut runtime: HostRuntime,
     mut screen: WindowsScreen,
-    input: WindowsInput,
+    mut input: WindowsInput,
     options: WindowsHostOptions,
 ) -> Result<()> {
     let (width, height) = screen.size();
@@ -306,7 +308,8 @@ async fn serve_loop(
         };
         let session_id = session.session_id.clone();
         let result = {
-            let session_task = handle_session(&mut screen, &input, &options, session, &terminal);
+            let session_task =
+                handle_session(&mut screen, &mut input, &options, session, &terminal);
             tokio::pin!(session_task);
             tokio::select! {
                 res = &mut session_task => res,
@@ -383,6 +386,8 @@ struct HostMessageReply {
     terminal_resize: Option<(u16, u16)>,
     /// 主控端要求关闭终端。
     terminal_close: bool,
+    /// 主控端选择的新显示器序号（0 起始）。
+    select_monitor: Option<u8>,
 }
 
 async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
@@ -413,6 +418,33 @@ async fn send_terminal_message(dc: &Arc<dyn DataChannel>, message: ControlMessag
         }
         Err(err) => tracing::warn!(%err, kind, "序列化终端控制消息失败"),
     }
+}
+
+async fn send_monitor_list(
+    dc: &Arc<dyn DataChannel>,
+    screen: &mut WindowsScreen,
+) -> Result<()> {
+    let monitors = enumerate_monitors()?
+        .into_iter()
+        .map(|monitor| MonitorDescription {
+            index: monitor.index.min(u8::MAX as usize) as u8,
+            name: if monitor.friendly_name.trim().is_empty() {
+                monitor.device_name
+            } else {
+                monitor.friendly_name
+            },
+            width: u16::try_from(monitor.width).unwrap_or(0),
+            height: u16::try_from(monitor.height).unwrap_or(0),
+            primary: monitor.primary,
+        })
+        .collect();
+    let message = ControlMessage::MonitorList {
+        monitors,
+        current: screen.monitor().index.min(u8::MAX as usize) as u8,
+    }
+    .to_json()?;
+    dc.send_text(&message).await.context("发送显示器列表失败")?;
+    Ok(())
 }
 
 async fn recv_peer_state(
@@ -479,7 +511,7 @@ async fn sync_local_cursor(
 
 async fn handle_session(
     screen: &mut WindowsScreen,
-    input: &WindowsInput,
+    input: &mut WindowsInput,
     options: &WindowsHostOptions,
     mut session: HostSession,
     terminal: &TerminalManager,
@@ -497,7 +529,7 @@ async fn handle_session(
     let mut seen_gcc_updates: u64 = 0;
     let mut seen_rr_reports: u64 = 0;
     let mut gcc_announced = false;
-    let screen_size = screen.size();
+    let mut screen_size = screen.size();
     let video_sender = match session.video_sender().await {
         Ok(sender) => sender,
         Err(err) => {
@@ -704,6 +736,9 @@ async fn handle_session(
                             let (width, height) = screen.size();
                             let hello = ControlMessage::Hello { width, height }.to_json()?;
                             dc.send_text(&hello).await.context("发送 hello 失败")?;
+                            if let Err(err) = send_monitor_list(&dc, screen).await {
+                                tracing::debug!(%err, "发送显示器列表失败");
+                            }
                             let initial = input.normalized_cursor_position();
                             let (cursor_x, cursor_y) = initial.unwrap_or((0.5, 0.5));
                             let cursor = ControlMessage::Cursor {
@@ -874,6 +909,75 @@ async fn handle_session(
                                     },
                                 )
                                 .await;
+                            }
+                            if let Some(index) = reply.select_monitor {
+                                if privacy_screen.is_some() {
+                                    tracing::warn!(index, "隐私屏开启期间不允许切换显示器");
+                                } else {
+                                    let selector = MonitorSelector::Index(index as usize);
+                                    match screen.switch_monitor(&selector) {
+                                        Ok(()) => {
+                                            if let Err(err) = input.switch_monitor(&selector) {
+                                                tracing::warn!(%err, "切换输入坐标映射失败");
+                                            }
+                                            screen_size = screen.size();
+                                            let (width, height) = screen_size;
+                                            let hello = ControlMessage::Hello { width, height }
+                                                .to_json()?;
+                                            dc.send_text(&hello)
+                                                .await
+                                                .context("发送切换显示器后的 hello 失败")?;
+                                            if let Err(err) = send_monitor_list(&dc, screen).await {
+                                                tracing::debug!(%err, "发送切换后的显示器列表失败");
+                                            }
+                                            cursor_tracker = CursorTracker::new();
+                                            frame_dedupe.reset();
+                                            force_next_frame = true;
+                                            next_frame_at = Instant::now();
+                                            if let Some((encoder, sender)) = h264.take() {
+                                                drop(encoder);
+                                                let (vw, vh) = video_dimensions(
+                                                    screen_size.0,
+                                                    screen_size.1,
+                                                    tuning.max_width,
+                                                );
+                                                let bitrate = video_bitrate(&tuning);
+                                                match H264Encoder::new(
+                                                    vw,
+                                                    vh,
+                                                    tuning.fps as u32,
+                                                    bitrate,
+                                                ) {
+                                                    Ok(new_encoder) => {
+                                                        adaptive = AdaptiveBitrate::new(bitrate);
+                                                        let stats = sender.bandwidth_stats();
+                                                        seen_gcc_updates = stats.estimate_updates;
+                                                        seen_rr_reports = stats.rr_reports;
+                                                        h264 = Some((new_encoder, sender));
+                                                        tracing::info!(
+                                                            index,
+                                                            width = vw,
+                                                            height = vh,
+                                                            "已切换显示器并重建 H.264 编码器"
+                                                        );
+                                                    }
+                                                    Err(err) => {
+                                                        tracing::warn!(%err, "切换显示器后重建编码器失败");
+                                                    }
+                                                }
+                                            } else {
+                                                tracing::info!(index, width, height, "已切换显示器");
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(%err, index, "切换显示器失败");
+                                            if let Err(list_err) = send_monitor_list(&dc, screen).await
+                                            {
+                                                tracing::debug!(%list_err, "回退显示器列表发送失败");
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if let Some(ts) = reply.pong_ts {
                                 let pong = ControlMessage::Pong { ts }.to_json()?;
@@ -1475,6 +1579,9 @@ fn handle_control_message(
         }
         Ok(ControlMessage::TerminalClose) => {
             reply.terminal_close = true;
+        }
+        Ok(ControlMessage::SelectMonitor { index }) => {
+            reply.select_monitor = Some(index);
         }
         Ok(ControlMessage::Clipboard { text }) => {
             if !text.is_empty() && !watch_only {

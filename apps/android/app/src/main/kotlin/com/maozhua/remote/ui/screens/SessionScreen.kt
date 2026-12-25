@@ -641,6 +641,9 @@ fun SessionScreen(state: AppState) {
         if (state.filePanelVisible) {
             FileTransferOverlay(state)
         }
+        if (state.monitorPanelVisible) {
+            MonitorOverlay(state)
+        }
     }
 }
 
@@ -774,6 +777,19 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
                 style = MzType.mono(size = 10, color = MzColors.Muted),
             )
         }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.035f))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(8.dp))
+                .clickable { state.openMonitorPanel() }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
+            Text(
+                "显示器",
+                style = MzType.mono(size = 10, color = MzColors.Muted),
+            )
+        }
         Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
         modKeys.forEach { mod ->
             val active = state.mods.contains(mod)
@@ -813,6 +829,84 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
             danger = true,
             onClick = { state.disconnect() },
         )
+    }
+}
+
+@Composable
+private fun MonitorOverlay(state: AppState) {
+    BackHandler { state.closeMonitorPanel() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xE6000000))
+            .clickable { },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .padding(18.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0A0F18))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(14.dp))
+                .padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "选择被控显示器",
+                    color = Color(0xFFB8F5E4),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.weight(1f))
+                MzTextButton("关闭", onClick = { state.closeMonitorPanel() })
+            }
+            Spacer(Modifier.height(10.dp))
+            state.monitors.forEach { monitor ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (monitor.index == state.currentMonitor) {
+                                MzColors.Accent2.copy(alpha = 0.12f)
+                            } else {
+                                Color.White.copy(alpha = 0.03f)
+                            },
+                        )
+                        .border(
+                            1.dp,
+                            if (monitor.index == state.currentMonitor) {
+                                MzColors.Accent2.copy(alpha = 0.45f)
+                            } else {
+                                MzColors.Line
+                            },
+                            RoundedCornerShape(9.dp),
+                        )
+                        .clickable { state.selectMonitor(monitor.index) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (monitor.primary) "主显示器 · ${monitor.name}" else monitor.name,
+                            color = MzColors.Text,
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "${monitor.width}×${monitor.height}",
+                            style = MzType.mono(size = 10, color = MzColors.Muted),
+                        )
+                    }
+                    if (monitor.index == state.currentMonitor) {
+                        Text("当前", color = MzColors.Accent2, fontSize = 10.sp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 }
 

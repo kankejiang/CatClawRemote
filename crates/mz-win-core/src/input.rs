@@ -93,6 +93,13 @@ impl WindowsInput {
         })
     }
 
+    /// 热切换输入坐标映射到另一块显示器。
+    pub fn switch_monitor(&mut self, selector: &MonitorSelector) -> Result<()> {
+        let monitor = resolve_monitor(selector)?;
+        *self = Self::new_for_monitor(&monitor)?;
+        Ok(())
+    }
+
     /// 应用一条来自主控端的输入事件（坐标归一化到目标显示器 0..=1）。
     pub fn apply_input(&self, event: &InputEvent) -> Result<()> {
         match *event {

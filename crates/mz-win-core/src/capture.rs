@@ -129,6 +129,13 @@ impl WindowsScreen {
         }
     }
 
+    /// 热切换到另一块显示器：重建捕获后端并更新尺寸/显示器信息。
+    pub fn switch_monitor(&mut self, selector: &MonitorSelector) -> Result<()> {
+        let replacement = Self::new_for_monitor(selector)?;
+        *self = replacement;
+        Ok(())
+    }
+
     /// 本地光标模式下关闭视频帧内的光标合成（控制端会自己绘制）。
     pub fn set_cursor_composited(&mut self, enabled: bool) {
         match &mut self.backend {

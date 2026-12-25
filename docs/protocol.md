@@ -163,6 +163,8 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | `cursor` | 被控 → 主控 | `{"t":"cursor","x":0.512,"y":0.331,"visible":true}` | 被控显示器内归一化 0–1 的光标位置与可见性；光标隐藏（游戏/触屏）时 `visible=false` |
 | `cursor_shape` | 被控 → 主控 | `{"t":"cursor_shape","width":32,"height":32,"hot_x":1,"hot_y":1,"rgba":"<base64 RGBA>"}` | 光标形状变化时发送；像素按 RGBA 排列，热点相对左上角。主控端缓存形状并在本地叠加绘制 |
 | `watch_only` | 主控 → 被控 | `{"t":"watch_only","enabled":true}` | 仅观看模式；被控端忽略输入事件与剪贴板写入，主控端同时停止发送输入 |
+| `monitor_list` | 被控 → 主控 | `{"t":"monitor_list","monitors":[{"index":0,"name":"Generic PnP Monitor","width":1920,"height":1080,"primary":true}],"current":0}` | 被控端可选显示器列表与当前捕获项 |
+| `select_monitor` | 主控 → 被控 | `{"t":"select_monitor","index":1}` | 切换捕获与输入映射到指定显示器；被控端重建捕获后端与 H.264 编码器 |
 | `terminal_open` | 主控 → 被控 | `{"t":"terminal_open","cols":100,"rows":30}` | 请求打开远程终端（当前 Windows 被控端启动 PowerShell 管道终端） |
 | `terminal_opened` | 被控 → 主控 | `{"t":"terminal_opened","cols":100,"rows":30}` | 终端已启动 |
 | `terminal_input` | 主控 → 被控 | `{"t":"terminal_input","data":"<base64>"}` | 终端输入字节（UTF-8 命令文本或控制字节） |

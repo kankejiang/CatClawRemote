@@ -14,6 +14,16 @@ pub const CHUNK_SIZE: usize = 24_000;
 pub const CHUNK_MAGIC: [u8; 4] = *b"MZ\x01\x01";
 pub const CHUNK_HEADER_LEN: usize = 12;
 
+/// 被控端显示器摘要（`MonitorList`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorDescription {
+    pub index: u8,
+    pub name: String,
+    pub width: u16,
+    pub height: u16,
+    pub primary: bool,
+}
+
 /// 经 DataChannel 文本发送的控制消息。
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -78,6 +88,13 @@ pub enum ControlMessage {
     },
     /// 主控端 → 被控端：关闭终端。
     TerminalClose,
+    /// 被控端 → 主控端：可选显示器列表与当前选中项。
+    MonitorList {
+        monitors: Vec<MonitorDescription>,
+        current: u8,
+    },
+    /// 主控端 → 被控端：切换捕获/控制的显示器。
+    SelectMonitor { index: u8 },
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
@@ -126,6 +143,8 @@ impl ControlMessage {
             ControlMessage::TerminalResize { .. } => "terminal_resize",
             ControlMessage::TerminalExit { .. } => "terminal_exit",
             ControlMessage::TerminalClose => "terminal_close",
+            ControlMessage::MonitorList { .. } => "monitor_list",
+            ControlMessage::SelectMonitor { .. } => "select_monitor",
             ControlMessage::Clipboard { .. } => "clipboard",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
@@ -234,6 +253,15 @@ impl fmt::Debug for ControlMessage {
                 .field("error", error)
                 .finish(),
             ControlMessage::TerminalClose => f.debug_struct("TerminalClose").finish(),
+            ControlMessage::MonitorList { monitors, current } => f
+                .debug_struct("MonitorList")
+                .field("monitors", monitors)
+                .field("current", current)
+                .finish(),
+            ControlMessage::SelectMonitor { index } => f
+                .debug_struct("SelectMonitor")
+                .field("index", index)
+                .finish(),
             ControlMessage::Clipboard { text } => f
                 .debug_struct("Clipboard")
                 .field("chars", &text.chars().count())
@@ -521,6 +549,17 @@ mod tests {
                 error: None,
             },
             ControlMessage::TerminalClose,
+            ControlMessage::MonitorList {
+                monitors: vec![MonitorDescription {
+                    index: 0,
+                    name: "\\\\.\\DISPLAY1".to_string(),
+                    width: 1920,
+                    height: 1080,
+                    primary: true,
+                }],
+                current: 0,
+            },
+            ControlMessage::SelectMonitor { index: 1 },
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
             },

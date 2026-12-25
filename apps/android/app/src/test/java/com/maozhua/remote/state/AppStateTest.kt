@@ -3,6 +3,7 @@ package com.maozhua.remote.state
 import com.maozhua.remote.net.InMemoryPairingStore
 import com.maozhua.remote.net.InMemoryRecentConnectionStore
 import com.maozhua.remote.net.PairedHost
+import com.maozhua.remote.net.RemoteMonitor
 import com.maozhua.remote.net.RecentConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -329,5 +330,14 @@ class AppStateTest {
 
         val scroll = AppState().apply { scrollSensitivity = 1.5f }
         assertEquals(15f, scroll.scrollStepPx(10f), 0.0001f)
+    }
+
+    @Test
+    fun monitorSelection_closesPanel() {
+        val state = AppState()
+        state.monitors = listOf(RemoteMonitor(0, "DISPLAY1", 1920, 1080, true))
+        state.monitorPanelVisible = true
+        state.selectMonitor(0)
+        assertFalse(state.monitorPanelVisible)
     }
 }

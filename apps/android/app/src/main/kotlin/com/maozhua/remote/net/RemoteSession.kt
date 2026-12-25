@@ -39,6 +39,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class RemoteMonitor(
+    val index: Int,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val primary: Boolean,
+)
+
 /** 将 `connect_failed.reason` / `session_end.reason` 转为面向用户的中文提示。 */
 internal fun translateConnectionFailureReason(reason: String): String = when (reason) {
     "bad_password" -> "连接码错误"
@@ -89,6 +97,8 @@ class RemoteSession(
         fun onFileAccepted(id: String, offset: Long) {}
         fun onFileRejected(id: String, reason: String) {}
         fun onFileResult(id: String, ok: Boolean, reason: String?) {}
+        fun onRemoteSizeChanged(width: Int, height: Int) {}
+        fun onMonitorList(monitors: List<RemoteMonitor>, current: Int) {}
         fun onClosed(reason: String)
         fun onError(message: String)
         /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
@@ -293,6 +303,10 @@ class RemoteSession(
     /** 仅观看模式：true 时被控端也会拒绝输入与剪贴板写入。 */
     fun sendWatchOnly(enabled: Boolean) {
         sendText(JSONObject().put("t", "watch_only").put("enabled", enabled).toString())
+    }
+
+    fun sendSelectMonitor(index: Int) {
+        sendText(JSONObject().put("t", "select_monitor").put("index", index).toString())
     }
 
     fun openTerminal(cols: Int = 100, rows: Int = 30) {
@@ -750,6 +764,12 @@ class RemoteSession(
                     main.post {
                         if (!stopped.get()) listener.onConnected(peerName, remoteWidth, remoteHeight)
                     }
+                } else {
+                    main.post {
+                        if (!stopped.get()) {
+                            listener.onRemoteSizeChanged(remoteWidth, remoteHeight)
+                        }
+                    }
                 }
             }
             "frame" -> {
@@ -871,6 +891,31 @@ class RemoteSession(
                 val reason = json.optString("reason").takeIf { it.isNotEmpty() && it != "null" }
                 main.post {
                     if (!stopped.get() && connected.get()) listener.onFileResult(id, ok, reason)
+                }
+            }
+            "monitor_list" -> {
+                val array = json.optJSONArray("monitors")
+                val monitors = buildList {
+                    if (array != null) {
+                        for (i in 0 until array.length()) {
+                            val item = array.optJSONObject(i) ?: continue
+                            add(
+                                RemoteMonitor(
+                                    index = item.optInt("index"),
+                                    name = item.optString("name"),
+                                    width = item.optInt("width"),
+                                    height = item.optInt("height"),
+                                    primary = item.optBoolean("primary"),
+                                ),
+                            )
+                        }
+                    }
+                }
+                val current = json.optInt("current")
+                main.post {
+                    if (!stopped.get() && connected.get()) {
+                        listener.onMonitorList(monitors, current)
+                    }
                 }
             }
         }
