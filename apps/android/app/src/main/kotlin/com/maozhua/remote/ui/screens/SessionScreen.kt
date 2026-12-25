@@ -539,26 +539,56 @@ fun SessionScreen(state: AppState) {
             }
         }
 
-        // 左上角真实画面信息（独立覆盖层，避免点击穿透到远端画面）
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(8.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color(0xFF060A11).copy(alpha = 0.78f))
-                .border(1.dp, MzColors.Line, RoundedCornerShape(7.dp))
-                .clickable { state.cycleQuality() }
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            Text(
-                "${state.deviceName} · ${state.remoteWidth}×${state.remoteHeight} · " +
-                    "${state.fps.toInt()} fps · ${state.bitrateKbps} kbps · " +
-                    "${state.rttMs} ms" +
-                    (if (state.zoom > 1.001f) " · 缩放 ${"%.1f".format(state.zoom)}×" else "") +
-                    (if (state.videoActive) " · H.264 视频" else " · 真实画面") +
-                    "（点此切画质）",
-                style = MzType.mono(size = 9, color = Color(0xFFB8F5E4)),
-            )
+        // 左上角真实画面信息（独立覆盖层，可折叠以露出远端窗口顶部菜单）
+        if (state.hudCollapsed) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF060A11).copy(alpha = 0.78f))
+                    .border(1.dp, MzColors.Line, RoundedCornerShape(7.dp))
+                    .clickable { state.hudCollapsed = false }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    "▾ 状态",
+                    style = MzType.mono(size = 9, color = Color(0xFFB8F5E4)),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF060A11).copy(alpha = 0.78f))
+                    .border(1.dp, MzColors.Line, RoundedCornerShape(7.dp)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clickable { state.cycleQuality() }
+                        .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                ) {
+                    Text(
+                        "${state.deviceName} · ${state.remoteWidth}×${state.remoteHeight} · " +
+                            "${state.fps.toInt()} fps · ${state.bitrateKbps} kbps · " +
+                            "${state.rttMs} ms" +
+                            (if (state.zoom > 1.001f) " · 缩放 ${"%.1f".format(state.zoom)}×" else "") +
+                            (if (state.videoActive) " · H.264 视频" else " · 真实画面") +
+                            "（点此切画质）",
+                        style = MzType.mono(size = 9, color = Color(0xFFB8F5E4)),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clickable { state.hudCollapsed = true }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text("−", style = MzType.mono(size = 11, color = MzColors.Muted))
+                }
+            }
         }
 
         // 顶部手势提示（短暂显示）

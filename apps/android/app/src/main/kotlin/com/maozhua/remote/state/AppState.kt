@@ -192,6 +192,7 @@ class AppState(
     var deviceName by mutableStateOf("")
     var connectingStep by mutableStateOf(0)
     var keyboardVisible by mutableStateOf(false)
+    var hudCollapsed by mutableStateOf(false)
     var dragActive by mutableStateOf(false)
     var inputMode by mutableStateOf(InputMode.Mouse)
     var watchOnly by mutableStateOf(false)
@@ -541,6 +542,7 @@ class AppState(
                 currentWindow = -1
                 windowPanelVisible = false
                 keyboardVisible = false
+                hudCollapsed = false
                 screen = MzScreen.Session
                 applyStreamConfig()
                 startClipboardWatch()

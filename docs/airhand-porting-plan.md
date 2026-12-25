@@ -70,6 +70,7 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 - [x] 窗口级 WGC 捕获（优先 WGC 客户区，失败回退 PrintWindow）
 - [x] 切换远程应用时调用 `BringWindowToTop` + `SetForegroundWindow`（Windows 前台锁/被其他窗口遮挡时仍可能无法点击）
 - [x] 窗口模式鼠标/触摸输入改用 `PostMessage` 直接投递到目标窗口（规避前台遮挡；待继续验证 Chromium 窗口交互）
+- [x] Android HUD 折叠/恢复，避免状态条遮挡远端窗口标题栏与顶部菜单
 - [ ] 远程应用输入的后台激活增强（前台锁、UIPI、管理员窗口遮挡场景）
 - [ ] 多显示器同时多路流与光标归属
 - [ ] Windows 服务安全桌面（锁屏/UAC/登录界面）
