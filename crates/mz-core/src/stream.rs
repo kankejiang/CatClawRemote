@@ -45,6 +45,18 @@ pub enum ControlMessage {
     Ping { ts: u64 },
     /// 被控端 → 主控端：回显 `Ping` 的时间戳。
     Pong { ts: u64 },
+    /// 主控端 → 被控端：是否由主控端本地绘制光标（true 时被控端不把光标合成进视频帧）。
+    CursorMode { local: bool },
+    /// 被控端 → 主控端：光标位置与可见性（归一化到被控显示器）。
+    Cursor { x: f32, y: f32, visible: bool },
+    /// 被控端 → 主控端：光标形状（RGBA 像素按 base64 传输，仅在形状变化时发送）。
+    CursorShape {
+        width: u16,
+        height: u16,
+        hot_x: u16,
+        hot_y: u16,
+        rgba: String,
+    },
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
@@ -82,6 +94,9 @@ impl ControlMessage {
             ControlMessage::Config { .. } => "config",
             ControlMessage::Ping { .. } => "ping",
             ControlMessage::Pong { .. } => "pong",
+            ControlMessage::CursorMode { .. } => "cursor_mode",
+            ControlMessage::Cursor { .. } => "cursor",
+            ControlMessage::CursorShape { .. } => "cursor_shape",
             ControlMessage::Clipboard { .. } => "clipboard",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
@@ -134,6 +149,29 @@ impl fmt::Debug for ControlMessage {
                 .finish(),
             ControlMessage::Ping { ts } => f.debug_struct("Ping").field("ts", ts).finish(),
             ControlMessage::Pong { ts } => f.debug_struct("Pong").field("ts", ts).finish(),
+            ControlMessage::CursorMode { local } => {
+                f.debug_struct("CursorMode").field("local", local).finish()
+            }
+            ControlMessage::Cursor { x, y, visible } => f
+                .debug_struct("Cursor")
+                .field("x", x)
+                .field("y", y)
+                .field("visible", visible)
+                .finish(),
+            ControlMessage::CursorShape {
+                width,
+                height,
+                hot_x,
+                hot_y,
+                rgba,
+            } => f
+                .debug_struct("CursorShape")
+                .field("width", width)
+                .field("height", height)
+                .field("hot_x", hot_x)
+                .field("hot_y", hot_y)
+                .field("rgba_len", &rgba.len())
+                .finish(),
             ControlMessage::Clipboard { text } => f
                 .debug_struct("Clipboard")
                 .field("chars", &text.chars().count())
@@ -383,6 +421,19 @@ mod tests {
             },
             ControlMessage::Pong {
                 ts: 1_700_000_000_000,
+            },
+            ControlMessage::CursorMode { local: true },
+            ControlMessage::Cursor {
+                x: 0.25,
+                y: 0.75,
+                visible: true,
+            },
+            ControlMessage::CursorShape {
+                width: 2,
+                height: 2,
+                hot_x: 1,
+                hot_y: 0,
+                rgba: "AQIDBA==".to_string(),
             },
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),

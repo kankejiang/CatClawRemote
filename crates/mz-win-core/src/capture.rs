@@ -129,6 +129,14 @@ impl WindowsScreen {
         }
     }
 
+    /// 本地光标模式下关闭视频帧内的光标合成（控制端会自己绘制）。
+    pub fn set_cursor_composited(&mut self, enabled: bool) {
+        match &mut self.backend {
+            CaptureBackend::Wgc(wgc) => wgc.set_cursor_capture(enabled),
+            CaptureBackend::Gdi(gdi) => gdi.draw_cursor = enabled,
+        }
+    }
+
     /// 抓取主屏幕并转换为 RGB24。
     pub fn capture(&mut self) -> Result<RgbImage> {
         match &mut self.backend {
@@ -140,18 +148,23 @@ impl WindowsScreen {
 
 type FrameReply = mpsc::SyncSender<Result<RgbImage>>;
 
+enum WgcRequest {
+    Capture(FrameReply),
+    SetCursorCapture(bool),
+}
+
 /// Windows.Graphics.Capture 捕获控制器：所有 WinRT/D3D11 对象都留在专属线程内创建与释放，
 /// 保证 COM 单元与驱动资源在退出时按序清理。
 struct WgcCapture {
     width: u16,
     height: u16,
-    requests: Option<mpsc::SyncSender<FrameReply>>,
+    requests: Option<mpsc::SyncSender<WgcRequest>>,
     join: Option<JoinHandle<()>>,
 }
 
 impl WgcCapture {
     fn new(monitor: &MonitorInfo) -> Result<Self> {
-        let (request_tx, request_rx) = mpsc::sync_channel::<FrameReply>(1);
+        let (request_tx, request_rx) = mpsc::sync_channel::<WgcRequest>(1);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u16, u16), String>>(1);
         let monitor = monitor.clone();
         let join = std::thread::Builder::new()
@@ -183,8 +196,16 @@ impl WgcCapture {
     fn capture(&mut self) -> Result<RgbImage> {
         let requests = self.requests.as_ref().context("WGC 捕获线程已关闭")?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        requests.send(reply_tx).context("发送 WGC 捕获请求失败")?;
+        requests
+            .send(WgcRequest::Capture(reply_tx))
+            .context("发送 WGC 捕获请求失败")?;
         reply_rx.recv().context("WGC 捕获线程已退出")?
+    }
+
+    fn set_cursor_capture(&self, enabled: bool) {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(WgcRequest::SetCursorCapture(enabled));
+        }
     }
 }
 
@@ -200,7 +221,7 @@ impl Drop for WgcCapture {
 
 fn wgc_worker(
     monitor: &MonitorInfo,
-    requests: mpsc::Receiver<FrameReply>,
+    requests: mpsc::Receiver<WgcRequest>,
     ready: mpsc::SyncSender<Result<(u16, u16), String>>,
 ) {
     let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
@@ -221,10 +242,17 @@ fn wgc_worker(
         }
         return;
     }
-    while let Ok(reply) = requests.recv() {
-        let result = worker.capture();
-        if reply.send(result).is_err() {
-            tracing::debug!("WGC 捕获结果无人接收");
+    while let Ok(request) = requests.recv() {
+        match request {
+            WgcRequest::Capture(reply) => {
+                let result = worker.capture();
+                if reply.send(result).is_err() {
+                    tracing::debug!("WGC 捕获结果无人接收");
+                }
+            }
+            WgcRequest::SetCursorCapture(enabled) => {
+                worker.set_cursor_capture(enabled);
+            }
         }
     }
     drop(worker);
@@ -443,6 +471,12 @@ impl WgcWorker {
         result
     }
 
+    fn set_cursor_capture(&self, enabled: bool) {
+        if let Err(err) = self.session.SetIsCursorCaptureEnabled(enabled) {
+            tracing::debug!(%err, enabled, "切换 WGC 光标捕获失败");
+        }
+    }
+
     fn capture(&mut self) -> Result<RgbImage> {
         let mut frame = self.take_frame();
         if frame.is_none() && self.last_rgb.is_none() {
@@ -575,6 +609,7 @@ struct GdiCapture {
     old_obj: HGDIOBJ,
     bgra: Vec<u8>,
     bmi: BITMAPINFO,
+    draw_cursor: bool,
 }
 
 impl GdiCapture {
@@ -630,6 +665,7 @@ impl GdiCapture {
             old_obj,
             bgra: vec![0u8; width as usize * height as usize * 4],
             bmi,
+            draw_cursor: true,
         })
     }
 
@@ -657,7 +693,9 @@ impl GdiCapture {
             }
             // BitBlt 不包含硬件光标；把 Windows 当前光标（真实箭头/形状）合成到捕获位图上。
             // WGC 路径已通过 SetIsCursorCaptureEnabled(true) 让系统捕获光标。
-            draw_cursor_into_dc(self.mem_dc, self.origin_x, self.origin_y, width, height);
+            if self.draw_cursor {
+                draw_cursor_into_dc(self.mem_dc, self.origin_x, self.origin_y, width, height);
+            }
             // GetDIBits 要求位图未选入设备上下文。
             SelectObject(self.mem_dc, self.old_obj);
             let lines = GetDIBits(

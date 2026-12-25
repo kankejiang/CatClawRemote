@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 bytes = "1"
 mz-core.workspace = true
 mz-lan = { version = "0.1.0", path = "../mz-lan" }

@@ -1835,6 +1835,7 @@ name = "mz-win-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bytes",
  "mz-core",
  "mz-lan",

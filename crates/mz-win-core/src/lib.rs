@@ -30,6 +30,8 @@ mod capture;
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
+mod cursor;
+#[cfg(windows)]
 mod display;
 #[cfg(windows)]
 mod h264;
@@ -48,6 +50,8 @@ pub use audio::{AudioStreamFormat, WindowsAudioLoopback};
 pub use capture::WindowsScreen;
 #[cfg(windows)]
 pub use clipboard::{read_clipboard_text, write_clipboard_text};
+#[cfg(windows)]
+pub use cursor::{CursorShape, CursorTracker, CursorUpdate};
 #[cfg(windows)]
 pub use display::{
     ensure_process_dpi_awareness, enumerate_monitors, format_monitor_list, resolve_monitor,

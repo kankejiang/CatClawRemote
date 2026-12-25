@@ -224,6 +224,11 @@ impl WindowsInput {
     /// 当前系统光标在目标显示器内的归一化位置；光标不在本显示器范围时返回 None。
     pub fn normalized_cursor_position(&self) -> Option<(f64, f64)> {
         let (x, y) = Self::cursor_position().ok()?;
+        self.normalized_screen_point(x, y)
+    }
+
+    /// 把屏幕物理像素坐标映射为目标显示器内的归一化位置。
+    pub fn normalized_screen_point(&self, x: i32, y: i32) -> Option<(f64, f64)> {
         if x < self.left
             || y < self.top
             || x >= self.left + self.width

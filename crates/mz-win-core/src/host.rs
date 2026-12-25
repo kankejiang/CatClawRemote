@@ -3,11 +3,13 @@
 use crate::audio::WindowsAudioLoopback;
 use crate::capture::WindowsScreen;
 use crate::clipboard::{read_clipboard_text, write_clipboard_text};
+use crate::cursor::CursorTracker;
 use crate::display::MonitorSelector;
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 use crate::input::WindowsInput;
 use crate::privacy::WindowsPrivacyScreen;
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use bytes::BytesMut;
 use mz_core::audio::{OpusAudioEncoder, DEFAULT_AUDIO_BITRATE_BPS, OPUS_FRAME_MS};
 use mz_core::identity::DeviceIdentity;
@@ -360,6 +362,8 @@ struct HostMessageReply {
     remote_clipboard: Option<String>,
     /// 文件传输控制消息（交由 `FileReceiver` 处理或回绝）。
     file_control: Option<ControlMessage>,
+    /// 主控端要求切换本地光标绘制。
+    local_cursor: Option<bool>,
 }
 
 async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
@@ -394,6 +398,52 @@ fn video_bitrate(tuning: &SessionTuning) -> u32 {
     (tuning.quality as u32)
         .saturating_mul(40_000)
         .clamp(600_000, 6_000_000)
+}
+
+/// 本地光标模式：把光标位置/形状变化发给主控端。没有变化时几乎不产生流量。
+async fn sync_local_cursor(
+    dc: &Arc<dyn DataChannel>,
+    input: &WindowsInput,
+    tracker: &mut CursorTracker,
+    force: bool,
+) {
+    let update = tracker.poll();
+    if force || update.position_changed || update.visibility_changed {
+        let normalized = input.normalized_screen_point(update.x, update.y);
+        let (x, y) = normalized.unwrap_or((0.5, 0.5));
+        let message = ControlMessage::Cursor {
+            x: x as f32,
+            y: y as f32,
+            visible: update.visible && normalized.is_some(),
+        };
+        match message.to_json() {
+            Ok(json) => {
+                if let Err(err) = dc.send_text(&json).await {
+                    tracing::debug!(%err, "发送本地光标位置失败");
+                }
+            }
+            Err(err) => tracing::debug!(%err, "序列化本地光标位置失败"),
+        }
+    }
+    if force || update.shape_changed {
+        if let Some(shape) = update.shape.as_ref() {
+            let message = ControlMessage::CursorShape {
+                width: shape.width,
+                height: shape.height,
+                hot_x: shape.hot_x,
+                hot_y: shape.hot_y,
+                rgba: base64::engine::general_purpose::STANDARD.encode(&shape.rgba),
+            };
+            match message.to_json() {
+                Ok(json) => {
+                    if let Err(err) = dc.send_text(&json).await {
+                        tracing::debug!(%err, "发送本地光标形状失败");
+                    }
+                }
+                Err(err) => tracing::debug!(%err, "序列化本地光标形状失败"),
+            }
+        }
+    }
 }
 
 async fn handle_session(
@@ -523,6 +573,9 @@ async fn handle_session(
     // 收到关键帧请求或重建编码器后，下一帧即使画面未变化也必须发送。
     let mut force_next_frame = false;
     let mut skipped_static_frames: u64 = 0;
+    // 主控端可以在会话中要求本地绘制光标：被控端停止把光标合进视频，改发形状/位置。
+    let mut local_cursor = false;
+    let mut cursor_tracker = CursorTracker::new();
 
     let mut opened = false;
     let mut seq: u32 = 0;
@@ -589,16 +642,16 @@ async fn handle_session(
                         let (width, height) = screen.size();
                         let hello = ControlMessage::Hello { width, height }.to_json()?;
                         dc.send_text(&hello).await.context("发送 hello 失败")?;
-                        if let Some((cursor_x, cursor_y)) = input.normalized_cursor_position() {
-                            let cursor = serde_json::json!({
-                                "t": "cursor",
-                                "x": cursor_x,
-                                "y": cursor_y,
-                            })
-                            .to_string();
-                            if let Err(err) = dc.send_text(&cursor).await {
-                                tracing::debug!(%err, "发送初始光标位置失败");
-                            }
+                        let initial = input.normalized_cursor_position();
+                        let (cursor_x, cursor_y) = initial.unwrap_or((0.5, 0.5));
+                        let cursor = ControlMessage::Cursor {
+                            x: cursor_x as f32,
+                            y: cursor_y as f32,
+                            visible: initial.is_some(),
+                        }
+                        .to_json()?;
+                        if let Err(err) = dc.send_text(&cursor).await {
+                            tracing::debug!(%err, "发送初始光标位置失败");
                         }
                         if options.audio && audio_task.is_none() {
                             if let Some(sender) = audio_sender.clone() {
@@ -673,6 +726,18 @@ async fn handle_session(
                                     }
                                 }
                             }
+                        }
+                        if let Some(enable_local) = reply.local_cursor {
+                            local_cursor = enable_local;
+                            screen.set_cursor_composited(!enable_local);
+                            if enable_local {
+                                // 主动发一次完整快照，控制端不用等下一帧。
+                                sync_local_cursor(&dc, input, &mut cursor_tracker, true).await;
+                            }
+                            tracing::info!(
+                                local = enable_local,
+                                "主控端切换本地光标模式"
+                            );
                         }
                         if let Some(ts) = reply.pong_ts {
                             let pong = ControlMessage::Pong { ts }.to_json()?;
@@ -813,6 +878,9 @@ async fn handle_session(
                 next_frame_at = next_frame_deadline(next_frame_at, frame_interval, Instant::now());
                 if !opened {
                     continue;
+                }
+                if local_cursor {
+                    sync_local_cursor(&dc, input, &mut cursor_tracker, false).await;
                 }
                 if let Some((encoder, sender)) = h264.as_mut() {
                     // H.264 视频轨：不走 JPEG 的 frame_ack 背压，按帧间隔编码推送。
@@ -1183,6 +1251,9 @@ fn handle_control_message(
         }
         Ok(ControlMessage::Ping { ts }) => {
             reply.pong_ts = Some(ts);
+        }
+        Ok(ControlMessage::CursorMode { local }) => {
+            reply.local_cursor = Some(local);
         }
         Ok(ControlMessage::Clipboard { text }) => {
             if !text.is_empty() {

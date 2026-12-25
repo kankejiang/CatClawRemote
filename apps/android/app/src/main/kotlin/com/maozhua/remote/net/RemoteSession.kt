@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -78,7 +79,9 @@ class RemoteSession(
         fun onRtt(rttMs: Int)
         fun onClipboard(text: String)
         /** 被控端在会话开始时上报的真实 Windows 光标位置（归一化 0–1），供触控板相对移动从当前位置继续。 */
-        fun onCursorPosition(x: Float, y: Float) {}
+        fun onCursorPosition(x: Float, y: Float, visible: Boolean) {}
+        /** 被控端上报的真实光标形状；本地绘制时按热点叠加到画面上。 */
+        fun onCursorShape(bitmap: Bitmap, hotX: Int, hotY: Int) {}
         fun onClosed(reason: String)
         fun onError(message: String)
         /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
@@ -271,6 +274,11 @@ class RemoteSession(
             .put("dx", dx)
             .put("dy", dy)
         sendInput(event)
+    }
+
+    /** 告知被控端由本机绘制光标：被控端将停止把光标合成进视频帧。 */
+    fun sendCursorMode(local: Boolean) {
+        sendText(JSONObject().put("t", "cursor_mode").put("local", local).toString())
     }
 
     /**
@@ -668,10 +676,45 @@ class RemoteSession(
             "cursor" -> {
                 val x = json.optDouble("x", Double.NaN).toFloat()
                 val y = json.optDouble("y", Double.NaN).toFloat()
+                val visible = json.optBoolean("visible", true)
                 if (x.isFinite() && y.isFinite()) {
                     main.post {
                         if (!stopped.get() && connected.get()) {
-                            listener.onCursorPosition(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+                            listener.onCursorPosition(
+                                x.coerceIn(0f, 1f),
+                                y.coerceIn(0f, 1f),
+                                visible,
+                            )
+                        }
+                    }
+                }
+            }
+            "cursor_shape" -> {
+                val width = json.optInt("width")
+                val height = json.optInt("height")
+                val hotX = json.optInt("hot_x")
+                val hotY = json.optInt("hot_y")
+                val raw = json.optString("rgba")
+                if (width in 1..256 && height in 1..256 && raw.isNotEmpty()) {
+                    val bitmap = runCatching {
+                        val rgba = Base64.decode(raw, Base64.DEFAULT)
+                        if (rgba.size < width * height * 4) return@runCatching null
+                        val pixels = IntArray(width * height)
+                        for (i in pixels.indices) {
+                            val o = i * 4
+                            pixels[i] =
+                                ((rgba[o + 3].toInt() and 0xff) shl 24) or
+                                    ((rgba[o].toInt() and 0xff) shl 16) or
+                                    ((rgba[o + 1].toInt() and 0xff) shl 8) or
+                                    (rgba[o + 2].toInt() and 0xff)
+                        }
+                        Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+                    }.getOrNull()
+                    if (bitmap != null) {
+                        main.post {
+                            if (!stopped.get() && connected.get()) {
+                                listener.onCursorShape(bitmap, hotX, hotY)
+                            }
                         }
                     }
                 }

@@ -1,6 +1,7 @@
 package com.maozhua.remote.ui.components
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -16,16 +17,21 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.getValue
@@ -59,6 +65,7 @@ fun RealDesktopView(
     ) {
         val frame = state.remoteFrame
         val drawImage = !overlayOnly && frame != null
+        val cursorImage = remember(state.cursorBitmap) { state.cursorBitmap?.asImageBitmap() }
         if (drawImage || overlayOnly) {
             // 缩放/平移只作用于画面；坐标读数、状态点、HUD 保持固定。
             Box(
@@ -72,13 +79,52 @@ fun RealDesktopView(
                         transformOrigin = TransformOrigin.Center
                     },
             ) {
-                if (drawImage && frame != null) {
-                    Image(
-                        bitmap = frame.asImageBitmap(),
-                        contentDescription = "Windows 远端画面",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit,
-                    )
+                if (!overlayOnly) {
+                    frame?.let { image ->
+                        Image(
+                            bitmap = image.asImageBitmap(),
+                            contentDescription = "Windows 远端画面",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                }
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (!state.cursorVisible) return@Canvas
+                    val x = state.cursorX * size.width
+                    val y = state.cursorY * size.height
+                    if (cursorImage != null) {
+                        val remoteWidth = state.remoteWidth.coerceAtLeast(1)
+                        val targetHeight = (cursorImage.height * size.width / remoteWidth)
+                            .coerceIn(18.dp.toPx(), 44.dp.toPx())
+                        val scale = targetHeight / cursorImage.height
+                        val dstWidth = (cursorImage.width * scale).roundToInt().coerceAtLeast(1)
+                        val dstHeight = (cursorImage.height * scale).roundToInt().coerceAtLeast(1)
+                        drawImage(
+                            image = cursorImage,
+                            dstOffset = IntOffset(
+                                (x - state.cursorHotX * scale).roundToInt(),
+                                (y - state.cursorHotY * scale).roundToInt(),
+                            ),
+                            dstSize = IntSize(dstWidth, dstHeight),
+                            filterQuality = FilterQuality.Low,
+                        )
+                    } else {
+                        // 形状还没到（或读取失败）：先画一个默认箭头，保证触摸板有即时反馈。
+                        val s = 1.15.dp.toPx()
+                        val arrow = Path().apply {
+                            moveTo(x, y)
+                            lineTo(x, y + 17f * s)
+                            lineTo(x + 4.2f * s, y + 13f * s)
+                            lineTo(x + 7f * s, y + 19.5f * s)
+                            lineTo(x + 9.6f * s, y + 18.4f * s)
+                            lineTo(x + 6.9f * s, y + 12.2f * s)
+                            lineTo(x + 12.4f * s, y + 12.2f * s)
+                            close()
+                        }
+                        drawPath(arrow, Color.White)
+                        drawPath(arrow, Color(0xCC000000), style = Stroke(width = 1.2f * s))
+                    }
                 }
             }
         } else {

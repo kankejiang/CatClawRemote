@@ -189,6 +189,10 @@ class AppState(
     val mods = mutableStateListOf<String>()
     var cursorX by mutableStateOf(0.5f)
     var cursorY by mutableStateOf(0.5f)
+    var cursorBitmap by mutableStateOf<Bitmap?>(null)
+    var cursorHotX by mutableStateOf(0)
+    var cursorHotY by mutableStateOf(0)
+    var cursorVisible by mutableStateOf(false)
 
     // 设置
     var quality by mutableStateOf("hd")
@@ -472,10 +476,15 @@ class AppState(
                 this@AppState.remoteHeight = remoteHeight.takeIf { it > 0 } ?: 1080
                 cursorX = 0.5f
                 cursorY = 0.5f
+                cursorBitmap = null
+                cursorHotX = 0
+                cursorHotY = 0
+                cursorVisible = false
                 keyboardVisible = false
                 screen = MzScreen.Session
                 applyStreamConfig()
                 startClipboardWatch()
+                created.sendCursorMode(true)
                 Log.i(TAG, if (recovered) "重连成功 $deviceName" else "已连接 $deviceName")
                 showToast(if (recovered) "已重新连接 $deviceName" else "已连接 $deviceName · 局域网直连")
             }
@@ -512,10 +521,18 @@ class AppState(
                 applyRemoteClipboard(text)
             }
 
-            override fun onCursorPosition(x: Float, y: Float) {
+            override fun onCursorPosition(x: Float, y: Float, visible: Boolean) {
                 if (session !== created) return
                 cursorX = x.coerceIn(0f, 1f)
                 cursorY = y.coerceIn(0f, 1f)
+                cursorVisible = visible
+            }
+
+            override fun onCursorShape(bitmap: Bitmap, hotX: Int, hotY: Int) {
+                if (session !== created) return
+                cursorBitmap = bitmap
+                cursorHotX = hotX
+                cursorHotY = hotY
             }
 
             override fun onClosed(reason: String) {
