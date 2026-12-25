@@ -24,8 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowRect, PostMessageW, SetForegroundWindow, ShowWindow,
     PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     SW_RESTORE, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_RBUTTONUP,
+    WM_ACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +59,12 @@ pub fn post_window_mouse(
         WindowMouseEvent::RightDown => (WM_RBUTTONDOWN, 2usize),
         WindowMouseEvent::RightUp => (WM_RBUTTONUP, 0usize),
     };
+    if matches!(event, WindowMouseEvent::LeftDown) {
+        unsafe {
+            PostMessageW(hwnd as *mut core::ffi::c_void, WM_ACTIVATE, 1, 0);
+            PostMessageW(hwnd as *mut core::ffi::c_void, WM_SETFOCUS, 0, 0);
+        }
+    }
     let lparam = ((py as isize & 0xffff) << 16) | (px as isize & 0xffff);
     let ok = unsafe { PostMessageW(hwnd as *mut core::ffi::c_void, message, wparam, lparam) };
     if ok == 0 {
