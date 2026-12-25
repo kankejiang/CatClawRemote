@@ -41,10 +41,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
+use windows_sys::Win32::System::Threading::AttachThreadInput;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetClientRect, GetCursorInfo, GetIconInfo, GetWindowRect,
-    SetForegroundWindow, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
-    PW_RENDERFULLCONTENT, SW_RESTORE,
+    BringWindowToTop, DrawIconEx, GetClientRect, GetCursorInfo,
+    GetForegroundWindow, GetIconInfo, GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow,
+    SetWindowPos, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HWND_TOP, ICONINFO,
+    PW_RENDERFULLCONTENT, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
 };
 /// 已初始化的屏幕捕获上下文（默认主显示器，可通过 [`WindowsScreen::new_for_monitor`] 选择）。
 ///
@@ -151,8 +153,19 @@ impl WindowsScreen {
     pub fn new_for_window(hwnd: isize) -> Result<Self> {
         ensure_process_dpi_awareness();
         unsafe {
-            ShowWindow(hwnd as *mut core::ffi::c_void, SW_RESTORE);
-            SetForegroundWindow(hwnd as *mut core::ffi::c_void);
+            let window = hwnd as *mut core::ffi::c_void;
+            ShowWindow(window, SW_RESTORE);
+            SetWindowPos(
+                window,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            BringWindowToTop(window);
+            force_foreground(window);
         }
         let monitor =
             resolve_monitor(&MonitorSelector::Primary).context("解析窗口所在显示器失败")?;
@@ -252,6 +265,32 @@ fn window_client_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         rect.right - rect.left,
         rect.bottom - rect.top,
     ))
+}
+
+unsafe fn force_foreground(window: *mut core::ffi::c_void) {
+    let foreground = unsafe { GetForegroundWindow() };
+    let foreground_thread = if foreground.is_null() {
+        0
+    } else {
+        unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) }
+    };
+    let target_thread = unsafe { GetWindowThreadProcessId(window, std::ptr::null_mut()) };
+    let attached = if foreground_thread != 0
+        && target_thread != 0
+        && foreground_thread != target_thread
+    {
+        (unsafe { AttachThreadInput(foreground_thread, target_thread, 1) }) != 0
+    } else {
+        false
+    };
+    unsafe {
+        let _ = SetForegroundWindow(window);
+    }
+    if attached {
+        unsafe {
+            AttachThreadInput(foreground_thread, target_thread, 0);
+        }
+    }
 }
 
 enum WgcRequest {

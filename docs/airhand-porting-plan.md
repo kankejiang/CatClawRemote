@@ -68,6 +68,8 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 - [x] 远程应用窗口捕获 MVP（`window_list` / `select_window`，PrintWindow + 窗口坐标输入映射；记事本窗口实测）
 - [x] 远程应用窗口移动跟踪：每帧检查窗口矩形，变化时同步输入坐标映射
 - [x] 窗口级 WGC 捕获（优先 WGC 客户区，失败回退 PrintWindow）
+- [x] 切换远程应用时调用 `BringWindowToTop` + `SetForegroundWindow`（Windows 前台锁/被其他窗口遮挡时仍可能无法点击）
+- [ ] 远程应用输入的后台激活增强（前台锁、UIPI、管理员窗口遮挡场景）
 - [ ] 多显示器同时多路流与光标归属
 - [ ] Windows 服务安全桌面（锁屏/UAC/登录界面）
 - [ ] 虚拟显示器/不熄屏等平台能力
