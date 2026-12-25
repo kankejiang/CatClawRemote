@@ -25,6 +25,8 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 
 ## P1：Windows 硬件 H.264 编码
 
+- 当前开发机限制：QEMU Standard PC + Microsoft Remote Display Adapter（`DVServerUMD`），没有
+  NVENC / Quick Sync / AMF 物理编码器；硬件 MFT 只能验证枚举/失败回退，无法实测硬件编码性能。
 - [ ] 对照 Airhand `client/src-tauri/src/host/encoder/mf.rs`，修复 Quick Sync/AMF/NVENC MFT 枚举和初始化失败
 - [ ] 校验低延迟、无 B 帧、CBR/缓冲/GOP 参数并补充硬件编码基准
 - [ ] 视情况提供 HEVC/AV1 实验开关（不改变默认 H.264 兼容路径）
