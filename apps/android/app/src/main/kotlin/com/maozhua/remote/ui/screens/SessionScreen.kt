@@ -1133,6 +1133,18 @@ private fun FileTransferOverlay(state: AppState) {
                     "${formatBytes(state.fileSent)} / ${formatBytes(state.fileSize)}",
                     style = MzType.mono(size = 10, color = MzColors.Muted),
                 )
+                if (state.fileSending && state.fileSpeedBps > 0) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        formatBytes(state.fileSpeedBps) + "/s" +
+                            if (state.fileEtaSeconds >= 0) {
+                                " · 剩余 ${state.fileEtaSeconds}s"
+                            } else {
+                                ""
+                            },
+                        style = MzType.mono(size = 9, color = MzColors.Dim),
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 val progress = if (state.fileSize > 0) {
                     (state.fileSent.toDouble() / state.fileSize).toFloat().coerceIn(0f, 1f)

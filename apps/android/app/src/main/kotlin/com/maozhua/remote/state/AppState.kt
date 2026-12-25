@@ -206,6 +206,8 @@ class AppState(
     var fileName by mutableStateOf("")
     var fileSize by mutableStateOf(0L)
     var fileSent by mutableStateOf(0L)
+    var fileSpeedBps by mutableStateOf(0L)
+    var fileEtaSeconds by mutableStateOf(-1L)
     var fileStatus by mutableStateOf("")
     var fileSending by mutableStateOf(false)
     var fileError by mutableStateOf<String?>(null)
@@ -529,6 +531,8 @@ class AppState(
                 fileName = ""
                 fileSize = 0L
                 fileSent = 0L
+                fileSpeedBps = 0L
+                fileEtaSeconds = -1L
                 fileStatus = ""
                 fileSending = false
                 fileError = null
@@ -657,9 +661,13 @@ class AppState(
                 if (ok) {
                     fileError = null
                     fileSent = fileSize
+                    fileSpeedBps = 0L
+                    fileEtaSeconds = -1L
                     fileStatus = "已完成（SHA-256 校验通过）"
                 } else {
                     fileError = reason?.let(::translateFileReason) ?: "未知错误"
+                    fileSpeedBps = 0L
+                    fileEtaSeconds = -1L
                     fileStatus = "发送失败：${fileError}"
                 }
             }
@@ -1345,6 +1353,8 @@ class AppState(
         fileName = ""
         fileSize = 0L
         fileSent = 0L
+        fileSpeedBps = 0L
+        fileEtaSeconds = -1L
         fileSending = true
         fileStatus = "正在读取文件并计算 SHA-256…"
         fileSendThread = Thread {
@@ -1394,6 +1404,8 @@ class AppState(
                     }
                     var seq = (offset / FILE_CHUNK_SIZE).toInt()
                     var sent = offset
+                    val speedStartedAt = System.currentTimeMillis()
+                    val speedStartedSent = sent
                     var lastUpdate = 0L
                     val buffer = ByteArray(FILE_CHUNK_SIZE.toInt())
                     while (!fileCancelRequested) {
@@ -1416,8 +1428,19 @@ class AppState(
                         if (now - lastUpdate > 150) {
                             lastUpdate = now
                             val snapshot = sent
+                            val elapsedMs = (now - speedStartedAt).coerceAtLeast(1)
+                            val speed = (snapshot - speedStartedSent) * 1000 / elapsedMs
+                            val eta = if (speed > 0) {
+                                (total - snapshot).coerceAtLeast(0) / speed
+                            } else {
+                                -1
+                            }
                             mainHandler.post {
-                                if (pendingFileId == id) fileSent = snapshot
+                                if (pendingFileId == id) {
+                                    fileSent = snapshot
+                                    fileSpeedBps = speed
+                                    fileEtaSeconds = eta
+                                }
                             }
                         }
                     }
