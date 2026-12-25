@@ -37,3 +37,11 @@
 - 无真实扬声器听感；音频仅通过 AudioTrack 统计与 WASAPI 帧计数验证。
 - 远程桌面/锁屏切换会改变显示设备（`WinDisc`），WGC 可能回退 GDI 或失败；需要恢复活动控制台会话。
 - `cargo test -p mz-win-core --lib` 在非交互/受限测试进程中会出现 WGC/GDI、服务 ACL、管道终端等环境相关失败；这些用例不代表产品路径回归。
+
+## 最终集成快照（2026-12-26）
+
+- host：`mz-host.exe` 由当前 `main` 构建，启动参数
+  `--auto-accept --file-dir ... --encoder software --keep-awake`
+- Android：debug APK 由当前 `main` 构建并安装，已连接 1024×768 画面
+- Android 单测：47/47
+- host 单测：42 通过、3 个环境相关失败（见上）
