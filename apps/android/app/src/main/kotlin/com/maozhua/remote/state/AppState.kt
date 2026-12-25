@@ -22,6 +22,7 @@ import com.maozhua.remote.net.PairingStore
 import com.maozhua.remote.net.RecentConnection
 import com.maozhua.remote.net.RecentConnectionStore
 import com.maozhua.remote.net.RemoteSession
+import com.maozhua.remote.SessionKeepAliveService
 import com.maozhua.remote.net.SharedPreferencesPairingStore
 import com.maozhua.remote.net.SharedPreferencesRecentConnectionStore
 import com.maozhua.remote.net.SharedPreferencesTofuStore
@@ -207,6 +208,7 @@ class AppState(
     private var pendingFileId: String? = null
     @Volatile private var fileCancelRequested = false
     private var fileSendThread: Thread? = null
+    private var keepAliveStarted = false
     private var touchDown = false
     val mods = mutableStateListOf<String>()
     var cursorX by mutableStateOf(0.5f)
@@ -522,6 +524,7 @@ class AppState(
                 applyStreamConfig()
                 startClipboardWatch()
                 created.sendCursorMode(true)
+                startSessionKeepAlive()
                 Log.i(TAG, if (recovered) "重连成功 $deviceName" else "已连接 $deviceName")
                 showToast(if (recovered) "已重新连接 $deviceName" else "已连接 $deviceName · 局域网直连")
             }
@@ -703,6 +706,7 @@ class AppState(
                 else if (wasConnected) "连接已断开：$reason"
                 else "连接失败：$reason",
             )
+            stopSessionKeepAlive()
             return
         }
         reconnectAttempt += 1
@@ -734,6 +738,7 @@ class AppState(
         shiftOn = false
         reconnecting = false
         reconnectAttempt = 0
+        stopSessionKeepAlive()
         showToast(message)
     }
 
@@ -804,6 +809,19 @@ class AppState(
     fun onAppBackground() {
         session?.setForeground(false)
         stopClipboardWatch()
+    }
+
+    private fun startSessionKeepAlive() {
+        if (keepAliveStarted) return
+        val context = appContext ?: return
+        SessionKeepAliveService.start(context)
+        keepAliveStarted = true
+    }
+
+    private fun stopSessionKeepAlive() {
+        if (!keepAliveStarted) return
+        appContext?.let { SessionKeepAliveService.stop(it) }
+        keepAliveStarted = false
     }
 
     private fun ensureClipboardManager(): ClipboardManager? {
@@ -929,6 +947,7 @@ class AppState(
         cancelReconnect()
         reconnectParams = null
         stopClipboardWatch()
+        stopSessionKeepAlive()
         realConnecting = false
         remoteFrame = null
         videoTrack = null
@@ -960,6 +979,7 @@ class AppState(
         cancelReconnect()
         reconnectParams = null
         stopClipboardWatch()
+        stopSessionKeepAlive()
         realConnecting = false
         remoteFrame = null
         videoTrack = null
@@ -1173,14 +1193,6 @@ class AppState(
 
     fun closeFilePanel() {
         filePanelVisible = false
-    }
-
-    /** 仅调试构建使用：不经过系统文件选择器，直接发送缓存目录中的测试文件。 */
-    fun sendDebugTestFile() {
-        val dir = appContext?.cacheDir ?: return
-        val file = File(dir, "mz-file-test.txt")
-        file.writeText("hello from android file transfer\n", Charsets.UTF_8)
-        sendPickedFile(Uri.fromFile(file))
     }
 
     /** 选择文件后：后台计算 SHA-256，再发送 file_offer 等待接收端确认。 */

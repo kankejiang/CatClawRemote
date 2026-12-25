@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -812,8 +811,6 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
 
 @Composable
 private fun FileTransferOverlay(state: AppState) {
-    val debugBuild =
-        (LocalContext.current.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) state.sendPickedFile(uri)
     }
@@ -893,10 +890,6 @@ private fun FileTransferOverlay(state: AppState) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!state.fileSending) {
                     MzTextButton("选择文件", onClick = { launcher.launch(arrayOf("*/*")) })
-                    if (debugBuild) {
-                        Spacer(Modifier.width(8.dp))
-                        MzTextButton("测试文件", onClick = { state.sendDebugTestFile() })
-                    }
                 } else {
                     MzTextButton("取消发送", onClick = { state.cancelFileSend() })
                 }
