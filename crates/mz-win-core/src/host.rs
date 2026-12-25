@@ -8,7 +8,7 @@ use crate::display::MonitorSelector;
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 use crate::input::WindowsInput;
 use crate::privacy::WindowsPrivacyScreen;
-use crate::terminal::{TerminalEvent, TerminalSession};
+use crate::terminal::TerminalManager;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use bytes::BytesMut;
@@ -282,6 +282,8 @@ async fn serve_loop(
         "Windows 被控端就绪，等待主控连接"
     );
     let initial_video_bitrate = video_bitrate(&SessionTuning::from_options(&options));
+    // 终端跨主控会话保留：断线/重连后 PowerShell 进程继续运行，输出暂存在管理器缓冲区。
+    let terminal = TerminalManager::new();
     loop {
         let session = match runtime
             .accept_session_with_media(
@@ -304,7 +306,7 @@ async fn serve_loop(
         };
         let session_id = session.session_id.clone();
         let result = {
-            let session_task = handle_session(&mut screen, &input, &options, session);
+            let session_task = handle_session(&mut screen, &input, &options, session, &terminal);
             tokio::pin!(session_task);
             tokio::select! {
                 res = &mut session_task => res,
@@ -413,15 +415,6 @@ async fn send_terminal_message(dc: &Arc<dyn DataChannel>, message: ControlMessag
     }
 }
 
-async fn recv_terminal_event(
-    rx: &mut Option<mpsc::UnboundedReceiver<TerminalEvent>>,
-) -> Option<TerminalEvent> {
-    match rx {
-        Some(rx) => rx.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
 async fn recv_peer_state(
     rx: &mut Option<mpsc::UnboundedReceiver<RTCPeerConnectionState>>,
 ) -> Option<RTCPeerConnectionState> {
@@ -489,6 +482,7 @@ async fn handle_session(
     input: &WindowsInput,
     options: &WindowsHostOptions,
     mut session: HostSession,
+    terminal: &TerminalManager,
 ) -> Result<()> {
     let dc = session.channel.clone();
     let mut peer_states = session.take_connection_states();
@@ -616,9 +610,7 @@ async fn handle_session(
     let mut cursor_tracker = CursorTracker::new();
     // 仅观看模式：主控端请求后，被控端拒绝输入与剪贴板写入（避免客户端漏洞绕过 UI）。
     let mut watch_only = false;
-    // 远程终端（MVP：PowerShell 管道）。
-    let mut terminal: Option<TerminalSession> = None;
-    let mut terminal_events: Option<mpsc::UnboundedReceiver<TerminalEvent>> = None;
+    let mut next_terminal_poll = Instant::now() + Duration::from_millis(40);
 
     let mut opened = false;
     let mut seq: u32 = 0;
@@ -637,15 +629,31 @@ async fn handle_session(
 
     loop {
         tokio::select! {
-                event = recv_terminal_event(&mut terminal_events) => {
-                    if let Some(TerminalEvent::Output(data)) = event {
+                _ = sleep_until(next_terminal_poll) => {
+                    next_terminal_poll = Instant::now() + Duration::from_millis(40);
+                    if !opened {
+                        continue;
+                    }
+                    let output = terminal.drain_output();
+                    for chunk in output.chunks(32 * 1024) {
                         send_terminal_message(
                             &dc,
                             ControlMessage::TerminalOutput {
-                                data: base64::engine::general_purpose::STANDARD.encode(data),
+                                data: base64::engine::general_purpose::STANDARD.encode(chunk),
                             },
                         )
                         .await;
+                    }
+                    if let Ok(Some(code)) = terminal.poll_exit().await {
+                        send_terminal_message(
+                            &dc,
+                            ControlMessage::TerminalExit {
+                                code: Some(code),
+                                error: None,
+                            },
+                        )
+                        .await;
+                        tracing::info!(code, "远程终端已退出");
                     }
                 }
                 state = recv_peer_state(&mut peer_states) => {
@@ -813,20 +821,14 @@ async fn handle_session(
                                     )
                                     .await;
                                 } else {
-                                    if let Some(mut old) = terminal.take() {
-                                        old.close();
-                                    }
-                                    terminal_events = None;
-                                    match TerminalSession::spawn(cols.max(1), rows.max(1)).await {
-                                        Ok((session, events)) => {
-                                            terminal = Some(session);
-                                            terminal_events = Some(events);
+                                    match terminal.open(cols.max(1), rows.max(1)).await {
+                                        Ok(reused) => {
                                             send_terminal_message(
                                                 &dc,
                                                 ControlMessage::TerminalOpened { cols, rows },
                                             )
                                             .await;
-                                            tracing::info!(cols, rows, "远程终端已启动");
+                                            tracing::info!(cols, rows, reused, "远程终端已就绪");
                                         }
                                         Err(err) => {
                                             tracing::warn!(%err, "启动远程终端失败");
@@ -843,20 +845,19 @@ async fn handle_session(
                                 }
                             }
                             if let Some(data) = reply.terminal_input {
-                                if let Some(session) = terminal.as_mut() {
-                                    if let Err(err) = session.write(&data).await {
-                                        tracing::warn!(%err, "写入远程终端失败");
-                                        terminal = None;
-                                        terminal_events = None;
-                                        send_terminal_message(
-                                            &dc,
-                                            ControlMessage::TerminalExit {
-                                                code: None,
-                                                error: Some(format!("{err:#}")),
-                                            },
-                                        )
-                                        .await;
-                                    }
+                                if watch_only {
+                                    tracing::debug!("仅观看模式，忽略终端输入");
+                                } else if let Err(err) = terminal.write(&data).await {
+                                    tracing::warn!(%err, "写入远程终端失败");
+                                    terminal.close().await;
+                                    send_terminal_message(
+                                        &dc,
+                                        ControlMessage::TerminalExit {
+                                            code: None,
+                                            error: Some(format!("{err:#}")),
+                                        },
+                                    )
+                                    .await;
                                 }
                             }
                             if let Some((cols, rows)) = reply.terminal_resize {
@@ -864,10 +865,7 @@ async fn handle_session(
                                 tracing::debug!(cols, rows, "收到终端 resize（管道终端暂不应用）");
                             }
                             if reply.terminal_close {
-                                if let Some(mut session) = terminal.take() {
-                                    session.close();
-                                }
-                                terminal_events = None;
+                                terminal.close().await;
                                 send_terminal_message(
                                     &dc,
                                     ControlMessage::TerminalExit {
@@ -1016,28 +1014,6 @@ async fn handle_session(
                     next_frame_at = next_frame_deadline(next_frame_at, frame_interval, Instant::now());
                     if !opened {
                         continue;
-                    }
-                    let terminal_exit = terminal.as_mut().and_then(|session| {
-                        match session.try_wait() {
-                            Ok(code) => code,
-                            Err(err) => {
-                                tracing::debug!(%err, "查询远程终端状态失败");
-                                None
-                            }
-                        }
-                    });
-                    if let Some(code) = terminal_exit {
-                        terminal = None;
-                        terminal_events = None;
-                        send_terminal_message(
-                            &dc,
-                            ControlMessage::TerminalExit {
-                                code: Some(code),
-                                error: None,
-                            },
-                        )
-                        .await;
-                        tracing::info!(code, "远程终端已退出");
                     }
                     if local_cursor {
                         sync_local_cursor(&dc, input, &mut cursor_tracker, false).await;

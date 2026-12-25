@@ -4,10 +4,14 @@
 //! “执行命令 / 看输出”能力。后续可在不改变上层消息的情况下换成 ConPTY。
 
 use anyhow::{Context, Result};
+use std::collections::VecDeque;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::Mutex as AsyncMutex;
 
 /// 终端读取线程产生的事件。
 #[derive(Debug)]
@@ -85,6 +89,121 @@ impl Drop for TerminalSession {
         let _ = self.child.start_kill();
     }
 }
+
+/// 跨主控会话保留的终端：会话断开后 PowerShell 继续运行，输出暂存在有上限的缓冲区。
+#[derive(Clone)]
+pub struct TerminalManager {
+    inner: Arc<TerminalInner>,
+}
+
+struct TerminalInner {
+    session: AsyncMutex<Option<TerminalSession>>,
+    output: Mutex<VecDeque<u8>>,
+    running: AtomicBool,
+}
+
+impl Default for TerminalManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TerminalManager {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(TerminalInner {
+                session: AsyncMutex::new(None),
+                output: Mutex::new(VecDeque::new()),
+                running: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.inner.running.load(Ordering::Acquire)
+    }
+
+    /// 复用仍在运行的终端；否则启动新的 PowerShell。返回是否复用了现有终端。
+    pub async fn open(&self, cols: u16, rows: u16) -> Result<bool> {
+        let mut guard = self.inner.session.lock().await;
+        let alive = match guard.as_mut() {
+            Some(session) => session.try_wait().ok().flatten().is_none(),
+            None => false,
+        };
+        if alive && self.is_running() {
+            return Ok(true);
+        }
+        if let Some(mut old) = guard.take() {
+            old.close();
+        }
+        self.inner.running.store(false, Ordering::Release);
+        self.inner
+            .output
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        let (session, mut events) = TerminalSession::spawn(cols, rows).await?;
+        let inner = Arc::clone(&self.inner);
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let TerminalEvent::Output(data) = event {
+                    let mut output = inner
+                        .output
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    output.extend(data);
+                    while output.len() > MAX_OUTPUT_BYTES {
+                        output.pop_front();
+                    }
+                }
+            }
+        });
+        *guard = Some(session);
+        self.inner.running.store(true, Ordering::Release);
+        Ok(false)
+    }
+
+    pub async fn write(&self, data: &[u8]) -> Result<()> {
+        let mut guard = self.inner.session.lock().await;
+        let session = guard.as_mut().context("终端未运行")?;
+        session.write(data).await
+    }
+
+    /// 取走尚未发送给主控端的输出（断线期间产生的也会保留，最多 [MAX_OUTPUT_BYTES]）。
+    pub fn drain_output(&self) -> Vec<u8> {
+        let mut output = self
+            .inner
+            .output
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        output.drain(..).collect()
+    }
+
+    /// 检查并消费进程退出码；没有退出时返回 `None`。
+    pub async fn poll_exit(&self) -> Result<Option<i32>> {
+        let mut guard = self.inner.session.lock().await;
+        let status = if let Some(session) = guard.as_mut() {
+            session.try_wait()?
+        } else {
+            None
+        };
+        if status.is_some() {
+            *guard = None;
+            self.inner.running.store(false, Ordering::Release);
+        }
+        Ok(status)
+    }
+
+    pub async fn close(&self) {
+        let mut guard = self.inner.session.lock().await;
+        if let Some(mut session) = guard.take() {
+            session.close();
+        }
+        self.inner.running.store(false, Ordering::Release);
+    }
+}
+
+const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 
 fn spawn_reader<R>(mut reader: R, tx: UnboundedSender<TerminalEvent>)
 where

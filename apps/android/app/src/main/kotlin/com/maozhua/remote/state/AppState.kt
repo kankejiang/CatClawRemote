@@ -507,10 +507,11 @@ class AppState(
                 cursorHotY = 0
                 cursorVisible = false
                 watchOnly = false
-                terminalVisible = false
+                val resumeTerminal = terminalVisible
                 terminalRunning = false
                 terminalInput = ""
-                terminalOutput = ""
+                if (!resumeTerminal) terminalOutput = ""
+                terminalVisible = resumeTerminal
                 filePanelVisible = false
                 fileName = ""
                 fileSize = 0L
@@ -527,6 +528,9 @@ class AppState(
                 startClipboardWatch()
                 created.sendCursorMode(true)
                 startSessionKeepAlive()
+                if (resumeTerminal) {
+                    created.openTerminal()
+                }
                 Log.i(TAG, if (recovered) "重连成功 $deviceName" else "已连接 $deviceName")
                 showToast(if (recovered) "已重新连接 $deviceName" else "已连接 $deviceName · 局域网直连")
             }
@@ -703,6 +707,9 @@ class AppState(
             if (codeRejected) reconnectParams = null
             screen = MzScreen.Home
             keyboardVisible = false
+            terminalVisible = false
+            terminalRunning = false
+            terminalOutput = ""
             showToast(
                 if (failedRetries > 0) "重连失败：$reason"
                 else if (wasConnected) "连接已断开：$reason"
@@ -741,6 +748,9 @@ class AppState(
         reconnecting = false
         reconnectAttempt = 0
         stopSessionKeepAlive()
+        terminalVisible = false
+        terminalRunning = false
+        terminalOutput = ""
         showToast(message)
     }
 
@@ -937,6 +947,7 @@ class AppState(
     }
 
     fun disconnect() {
+        closeTerminal()
         val name = deviceName
         val active = session
         if (touchDown) {
@@ -970,6 +981,7 @@ class AppState(
 
     /** 会话左上角返回：断开并回到连接页，不弹断开提示。 */
     fun backToHome() {
+        closeTerminal()
         val active = session
         if (touchDown) {
             active?.sendTouch(0, "cancel", cursorX, cursorY)

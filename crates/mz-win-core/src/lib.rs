@@ -77,4 +77,4 @@ pub use service::{
     SERVICE_DESCRIPTION, SERVICE_PASSWORD_ENV,
 };
 #[cfg(windows)]
-pub use terminal::{TerminalEvent, TerminalSession};
+pub use terminal::{TerminalEvent, TerminalManager, TerminalSession};
