@@ -7,6 +7,7 @@ use crate::cursor::CursorTracker;
 use crate::display::{enumerate_monitors, enumerate_windows, MonitorSelector};
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 use crate::input::WindowsInput;
+use crate::power::KeepAwake;
 use crate::privacy::WindowsPrivacyScreen;
 use crate::terminal::TerminalManager;
 use anyhow::{Context, Result};
@@ -80,6 +81,8 @@ pub struct WindowsHostOptions {
     pub audio_test_tone: bool,
     /// 强制使用软件 H.264 编码器（跳过硬件 MFT，默认 `false`）。
     pub software_encoder: bool,
+    /// 远程会话期间阻止系统休眠/熄屏（命令行 `--keep-awake`）。
+    pub keep_awake: bool,
 }
 
 impl std::fmt::Debug for WindowsHostOptions {
@@ -103,6 +106,7 @@ impl std::fmt::Debug for WindowsHostOptions {
             .field("audio", &self.audio)
             .field("audio_test_tone", &self.audio_test_tone)
             .field("software_encoder", &self.software_encoder)
+            .field("keep_awake", &self.keep_awake)
             .finish()
     }
 }
@@ -128,6 +132,7 @@ impl Default for WindowsHostOptions {
             audio: false,
             audio_test_tone: false,
             software_encoder: false,
+            keep_awake: false,
         }
     }
 }
@@ -288,6 +293,7 @@ async fn serve_loop(
         "Windows 被控端就绪，等待主控连接"
     );
     let initial_video_bitrate = video_bitrate(&SessionTuning::from_options(&options));
+    let _keep_awake = options.keep_awake.then(KeepAwake::start);
     // 终端跨主控会话保留：断线/重连后 PowerShell 进程继续运行，输出暂存在管理器缓冲区。
     let terminal = TerminalManager::new();
     loop {

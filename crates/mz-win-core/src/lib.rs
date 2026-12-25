@@ -40,6 +40,8 @@ mod host;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod power;
+#[cfg(windows)]
 mod privacy;
 #[cfg(windows)]
 pub mod service;
@@ -65,6 +67,8 @@ pub use h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 pub use host::{DirectHostTlsOptions, WindowsHostHandle, WindowsHostOptions};
 #[cfg(windows)]
 pub use input::{keysym_to_vk, WindowsInput};
+#[cfg(windows)]
+pub use power::KeepAwake;
 #[cfg(windows)]
 pub use privacy::WindowsPrivacyScreen;
 #[cfg(windows)]

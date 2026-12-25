@@ -71,6 +71,7 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 - [ ] 窗口级 WGC 捕获（远程应用）
 - [ ] Windows 服务安全桌面（锁屏/UAC/登录界面）
 - [ ] 虚拟显示器/不熄屏等平台能力
+- [x] `--keep-awake`：host 运行期间阻止 Windows 休眠/显示器熄屏（`powercfg /requests` 可见 DISPLAY/SYSTEM 请求）
 
 ## 原则
 
