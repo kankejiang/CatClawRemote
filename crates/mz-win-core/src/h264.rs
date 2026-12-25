@@ -19,13 +19,12 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx,
     MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264,
     MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING,
+    MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
@@ -447,7 +446,7 @@ impl MfEncoder {
         let passes: [(&str, MFT_ENUM_FLAG); 2] = [
             (
                 "hardware",
-                MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
             ),
             (
                 "software",
@@ -472,6 +471,12 @@ impl MfEncoder {
             for activate in candidates {
                 let name = mft_friendly_name(&activate);
                 let vendor = mft_hardware_vendor(&activate);
+                tracing::debug!(
+                    pass,
+                    encoder = %name,
+                    vendor = vendor.as_deref().unwrap_or(""),
+                    "尝试候选 H.264 编码器 MFT"
+                );
                 match Self::configure(
                     &activate,
                     width,
@@ -483,7 +488,19 @@ impl MfEncoder {
                     pass,
                     vendor.as_deref(),
                 ) {
-                    Ok(encoder) => return Ok(encoder),
+                    Ok(encoder) => {
+                        tracing::info!(
+                            pass,
+                            encoder = %name,
+                            vendor = vendor.as_deref().unwrap_or(""),
+                            width,
+                            height,
+                            fps,
+                            bitrate,
+                            "已选择 H.264 编码器 MFT"
+                        );
+                        return Ok(encoder);
+                    }
                     Err(err) => {
                         tracing::warn!(
                             pass,
@@ -723,10 +740,6 @@ impl MfEncoder {
 
 fn enumerate_encoder_mfts(flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>> {
     unsafe {
-        let input_info = MFT_REGISTER_TYPE_INFO {
-            guidMajorType: MFMediaType_Video,
-            guidSubtype: MFVideoFormat_NV12,
-        };
         let output_info = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: MFVideoFormat_H264,
@@ -736,7 +749,7 @@ fn enumerate_encoder_mfts(flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>> {
         MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
             flags,
-            Some(&input_info),
+            None,
             Some(&output_info),
             &mut activates_ptr,
             &mut count,
