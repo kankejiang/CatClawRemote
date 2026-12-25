@@ -15,6 +15,7 @@
 | P4 | PowerShell 管道终端 + 重连保留 | 终端执行 `ping`，强制停止 App 8s 后重连可看到断线期间缓冲输出并继续命令 |
 | P4 | 终端命令历史 | 最近 50 条，↑/↓ 回看，单测覆盖 |
 | P5 | 远程应用窗口捕获 | PrintWindow 与 WGC 均可用；Agent2API 1022×718 / 1008×711、记事本 638×430 捕获成功；窗口移动后坐标同步 |
+| P5 | 远程应用窗口关闭回退 | 捕获期间关闭猫爪影视窗口，host 自动回退 1024×768 桌面并重建编码器，WebRTC 会话保持 |
 | P5 | keep-awake | `powercfg /requests` 显示 `mz-host.exe` 持有 DISPLAY/SYSTEM 请求 |
 
 ## 未完成/受限
