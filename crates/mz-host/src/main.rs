@@ -218,6 +218,12 @@ async fn main() -> anyhow::Result<()> {
                 options.audio = true;
                 agent_args.push("--audio".to_string());
             }
+            "--audio-test-tone" => {
+                options.audio = true;
+                options.audio_test_tone = true;
+                agent_args.push("--audio".to_string());
+                agent_args.push("--audio-test-tone".to_string());
+            }
             "--file-confirm" => {
                 file_confirm_override = Some(true);
                 agent_args.push("--file-confirm".to_string());
@@ -237,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--auto-accept] [--device-id MZ-WIN-8F3K] [--permanent-code MZP1....] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
+                    "用法: mz-host [--bind 0.0.0.0:8080] [--direct | --direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 域名]... [--acme-config ACME配置JSON] [--identity 身份文件] [--pairing 配对记录文件] [--ddns-config DDNS配置JSON] [--privacy-screen] [--monitor primary|编号] [--list-monitors] [--file-dir 接收目录] [--file-confirm] [--audio] [--audio-test-tone] [--auto-accept] [--device-id MZ-WIN-8F3K] [--permanent-code MZP1....] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--install-service | --uninstall-service | --service-status] [--service-name 服务名] [--service-config 服务配置JSON] [--service] [--agent]"
                 );
                 println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
@@ -249,6 +255,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("--list-monitors 列出当前所有显示器（编号、名称、分辨率、位置、主显示器标记与 DPI 缩放）后退出。");
                 println!("--file-dir 启用文件接收并保存到指定目录（默认关闭；64KB 分块、SHA-256 校验、跨会话断点续传；文件名经校验且拒绝覆盖不同内容文件）。");
                 println!("--audio 启用系统声音采集：WASAPI loopback 采集默认播放设备（48kHz 立体声 Opus 20ms，96kbps）经 WebRTC 音频轨发送（默认关闭；需要 Windows 默认音频输出端点）。");
+                println!("--audio-test-tone 诊断用：启用音频轨并发送 440Hz 测试音，不依赖 Windows 声卡（同时隐含 --audio）。");
                 println!("--install-service 以管理员身份安装并启动 Windows 服务（LocalSystem、自动启动；需显式 --auto-accept；将当前普通参数与 DPAPI 加密密码写入服务配置）。");
                 println!("--uninstall-service 停止并删除已安装的 Windows 服务（保留服务配置与日志文件）。");
                 println!("--service-status 查询 Windows 服务状态与 PID。");

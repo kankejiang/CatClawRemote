@@ -492,6 +492,11 @@ class RemoteSession(
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
         )
         Log.i(TAG, "已添加 recvonly 视频 transceiver（等待 H.264 视频轨）")
+        peer.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+        )
+        Log.i(TAG, "已添加 recvonly 音频 transceiver（等待系统音频轨）")
         val init = DataChannel.Init().apply {
             ordered = true
             protocol = ""

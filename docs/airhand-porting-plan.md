@@ -44,7 +44,8 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 
 ## P3：音频播放与抖动缓冲
 
-- [ ] Android 播放系统音频（AudioTrack/AAudio）并加入自适应抖动缓冲
+- [x] Android 协商 recvonly Opus 音频轨并由 WebRTC AudioTrack 自动播放（WebRTC 自带抖动缓冲；440Hz 测试音实测 AudioTrack 活跃）
+- [ ] 真实 WASAPI loopback 系统音频与真机扬声器验证（当前 VM 无音频端点）
 - [ ] Flutter Desktop 音频输出
 - [ ] 音画同步与麦克风回传
 
