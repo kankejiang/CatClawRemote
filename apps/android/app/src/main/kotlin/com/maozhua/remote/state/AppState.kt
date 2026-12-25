@@ -221,6 +221,8 @@ class AppState(
     // 设置
     var quality by mutableStateOf("hd")
     var keepAwake by mutableStateOf(true)
+    var cursorSensitivity by mutableStateOf(1f)
+    var scrollSensitivity by mutableStateOf(1f)
 
     // Toast（单条展示，2.2 秒自动消失）
     var toast by mutableStateOf<ToastMsg?>(null)
@@ -1068,7 +1070,8 @@ class AppState(
         if (watchOnly) return
         if (dx == 0f && dy == 0f) return
         val speed = kotlin.math.sqrt(dx * dx + dy * dy)
-        val gain = 1.35f * (1f + (speed / 0.06f).coerceIn(0f, 1f) * 0.55f)
+        val gain = 1.35f * (1f + (speed / 0.06f).coerceIn(0f, 1f) * 0.55f) *
+            cursorSensitivity.coerceIn(0.5f, 2f)
         cursorX = (cursorX + dx * gain).coerceIn(0f, 1f)
         cursorY = (cursorY + dy * gain).coerceIn(0f, 1f)
         session?.sendMouseMove(cursorX, cursorY)
@@ -1481,6 +1484,10 @@ class AppState(
         if (dx == 0.0 && dy == 0.0) return
         session?.sendWheel(dx, dy)
     }
+
+    /** 双指滚轮的基础步长按用户设置的滚动速度缩放。 */
+    fun scrollStepPx(basePx: Float): Float =
+        basePx * scrollSensitivity.coerceIn(0.5f, 2f)
 
     /** 转发系统滚轮事件到当前会话（dx > 0 向右、dy > 0 向上）；非会话状态返回 false。 */
     fun handleSystemScroll(dx: Float, dy: Float): Boolean {

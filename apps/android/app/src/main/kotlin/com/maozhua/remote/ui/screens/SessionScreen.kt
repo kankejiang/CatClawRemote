@@ -373,7 +373,7 @@ fun SessionScreen(state: AppState) {
                                                 state,
                                                 size,
                                                 slop,
-                                                22.dp.toPx(),
+                                    state.scrollStepPx(22.dp.toPx()),
                                                 pressed[0].position,
                                                 pressed[1].position,
                                             )
@@ -441,7 +441,14 @@ fun SessionScreen(state: AppState) {
                                     val a = twoFingerA
                                     val b = twoFingerB
                                     if (a != null && b != null) {
-                                        twoFingerGesture(state, size, slop, 22.dp.toPx(), a, b)
+                                        twoFingerGesture(
+                                            state,
+                                            size,
+                                            slop,
+                                            state.scrollStepPx(22.dp.toPx()),
+                                            a,
+                                            b,
+                                        )
                                         return@awaitEachGesture
                                     }
                                     if (sliding) {

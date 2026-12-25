@@ -315,4 +315,19 @@ class AppStateTest {
         assertFalse(state.terminalVisible)
         assertTrue(state.toast?.text?.contains("仅观看") == true)
     }
+
+    @Test
+    fun touchpadSensitivity_scalesCursorAndScroll() {
+        val normal = AppState()
+        normal.moveCursorBy(0.05f, 0f)
+        val fast = AppState().apply { cursorSensitivity = 2f }
+        fast.moveCursorBy(0.05f, 0f)
+        assertTrue(fast.cursorX > normal.cursorX)
+        val slow = AppState().apply { cursorSensitivity = 0.5f }
+        slow.moveCursorBy(0.05f, 0f)
+        assertTrue(slow.cursorX < normal.cursorX)
+
+        val scroll = AppState().apply { scrollSensitivity = 1.5f }
+        assertEquals(15f, scroll.scrollStepPx(10f), 0.0001f)
+    }
 }

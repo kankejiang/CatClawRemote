@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,6 +35,7 @@ import com.maozhua.remote.ui.components.MzSettingRow
 import com.maozhua.remote.ui.components.MzSwitch
 import com.maozhua.remote.ui.components.PawLogo
 import com.maozhua.remote.ui.theme.MzColors
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(state: AppState) {
@@ -103,6 +105,37 @@ fun SettingsScreen(state: AppState) {
                         MzSwitch(state.clipboardSync, onCheckedChange = { state.updateClipboardSync(it) })
                     },
                     divider = false,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // 触控板手感
+        MzCard(modifier = Modifier.fillMaxWidth(), padding = 14.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "触控板手感",
+                    color = MzColors.Text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "只影响手机触控板模式，不改动远端鼠标设置",
+                    color = MzColors.Dim,
+                    fontSize = 10.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                SensitivityRow(
+                    title = "光标灵敏度",
+                    value = state.cursorSensitivity,
+                    onChange = { state.cursorSensitivity = it },
+                )
+                Spacer(Modifier.height(6.dp))
+                SensitivityRow(
+                    title = "双指滚动速度",
+                    value = state.scrollSensitivity,
+                    onChange = { state.scrollSensitivity = it },
                 )
             }
         }
@@ -237,5 +270,30 @@ fun SettingsScreen(state: AppState) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SensitivityRow(
+    title: String,
+    value: Float,
+    onChange: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = MzColors.Text, fontSize = 11.sp)
+            Spacer(Modifier.weight(1f))
+            Text(
+                String.format(Locale.US, "%.2f×", value),
+                color = MzColors.Muted,
+                fontSize = 10.sp,
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = { onChange(it.coerceIn(0.5f, 2f)) },
+            valueRange = 0.5f..2f,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
