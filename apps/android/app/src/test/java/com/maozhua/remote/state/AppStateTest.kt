@@ -340,4 +340,14 @@ class AppStateTest {
         state.selectMonitor(0)
         assertFalse(state.monitorPanelVisible)
     }
+
+    @Test
+    fun audioMute_togglesWhenTrackIsAvailable() {
+        val state = AppState()
+        state.audioAvailable = true
+        state.toggleAudioMute()
+        assertTrue(state.audioMuted)
+        state.toggleAudioMute()
+        assertFalse(state.audioMuted)
+    }
 }

@@ -47,6 +47,7 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 
 - [x] Android 协商 recvonly Opus 音频轨并由 WebRTC AudioTrack 自动播放（WebRTC 自带抖动缓冲；440Hz 测试音实测 AudioTrack 活跃）
 - [x] 真实 WASAPI loopback 系统音频验证（VM 虚拟音频端点 44.1kHz → 48kHz Opus，Android AudioTrack 持续消费帧）
+- [x] Android 远端音频静音/恢复（不中断音频轨）
 - [ ] 真机扬声器听感与 Airhand 式自适应抖动缓冲参数调优
 - [ ] Flutter Desktop 音频输出
 - [ ] 音画同步与麦克风回传

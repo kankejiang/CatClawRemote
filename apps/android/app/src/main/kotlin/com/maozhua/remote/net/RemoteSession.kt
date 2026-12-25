@@ -99,6 +99,7 @@ class RemoteSession(
         fun onFileResult(id: String, ok: Boolean, reason: String?) {}
         fun onRemoteSizeChanged(width: Int, height: Int) {}
         fun onMonitorList(monitors: List<RemoteMonitor>, current: Int) {}
+        fun onAudioTrackAvailable(available: Boolean) {}
         fun onClosed(reason: String)
         fun onError(message: String)
         /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
@@ -115,6 +116,8 @@ class RemoteSession(
     private var ws: WebSocket? = null
     private var pc: PeerConnection? = null
     private var dataChannel: DataChannel? = null
+    private var remoteAudioTrack: org.webrtc.AudioTrack? = null
+    private var audioMuted = false
     private var fileChannel: DataChannel? = null
     private val fileChannelOpen = AtomicBoolean(false)
     private var factory: PeerConnectionFactory? = null
@@ -304,6 +307,13 @@ class RemoteSession(
     fun sendWatchOnly(enabled: Boolean) {
         sendText(JSONObject().put("t", "watch_only").put("enabled", enabled).toString())
     }
+
+    fun setAudioMuted(muted: Boolean) {
+        audioMuted = muted
+        remoteAudioTrack?.setEnabled(!muted)
+    }
+
+    fun hasRemoteAudio(): Boolean = remoteAudioTrack != null
 
     fun sendSelectMonitor(index: Int) {
         sendText(JSONObject().put("t", "select_monitor").put("index", index).toString())
@@ -735,6 +745,12 @@ class RemoteSession(
                 main.post {
                     if (!stopped.get()) listener.onVideoTrack(track)
                 }
+            } else if (track is org.webrtc.AudioTrack) {
+                remoteAudioTrack = track
+                track.setEnabled(!audioMuted)
+                main.post {
+                    if (!stopped.get()) listener.onAudioTrackAvailable(true)
+                }
             }
         }
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
@@ -1072,6 +1088,7 @@ class RemoteSession(
         } catch (_: Throwable) {
         }
         dataChannel = null
+        remoteAudioTrack = null
         fileChannelOpen.set(false)
         try {
             fileChannel?.unregisterObserver()

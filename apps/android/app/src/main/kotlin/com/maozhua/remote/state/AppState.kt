@@ -208,6 +208,8 @@ class AppState(
     var monitors by mutableStateOf<List<RemoteMonitor>>(emptyList())
     var currentMonitor by mutableStateOf(0)
     var monitorPanelVisible by mutableStateOf(false)
+    var audioAvailable by mutableStateOf(false)
+    var audioMuted by mutableStateOf(false)
     private var pendingFileUri: Uri? = null
     private var pendingFileId: String? = null
     @Volatile private var fileCancelRequested = false
@@ -535,6 +537,8 @@ class AppState(
                 startClipboardWatch()
                 created.sendCursorMode(true)
                 startSessionKeepAlive()
+                audioAvailable = created.hasRemoteAudio()
+                created.setAudioMuted(audioMuted)
                 if (resumeTerminal) {
                     created.openTerminal()
                 }
@@ -664,6 +668,11 @@ class AppState(
                 if (session !== created) return
                 this@AppState.monitors = monitors
                 currentMonitor = current
+            }
+
+            override fun onAudioTrackAvailable(available: Boolean) {
+                if (session !== created) return
+                audioAvailable = available
             }
 
             override fun onClosed(reason: String) {
@@ -1256,6 +1265,16 @@ class AppState(
         session?.sendSelectMonitor(index)
         monitorPanelVisible = false
         showToast("正在切换显示器…")
+    }
+
+    fun toggleAudioMute() {
+        if (!audioAvailable) {
+            showToast("当前会话没有远端声音")
+            return
+        }
+        audioMuted = !audioMuted
+        session?.setAudioMuted(audioMuted)
+        showToast(if (audioMuted) "已静音远端声音" else "已恢复远端声音")
     }
 
     /** 选择文件后：后台计算 SHA-256，再发送 file_offer 等待接收端确认。 */

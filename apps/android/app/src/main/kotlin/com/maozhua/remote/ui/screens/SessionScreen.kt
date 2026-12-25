@@ -790,6 +790,29 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
                 style = MzType.mono(size = 10, color = MzColors.Muted),
             )
         }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    if (state.audioMuted) MzColors.Accent2.copy(alpha = 0.16f)
+                    else Color.White.copy(alpha = 0.035f),
+                )
+                .border(
+                    1.dp,
+                    if (state.audioMuted) MzColors.Accent2.copy(alpha = 0.4f) else MzColors.Line,
+                    RoundedCornerShape(8.dp),
+                )
+                .clickable { state.toggleAudioMute() }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
+            Text(
+                if (state.audioMuted) "静音" else "声音",
+                style = MzType.mono(
+                    size = 10,
+                    color = if (state.audioMuted) Color(0xFFFFD0B5) else MzColors.Muted,
+                ),
+            )
+        }
         Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
         modKeys.forEach { mod ->
             val active = state.mods.contains(mod)
