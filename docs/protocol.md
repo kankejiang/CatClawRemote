@@ -163,6 +163,13 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | `cursor` | 被控 → 主控 | `{"t":"cursor","x":0.512,"y":0.331,"visible":true}` | 被控显示器内归一化 0–1 的光标位置与可见性；光标隐藏（游戏/触屏）时 `visible=false` |
 | `cursor_shape` | 被控 → 主控 | `{"t":"cursor_shape","width":32,"height":32,"hot_x":1,"hot_y":1,"rgba":"<base64 RGBA>"}` | 光标形状变化时发送；像素按 RGBA 排列，热点相对左上角。主控端缓存形状并在本地叠加绘制 |
 | `watch_only` | 主控 → 被控 | `{"t":"watch_only","enabled":true}` | 仅观看模式；被控端忽略输入事件与剪贴板写入，主控端同时停止发送输入 |
+| `terminal_open` | 主控 → 被控 | `{"t":"terminal_open","cols":100,"rows":30}` | 请求打开远程终端（当前 Windows 被控端启动 PowerShell 管道终端） |
+| `terminal_opened` | 被控 → 主控 | `{"t":"terminal_opened","cols":100,"rows":30}` | 终端已启动 |
+| `terminal_input` | 主控 → 被控 | `{"t":"terminal_input","data":"<base64>"}` | 终端输入字节（UTF-8 命令文本或控制字节） |
+| `terminal_output` | 被控 → 主控 | `{"t":"terminal_output","data":"<base64>"}` | 终端输出字节；主控按 UTF-8 解码显示 |
+| `terminal_resize` | 主控 → 被控 | `{"t":"terminal_resize","cols":120,"rows":32}` | 终端尺寸变化；管道终端暂不应用，留待 ConPTY |
+| `terminal_exit` | 被控 → 主控 | `{"t":"terminal_exit","code":0}` 或 `{"t":"terminal_exit","error":"..."}` | 终端退出或启动/运行错误 |
+| `terminal_close` | 主控 → 被控 | `{"t":"terminal_close"}` | 关闭终端进程 |
 
 ### 4.1 Linux 端当前实现（`mz-linux`，局域网 X11）
 

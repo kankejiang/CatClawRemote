@@ -59,6 +59,25 @@ pub enum ControlMessage {
     },
     /// 主控端 → 被控端：仅观看模式（true 时被控端忽略输入与剪贴板写入）。
     WatchOnly { enabled: bool },
+    /// 主控端 → 被控端：打开远程终端。
+    TerminalOpen { cols: u16, rows: u16 },
+    /// 被控端 → 主控端：终端已启动。
+    TerminalOpened { cols: u16, rows: u16 },
+    /// 主控端 → 被控端：终端输入（base64 字节）。
+    TerminalInput { data: String },
+    /// 被控端 → 主控端：终端输出（base64 字节）。
+    TerminalOutput { data: String },
+    /// 主控端 → 被控端：终端尺寸变化（Pipe 终端暂不 reshape）。
+    TerminalResize { cols: u16, rows: u16 },
+    /// 被控端 → 主控端：终端退出；`error` 为启动/运行错误。
+    TerminalExit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// 主控端 → 被控端：关闭终端。
+    TerminalClose,
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
@@ -100,6 +119,13 @@ impl ControlMessage {
             ControlMessage::Cursor { .. } => "cursor",
             ControlMessage::CursorShape { .. } => "cursor_shape",
             ControlMessage::WatchOnly { .. } => "watch_only",
+            ControlMessage::TerminalOpen { .. } => "terminal_open",
+            ControlMessage::TerminalOpened { .. } => "terminal_opened",
+            ControlMessage::TerminalInput { .. } => "terminal_input",
+            ControlMessage::TerminalOutput { .. } => "terminal_output",
+            ControlMessage::TerminalResize { .. } => "terminal_resize",
+            ControlMessage::TerminalExit { .. } => "terminal_exit",
+            ControlMessage::TerminalClose => "terminal_close",
             ControlMessage::Clipboard { .. } => "clipboard",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
@@ -179,6 +205,35 @@ impl fmt::Debug for ControlMessage {
                 .debug_struct("WatchOnly")
                 .field("enabled", enabled)
                 .finish(),
+            ControlMessage::TerminalOpen { cols, rows } => f
+                .debug_struct("TerminalOpen")
+                .field("cols", cols)
+                .field("rows", rows)
+                .finish(),
+            ControlMessage::TerminalOpened { cols, rows } => f
+                .debug_struct("TerminalOpened")
+                .field("cols", cols)
+                .field("rows", rows)
+                .finish(),
+            ControlMessage::TerminalInput { data } => f
+                .debug_struct("TerminalInput")
+                .field("bytes", &data.len())
+                .finish(),
+            ControlMessage::TerminalOutput { data } => f
+                .debug_struct("TerminalOutput")
+                .field("bytes", &data.len())
+                .finish(),
+            ControlMessage::TerminalResize { cols, rows } => f
+                .debug_struct("TerminalResize")
+                .field("cols", cols)
+                .field("rows", rows)
+                .finish(),
+            ControlMessage::TerminalExit { code, error } => f
+                .debug_struct("TerminalExit")
+                .field("code", code)
+                .field("error", error)
+                .finish(),
+            ControlMessage::TerminalClose => f.debug_struct("TerminalClose").finish(),
             ControlMessage::Clipboard { text } => f
                 .debug_struct("Clipboard")
                 .field("chars", &text.chars().count())
@@ -443,6 +498,29 @@ mod tests {
                 rgba: "AQIDBA==".to_string(),
             },
             ControlMessage::WatchOnly { enabled: true },
+            ControlMessage::TerminalOpen {
+                cols: 120,
+                rows: 32,
+            },
+            ControlMessage::TerminalOpened {
+                cols: 120,
+                rows: 32,
+            },
+            ControlMessage::TerminalInput {
+                data: "ZWNobyBoaQo=".to_string(),
+            },
+            ControlMessage::TerminalOutput {
+                data: "aGVsbG8K".to_string(),
+            },
+            ControlMessage::TerminalResize {
+                cols: 100,
+                rows: 30,
+            },
+            ControlMessage::TerminalExit {
+                code: Some(0),
+                error: None,
+            },
+            ControlMessage::TerminalClose,
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
             },

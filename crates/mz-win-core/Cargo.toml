@@ -12,7 +12,7 @@ mz-core.workspace = true
 mz-lan = { version = "0.1.0", path = "../mz-lan" }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "process"] }
 tracing = "0.1.45"
 webrtc = "0.21.5"
 

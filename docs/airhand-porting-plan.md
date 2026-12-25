@@ -49,9 +49,10 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
 
 ## P4：远程终端
 
-- [ ] Windows ConPTY / Unix pty
-- [ ] 终端独立 DataChannel/控制消息、尺寸协商与断线重连
-- [ ] Android/桌面终端 UI
+- [x] Windows PowerShell 管道终端 MVP（`terminal_open/input/output/exit/close` 控制消息）
+- [x] Android 终端面板（命令输入、输出滚动、清屏、关闭、仅观看模式拦截）
+- [ ] Windows ConPTY / Unix pty（真正的终端、ANSI 行编辑与 resize）
+- [ ] 终端独立 DataChannel、断线重连与桌面端终端 UI
 
 ## P5：多显示器/远程应用/Windows 安全桌面
 

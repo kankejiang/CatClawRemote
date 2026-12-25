@@ -31,12 +31,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mouse
@@ -44,6 +49,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -70,6 +76,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
@@ -616,6 +623,10 @@ fun SessionScreen(state: AppState) {
                 )
             }
         }
+
+        if (state.terminalVisible) {
+            TerminalOverlay(state)
+        }
     }
 }
 
@@ -723,6 +734,19 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
                 ),
             )
         }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.035f))
+                .border(1.dp, MzColors.Line, RoundedCornerShape(8.dp))
+                .clickable { state.openTerminal() }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
+            Text(
+                "终端",
+                style = MzType.mono(size = 10, color = MzColors.Muted),
+            )
+        }
         Box(modifier = Modifier.width(1.dp).height(22.dp).background(MzColors.Line))
         modKeys.forEach { mod ->
             val active = state.mods.contains(mod)
@@ -762,6 +786,80 @@ private fun SessionDock(state: AppState, modifier: Modifier = Modifier) {
             danger = true,
             onClick = { state.disconnect() },
         )
+    }
+}
+
+@Composable
+private fun TerminalOverlay(state: AppState) {
+    BackHandler { state.closeTerminal() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF0000000))
+            .clickable { },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "远程终端",
+                    color = Color(0xFFB8F5E4),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (state.terminalRunning) "PowerShell · 运行中" else "PowerShell",
+                    color = MzColors.Muted,
+                    fontSize = 10.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                MzTextButton("清屏", onClick = { state.clearTerminalOutput() })
+                Spacer(Modifier.width(8.dp))
+                MzTextButton("关闭", onClick = { state.closeTerminal() })
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF05080D))
+                    .border(1.dp, MzColors.Line, RoundedCornerShape(10.dp)),
+            ) {
+                val scroll = rememberScrollState()
+                Text(
+                    state.terminalOutput.ifEmpty { "远程终端已就绪，输入命令后点「发送」或按键盘发送键。\n" },
+                    style = MzType.mono(size = 11, color = Color(0xFFCBE8D7)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp)
+                        .verticalScroll(scroll),
+                )
+                LaunchedEffect(state.terminalOutput) {
+                    scroll.scrollTo(scroll.maxValue)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = state.terminalInput,
+                    onValueChange = { state.terminalInput = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("输入 PowerShell 命令…", color = MzColors.Muted, fontSize = 11.sp) },
+                    textStyle = MzType.mono(size = 12, color = Color(0xFFD9E2F0)),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { state.sendTerminalLine() }),
+                )
+                Spacer(Modifier.width(8.dp))
+                MzTextButton("发送", onClick = { state.sendTerminalLine() })
+            }
+        }
     }
 }
 

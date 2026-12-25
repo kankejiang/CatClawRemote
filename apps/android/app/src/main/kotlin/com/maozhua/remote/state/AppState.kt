@@ -186,6 +186,10 @@ class AppState(
     var dragActive by mutableStateOf(false)
     var inputMode by mutableStateOf(InputMode.Mouse)
     var watchOnly by mutableStateOf(false)
+    var terminalVisible by mutableStateOf(false)
+    var terminalRunning by mutableStateOf(false)
+    var terminalInput by mutableStateOf("")
+    var terminalOutput by mutableStateOf("")
     private var touchDown = false
     val mods = mutableStateListOf<String>()
     var cursorX by mutableStateOf(0.5f)
@@ -482,6 +486,10 @@ class AppState(
                 cursorHotY = 0
                 cursorVisible = false
                 watchOnly = false
+                terminalVisible = false
+                terminalRunning = false
+                terminalInput = ""
+                terminalOutput = ""
                 keyboardVisible = false
                 screen = MzScreen.Session
                 applyStreamConfig()
@@ -535,6 +543,30 @@ class AppState(
                 cursorBitmap = bitmap
                 cursorHotX = hotX
                 cursorHotY = hotY
+            }
+
+            override fun onTerminalOpened(cols: Int, rows: Int) {
+                if (session !== created) return
+                terminalRunning = true
+                if (terminalOutput.isEmpty()) {
+                    appendTerminalOutput("远程终端已连接（PowerShell ${cols}×${rows}）\n")
+                }
+            }
+
+            override fun onTerminalOutput(text: String) {
+                if (session !== created) return
+                appendTerminalOutput(text)
+            }
+
+            override fun onTerminalExit(code: Int?, error: String?) {
+                if (session !== created) return
+                terminalRunning = false
+                val message = when {
+                    error != null -> "终端错误：$error\n"
+                    code != null -> "终端已退出（code=$code）\n"
+                    else -> "终端已关闭\n"
+                }
+                appendTerminalOutput("\n$message")
             }
 
             override fun onClosed(reason: String) {
@@ -1001,6 +1033,7 @@ class AppState(
     fun updateWatchOnly(enabled: Boolean) {
         if (enabled == watchOnly) return
         if (enabled) {
+            closeTerminal()
             if (touchDown) {
                 session?.sendTouch(0, "cancel", cursorX, cursorY)
                 touchDown = false
@@ -1017,6 +1050,51 @@ class AppState(
 
     fun toggleWatchOnly() {
         updateWatchOnly(!watchOnly)
+    }
+
+    /** 打开远程终端（PowerShell MVP）；仅观看模式下不允许。 */
+    fun openTerminal() {
+        if (watchOnly) {
+            showToast("仅观看模式不能打开远程终端")
+            return
+        }
+        val active = session ?: return
+        terminalVisible = true
+        terminalRunning = false
+        terminalInput = ""
+        terminalOutput = ""
+        keyboardVisible = false
+        active.openTerminal()
+    }
+
+    fun closeTerminal() {
+        if (!terminalVisible) return
+        session?.closeTerminal()
+        terminalVisible = false
+        terminalRunning = false
+    }
+
+    fun clearTerminalOutput() {
+        terminalOutput = ""
+    }
+
+    /** 发送终端输入框中的一行（PowerShell 按行执行命令）。 */
+    fun sendTerminalLine() {
+        val active = session ?: return
+        val line = terminalInput
+        terminalInput = ""
+        if (!terminalRunning) {
+            appendTerminalOutput("终端尚未启动，请稍候…\n")
+            return
+        }
+        if (line.isNotEmpty()) {
+            appendTerminalOutput("> $line\n")
+        }
+        active.sendTerminalInput((line + "\r\n").toByteArray(Charsets.UTF_8))
+    }
+
+    private fun appendTerminalOutput(text: String) {
+        terminalOutput = (terminalOutput + text).takeLast(TERMINAL_MAX_CHARS)
     }
 
     /** 触屏模式：在归一化坐标处按下 Windows 触摸触点（当前只使用触点 0）。 */
@@ -1177,6 +1255,7 @@ class AppState(
         private const val CLIPBOARD_MAX_CHARS = 8000
         const val DEFAULT_DEVICE_NAME = "被控电脑"
         const val MAX_CONNECTION_CODE_LENGTH = 512
+        private const val TERMINAL_MAX_CHARS = 80_000
         private const val PERMANENT_CODE_PREFIX = "MZP1."
 
         /** 连接码：6 位临时数字码，或 MZP1. 开头、携带设备信息的 base64url 加密长令牌。 */

@@ -306,4 +306,13 @@ class AppStateTest {
         assertEquals(0.9f, state.cursorX, 0.0001f)
         assertEquals(0.8f, state.cursorY, 0.0001f)
     }
+
+    @Test
+    fun terminal_cannotOpenWhileWatchingOnly() {
+        val state = AppState()
+        state.updateWatchOnly(true)
+        state.openTerminal()
+        assertFalse(state.terminalVisible)
+        assertTrue(state.toast?.text?.contains("仅观看") == true)
+    }
 }

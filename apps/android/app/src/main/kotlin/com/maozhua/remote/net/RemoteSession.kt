@@ -33,6 +33,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -82,6 +83,9 @@ class RemoteSession(
         fun onCursorPosition(x: Float, y: Float, visible: Boolean) {}
         /** 被控端上报的真实光标形状；本地绘制时按热点叠加到画面上。 */
         fun onCursorShape(bitmap: Bitmap, hotX: Int, hotY: Int) {}
+        fun onTerminalOpened(cols: Int, rows: Int) {}
+        fun onTerminalOutput(text: String) {}
+        fun onTerminalExit(code: Int?, error: String?) {}
         fun onClosed(reason: String)
         fun onError(message: String)
         /** answer 验签通过且 SAS 已计算：由 AppState 判断已配对直接继续，或弹窗等待用户确认。 */
@@ -284,6 +288,29 @@ class RemoteSession(
     /** 仅观看模式：true 时被控端也会拒绝输入与剪贴板写入。 */
     fun sendWatchOnly(enabled: Boolean) {
         sendText(JSONObject().put("t", "watch_only").put("enabled", enabled).toString())
+    }
+
+    fun openTerminal(cols: Int = 100, rows: Int = 30) {
+        sendText(
+            JSONObject()
+                .put("t", "terminal_open")
+                .put("cols", cols)
+                .put("rows", rows)
+                .toString(),
+        )
+    }
+
+    fun sendTerminalInput(data: ByteArray) {
+        sendText(
+            JSONObject()
+                .put("t", "terminal_input")
+                .put("data", Base64.encodeToString(data, Base64.NO_WRAP))
+                .toString(),
+        )
+    }
+
+    fun closeTerminal() {
+        sendText(JSONObject().put("t", "terminal_close").toString())
     }
 
     /**
@@ -722,6 +749,37 @@ class RemoteSession(
                             }
                         }
                     }
+                }
+            }
+            "terminal_opened" -> {
+                val cols = json.optInt("cols")
+                val rows = json.optInt("rows")
+                main.post {
+                    if (!stopped.get() && connected.get()) listener.onTerminalOpened(cols, rows)
+                }
+            }
+            "terminal_output" -> {
+                val raw = json.optString("data")
+                if (raw.isNotEmpty()) {
+                    val text = runCatching {
+                        String(Base64.decode(raw, Base64.DEFAULT), StandardCharsets.UTF_8)
+                    }.getOrNull()
+                    if (!text.isNullOrEmpty()) {
+                        main.post {
+                            if (!stopped.get() && connected.get()) listener.onTerminalOutput(text)
+                        }
+                    }
+                }
+            }
+            "terminal_exit" -> {
+                val code = if (json.has("code") && !json.isNull("code")) json.optInt("code") else null
+                val error = if (json.isNull("error")) {
+                    null
+                } else {
+                    json.optString("error").takeIf { it.isNotEmpty() && it != "null" }
+                }
+                main.post {
+                    if (!stopped.get() && connected.get()) listener.onTerminalExit(code, error)
                 }
             }
         }

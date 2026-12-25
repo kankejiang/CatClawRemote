@@ -8,6 +8,7 @@ use crate::display::MonitorSelector;
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
 use crate::input::WindowsInput;
 use crate::privacy::WindowsPrivacyScreen;
+use crate::terminal::{TerminalEvent, TerminalSession};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use bytes::BytesMut;
@@ -366,6 +367,14 @@ struct HostMessageReply {
     local_cursor: Option<bool>,
     /// 主控端要求切换仅观看模式。
     watch_only: Option<bool>,
+    /// 主控端要求打开终端。
+    terminal_open: Option<(u16, u16)>,
+    /// 主控端发来的终端输入（已解码）。
+    terminal_input: Option<Vec<u8>>,
+    /// 主控端要求的终端尺寸。
+    terminal_resize: Option<(u16, u16)>,
+    /// 主控端要求关闭终端。
+    terminal_close: bool,
 }
 
 async fn poll_optional_channel(channel: Option<Arc<dyn DataChannel>>) -> Option<DataChannelEvent> {
@@ -383,6 +392,27 @@ async fn send_file_reply(dc: &Arc<dyn DataChannel>, reply: ControlMessage) {
             Err(err) => tracing::warn!(%err, kind, "发送文件传输控制回复失败"),
         },
         Err(err) => tracing::warn!(%err, kind, "序列化文件传输控制回复失败"),
+    }
+}
+
+async fn send_terminal_message(dc: &Arc<dyn DataChannel>, message: ControlMessage) {
+    let kind = message.kind();
+    match message.to_json() {
+        Ok(json) => {
+            if let Err(err) = dc.send_text(&json).await {
+                tracing::warn!(%err, kind, "发送终端控制消息失败");
+            }
+        }
+        Err(err) => tracing::warn!(%err, kind, "序列化终端控制消息失败"),
+    }
+}
+
+async fn recv_terminal_event(
+    rx: &mut Option<mpsc::UnboundedReceiver<TerminalEvent>>,
+) -> Option<TerminalEvent> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -580,6 +610,9 @@ async fn handle_session(
     let mut cursor_tracker = CursorTracker::new();
     // 仅观看模式：主控端请求后，被控端拒绝输入与剪贴板写入（避免客户端漏洞绕过 UI）。
     let mut watch_only = false;
+    // 远程终端（MVP：PowerShell 管道）。
+    let mut terminal: Option<TerminalSession> = None;
+    let mut terminal_events: Option<mpsc::UnboundedReceiver<TerminalEvent>> = None;
 
     let mut opened = false;
     let mut seq: u32 = 0;
@@ -598,6 +631,17 @@ async fn handle_session(
 
     loop {
         tokio::select! {
+            event = recv_terminal_event(&mut terminal_events) => {
+                if let Some(TerminalEvent::Output(data)) = event {
+                    send_terminal_message(
+                        &dc,
+                        ControlMessage::TerminalOutput {
+                            data: base64::engine::general_purpose::STANDARD.encode(data),
+                        },
+                    )
+                    .await;
+                }
+            }
             state = recv_peer_state(&mut peer_states) => {
                 match state {
                     Some(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) | None => {
@@ -748,6 +792,81 @@ async fn handle_session(
                             watch_only = enabled;
                             tracing::info!(enabled, "主控端切换仅观看模式");
                         }
+                        if let Some((cols, rows)) = reply.terminal_open {
+                            if watch_only {
+                                send_terminal_message(
+                                    &dc,
+                                    ControlMessage::TerminalExit {
+                                        code: None,
+                                        error: Some("仅观看模式不支持远程终端".to_string()),
+                                    },
+                                )
+                                .await;
+                            } else {
+                                if let Some(mut old) = terminal.take() {
+                                    old.close();
+                                }
+                                terminal_events = None;
+                                match TerminalSession::spawn(cols.max(1), rows.max(1)).await {
+                                    Ok((session, events)) => {
+                                        terminal = Some(session);
+                                        terminal_events = Some(events);
+                                        send_terminal_message(
+                                            &dc,
+                                            ControlMessage::TerminalOpened { cols, rows },
+                                        )
+                                        .await;
+                                        tracing::info!(cols, rows, "远程终端已启动");
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(%err, "启动远程终端失败");
+                                        send_terminal_message(
+                                            &dc,
+                                            ControlMessage::TerminalExit {
+                                                code: None,
+                                                error: Some(format!("{err:#}")),
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(data) = reply.terminal_input {
+                            if let Some(session) = terminal.as_mut() {
+                                if let Err(err) = session.write(&data).await {
+                                    tracing::warn!(%err, "写入远程终端失败");
+                                    terminal = None;
+                                    terminal_events = None;
+                                    send_terminal_message(
+                                        &dc,
+                                        ControlMessage::TerminalExit {
+                                            code: None,
+                                            error: Some(format!("{err:#}")),
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                        if let Some((cols, rows)) = reply.terminal_resize {
+                            // Pipe 终端不支持真正的 resize；保留消息，后续换 ConPTY 时启用。
+                            tracing::debug!(cols, rows, "收到终端 resize（管道终端暂不应用）");
+                        }
+                        if reply.terminal_close {
+                            if let Some(mut session) = terminal.take() {
+                                session.close();
+                            }
+                            terminal_events = None;
+                            send_terminal_message(
+                                &dc,
+                                ControlMessage::TerminalExit {
+                                    code: None,
+                                    error: None,
+                                },
+                            )
+                            .await;
+                        }
                         if let Some(ts) = reply.pong_ts {
                             let pong = ControlMessage::Pong { ts }.to_json()?;
                             if let Err(err) = dc.send_text(&pong).await {
@@ -887,6 +1006,28 @@ async fn handle_session(
                 next_frame_at = next_frame_deadline(next_frame_at, frame_interval, Instant::now());
                 if !opened {
                     continue;
+                }
+                let terminal_exit = terminal.as_mut().and_then(|session| {
+                    match session.try_wait() {
+                        Ok(code) => code,
+                        Err(err) => {
+                            tracing::debug!(%err, "查询远程终端状态失败");
+                            None
+                        }
+                    }
+                });
+                if let Some(code) = terminal_exit {
+                    terminal = None;
+                    terminal_events = None;
+                    send_terminal_message(
+                        &dc,
+                        ControlMessage::TerminalExit {
+                            code: Some(code),
+                            error: None,
+                        },
+                    )
+                    .await;
+                    tracing::info!(code, "远程终端已退出");
                 }
                 if local_cursor {
                     sync_local_cursor(&dc, input, &mut cursor_tracker, false).await;
@@ -1270,6 +1411,21 @@ fn handle_control_message(
         Ok(ControlMessage::WatchOnly { enabled }) => {
             reply.watch_only = Some(enabled);
         }
+        Ok(ControlMessage::TerminalOpen { cols, rows }) => {
+            reply.terminal_open = Some((cols, rows));
+        }
+        Ok(ControlMessage::TerminalInput { data }) => {
+            match base64::engine::general_purpose::STANDARD.decode(data) {
+                Ok(bytes) => reply.terminal_input = Some(bytes),
+                Err(err) => tracing::debug!(%err, "终端输入 base64 解码失败"),
+            }
+        }
+        Ok(ControlMessage::TerminalResize { cols, rows }) => {
+            reply.terminal_resize = Some((cols, rows));
+        }
+        Ok(ControlMessage::TerminalClose) => {
+            reply.terminal_close = true;
+        }
         Ok(ControlMessage::Clipboard { text }) => {
             if !text.is_empty() && !watch_only {
                 reply.remote_clipboard = Some(truncate_clipboard(&text));
@@ -1506,5 +1662,64 @@ mod tests {
             &mut tuning,
         );
         assert!(reply.remote_clipboard.is_none());
+    }
+
+    #[test]
+    fn terminal_control_messages_are_decoded() {
+        let input = WindowsInput::new().expect("初始化输入注入失败");
+        let mut awaiting = None;
+        let mut last_acked = 0;
+        let mut tuning = SessionTuning::from_options(&WindowsHostOptions::default());
+        let open = RTCDataChannelMessage {
+            data: BytesMut::from(&br#"{"t":"terminal_open","cols":100,"rows":30}"#[..]),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            open,
+            false,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert_eq!(reply.terminal_open, Some((100, 30)));
+
+        let data = RTCDataChannelMessage {
+            data: BytesMut::from(
+                &ControlMessage::TerminalInput {
+                    data: "ZWNobyBoaQo=".to_string(),
+                }
+                .to_json()
+                .unwrap()
+                .into_bytes()[..],
+            ),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            data,
+            false,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert_eq!(reply.terminal_input.as_deref(), Some(&b"echo hi\n"[..]));
+
+        let close = RTCDataChannelMessage {
+            data: BytesMut::from(&br#"{"t":"terminal_close"}"#[..]),
+            is_string: true,
+        };
+        let reply = handle_control_message(
+            &input,
+            close,
+            false,
+            &mut awaiting,
+            0,
+            &mut last_acked,
+            &mut tuning,
+        );
+        assert!(reply.terminal_close);
     }
 }

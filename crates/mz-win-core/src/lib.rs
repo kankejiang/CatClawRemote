@@ -43,6 +43,8 @@ mod input;
 mod privacy;
 #[cfg(windows)]
 pub mod service;
+#[cfg(windows)]
+mod terminal;
 
 #[cfg(windows)]
 pub use audio::{AudioStreamFormat, WindowsAudioLoopback};
@@ -74,3 +76,5 @@ pub use service::{
     ServiceStatus, WtsSessionInfo, DEFAULT_SERVICE_DISPLAY_NAME, DEFAULT_SERVICE_NAME,
     SERVICE_DESCRIPTION, SERVICE_PASSWORD_ENV,
 };
+#[cfg(windows)]
+pub use terminal::{TerminalEvent, TerminalSession};
