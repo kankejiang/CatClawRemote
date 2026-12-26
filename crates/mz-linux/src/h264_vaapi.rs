@@ -20,7 +20,7 @@ pub struct VaapiH264Encoder {
     height: u16,
     fps: u32,
     bitrate: u32,
-    primed: bool,
+    primed: u8,
 }
 
 impl VaapiH264Encoder {
@@ -76,7 +76,7 @@ impl VaapiH264Encoder {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()
             .context("启动 ffmpeg/h264_vaapi 失败（请确认已安装 ffmpeg 与 iHD 驱动）")?;
         let stdin = child.stdin.take().context("读取 ffmpeg stdin 失败")?;
@@ -95,7 +95,7 @@ impl VaapiH264Encoder {
             height,
             fps,
             bitrate,
-            primed: false,
+            primed: 0,
         })
     }
 
@@ -134,10 +134,10 @@ impl VaapiH264Encoder {
             .write_all(&image.data)
             .context("写入 VA-API 编码器输入失败")?;
         self.stdin.flush().context("刷新 VA-API 编码器输入失败")?;
-        // h264_vaapi 至少需要下一帧到达后才稳定输出上一帧；第一帧先返回空，
-        // 由下一帧读取到上一帧的访问单元，形成固定一帧延迟。
-        if !self.primed {
-            self.primed = true;
+        // h264_vaapi 至少需要再输入两帧才会输出第一帧的访问单元；前两帧先返回空，
+        // 从第三帧开始每次读取到上一帧，形成固定两帧延迟。
+        if self.primed < 2 {
+            self.primed += 1;
             return Ok(Vec::new());
         }
         match self.frames.recv_timeout(Duration::from_secs(5)) {
@@ -166,7 +166,6 @@ impl Drop for VaapiH264Encoder {
 struct AuSplitter {
     buffer: Vec<u8>,
     current: Vec<Vec<u8>>,
-    trailing: Vec<Vec<u8>>,
     seen_vcl: bool,
 }
 
@@ -175,7 +174,6 @@ impl AuSplitter {
         Self {
             buffer: Vec::new(),
             current: Vec::new(),
-            trailing: Vec::new(),
             seen_vcl: false,
         }
     }
@@ -209,19 +207,23 @@ impl AuSplitter {
                 if !au.is_empty() {
                     out.push(au);
                 }
-                self.current = std::mem::take(&mut self.trailing);
             }
             self.current.push(nal);
             self.seen_vcl = true;
         } else if self.seen_vcl {
-            self.trailing.push(nal);
+            // VCL 之后的 SEI 属于下一个访问单元；它同时也标志着当前访问单元结束。
+            let au = take_joined(&mut self.current);
+            if !au.is_empty() {
+                out.push(au);
+            }
+            self.current.push(nal);
+            self.seen_vcl = false;
         } else {
             self.current.push(nal);
         }
     }
 
     fn flush(&mut self) -> Option<Vec<u8>> {
-        self.current.append(&mut self.trailing);
         let au = take_joined(&mut self.current);
         self.seen_vcl = false;
         if au.is_empty() {
