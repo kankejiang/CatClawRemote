@@ -76,3 +76,12 @@ level=31
 - 720p/1080p 合成画面编码性能充足；Xvfb 桌面抓屏路径也正常。
 - 当前 `mz-linux` 被控端仍使用 OpenH264 软件编码；后续可增加 VA-API 编码后端（例如通过 ffmpeg 子进程或 libavcodec/VA-API FFI），再用本机做真实 WebRTC 会话验证。
 - Windows P1 硬件编码仍需带 GPU 的 Windows 环境；本机验证的是 Linux 侧核显能力。
+
+## 与 mz-linux 集成（2026-12-26）
+
+- `mz-linux-host` 已增加 `--encoder vaapi`，通过 ffmpeg `h264_vaapi` 子进程支持 VA-API 编码；默认仍为 OpenH264。
+- 在 10.0.0.108 的 KDE `:0`（3200×1440，编码 1280×576）上用 PC Flutter 客户端建立真实 WebRTC 会话：
+  - host 日志 `Linux H.264 视频轨已就绪 ... encoder="VA-API"`
+  - 客户端显示远端 KDE 桌面（Konsole/Dolphin），Rust FFI 纹理正常
+  - 截图见 `docs/screenshots/linux-vaapi/session.png`
+- 已知限制：VA-API 路径暂不支持 PLI 强制 IDR（依赖 2 秒 GOP），动态码率更新不会在进程内生效；头部两帧存在固定延迟。

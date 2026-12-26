@@ -29,6 +29,7 @@ Airhand 的 QUIC 链路；按“算法/交互/平台能力”逐项移植。
   NVENC / Quick Sync / AMF 物理编码器；硬件 MFT 只能验证枚举/失败回退，无法实测硬件编码性能。
 - [x] 对齐 Airhand `client/src-tauri/src/host/encoder/mf.rs`：硬件 MFT 只按输出类型枚举（不再限定 NV12 输入），硬件枚举不再强制 `ASYNCMFT`，并记录候选/最终编码器
 - [x] `--encoder auto|software` 选择策略（software 强制跳过硬件 MFT，便于驱动问题排查）
+- [x] Linux 核显 VA-API 编码后端（`mz-linux-host --encoder vaapi`，ffmpeg h264_vaapi；Intel AlderLake-S SR-IOV 上已用 PC Flutter 客户端建立真实 H.264 会话）
 - [ ] 修复 Quick Sync/AMF/NVENC 的 MFT 激活失败（当前 VM 无 GPU，需真实显卡机器验证）
 - [ ] 校验低延迟、无 B 帧、CBR/缓冲/GOP 参数并补充硬件编码基准
 - [ ] 视情况提供 HEVC/AV1 实验开关（不改变默认 H.264 兼容路径）

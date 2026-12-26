@@ -12,6 +12,7 @@
 在保持现有 WebRTC 传输不变的前提下，已按 P0–P5 路线补齐：
 
 - **P0**：Android 本地光标真实形状/位置绘制；
+- **P1**：Windows MFT 枚举/诊断与 `--encoder software`；Linux `--encoder vaapi` 接入 Intel 核显 H.264；
 - **P2**：仅观看、文件发送（进度/速度/剩余时间）、前台保活、灵敏度/滚动速度、HUD 折叠、显示器快速切换；
 - **P3**：Android 接收 Opus 系统音频、静音/恢复；保留诊断用 440Hz 测试音；
 - **P4**：PowerShell 远程终端、断线重连保留、命令历史；
