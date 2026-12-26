@@ -2,6 +2,7 @@
 //!
 //! 编码用于被控端 WebRTC 视频轨；解码用于主控端验证/调试窗口显示远端 H.264 画面。
 
+use crate::h264_vaapi::VaapiH264Encoder;
 use anyhow::{anyhow, bail, Result};
 use mz_core::image::RgbImage;
 use openh264::decoder::Decoder;
@@ -65,6 +66,96 @@ pub struct LinuxH264Encoder {
     height: u16,
     fps: u32,
     bitrate: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LinuxEncoderKind {
+    #[default]
+    OpenH264,
+    Vaapi,
+}
+
+impl LinuxEncoderKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "openh264" | "sw" | "software" => Some(Self::OpenH264),
+            "vaapi" | "hw" | "hardware" => Some(Self::Vaapi),
+            _ => None,
+        }
+    }
+}
+
+pub enum LinuxVideoEncoder {
+    OpenH264(LinuxH264Encoder),
+    Vaapi(VaapiH264Encoder),
+}
+
+impl LinuxVideoEncoder {
+    pub fn new(
+        kind: LinuxEncoderKind,
+        width: u16,
+        height: u16,
+        fps: u32,
+        bitrate: u32,
+    ) -> Result<Self> {
+        match kind {
+            LinuxEncoderKind::OpenH264 => Ok(Self::OpenH264(LinuxH264Encoder::new(
+                width, height, fps, bitrate,
+            )?)),
+            LinuxEncoderKind::Vaapi => Ok(Self::Vaapi(VaapiH264Encoder::new(
+                width, height, fps, bitrate,
+            )?)),
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::OpenH264(_) => "OpenH264",
+            Self::Vaapi(_) => "VA-API",
+        }
+    }
+
+    pub fn dimensions(&self) -> (u16, u16) {
+        match self {
+            Self::OpenH264(encoder) => encoder.dimensions(),
+            Self::Vaapi(encoder) => encoder.dimensions(),
+        }
+    }
+
+    pub fn fps(&self) -> u32 {
+        match self {
+            Self::OpenH264(encoder) => encoder.fps(),
+            Self::Vaapi(encoder) => encoder.fps(),
+        }
+    }
+
+    pub fn bitrate(&self) -> u32 {
+        match self {
+            Self::OpenH264(encoder) => encoder.bitrate(),
+            Self::Vaapi(encoder) => encoder.bitrate(),
+        }
+    }
+
+    pub fn request_key_frame(&mut self) {
+        match self {
+            Self::OpenH264(encoder) => encoder.request_key_frame(),
+            Self::Vaapi(encoder) => encoder.request_key_frame(),
+        }
+    }
+
+    pub fn set_bitrate(&mut self, bitrate: u32) -> u32 {
+        match self {
+            Self::OpenH264(encoder) => encoder.set_bitrate(bitrate),
+            Self::Vaapi(encoder) => encoder.set_bitrate(bitrate),
+        }
+    }
+
+    pub fn encode(&mut self, image: &RgbImage) -> Result<Vec<u8>> {
+        match self {
+            Self::OpenH264(encoder) => encoder.encode(image),
+            Self::Vaapi(encoder) => encoder.encode(image),
+        }
+    }
 }
 
 impl LinuxH264Encoder {

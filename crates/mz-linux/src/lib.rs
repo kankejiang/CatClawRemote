@@ -7,6 +7,7 @@
 pub mod clipboard;
 pub mod controller;
 pub mod h264;
+mod h264_vaapi;
 pub mod host;
 pub mod image;
 pub mod keymap;
@@ -18,7 +19,7 @@ pub use clipboard::X11Clipboard;
 pub use controller::{
     ControllerConnection, ControllerStats, FramePayload, LinuxControllerOptions, ReceivedFrame,
 };
-pub use h264::{LinuxH264Decoder, LinuxH264Encoder};
+pub use h264::{LinuxEncoderKind, LinuxH264Decoder, LinuxH264Encoder, LinuxVideoEncoder};
 pub use host::{LinuxHostHandle, LinuxHostOptions};
 pub use image::{decode_jpeg, encode_jpeg, scale_down, RgbImage};
 pub use keymap::key_to_keysym;

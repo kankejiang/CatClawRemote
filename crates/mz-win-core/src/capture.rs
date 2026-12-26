@@ -44,8 +44,8 @@ use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::Threading::AttachThreadInput;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DrawIconEx, GetClientRect, GetCursorInfo, GetForegroundWindow, GetIconInfo,
-    GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow,
-    CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HWND_TOP, ICONINFO, IsWindow, PW_RENDERFULLCONTENT,
+    GetWindowRect, GetWindowThreadProcessId, IsWindow, SetForegroundWindow, SetWindowPos,
+    ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HWND_TOP, ICONINFO, PW_RENDERFULLCONTENT,
     SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
 };
 /// 已初始化的屏幕捕获上下文（默认主显示器，可通过 [`WindowsScreen::new_for_monitor`] 选择）。
@@ -205,8 +205,10 @@ impl WindowsScreen {
     }
 
     pub fn window_alive(&self) -> bool {
-        self.window_hwnd
-            .map_or(true, |hwnd| unsafe { IsWindow(hwnd as *mut core::ffi::c_void) } != 0)
+        self.window_hwnd.map_or(
+            true,
+            |hwnd| unsafe { IsWindow(hwnd as *mut core::ffi::c_void) } != 0,
+        )
     }
 
     /// 窗口当前屏幕矩形（仅窗口捕获模式）；用于跟踪窗口移动后的输入映射。

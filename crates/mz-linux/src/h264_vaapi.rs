@@ -1,0 +1,280 @@
+//! Linux VA-API H.264 编码器（Intel iHD / `h264_vaapi`）。
+//!
+//! 通过 ffmpeg 子进程完成 RGB24 → NV12 → VA-API 编码，输出 Annex-B 访问单元。
+//! 帧边界由 [`AuSplitter`] 解析；PLI 关键帧请求暂不强制插入 IDR，依赖 2 秒 GOP。
+
+use anyhow::{bail, Context, Result};
+use mz_core::image::RgbImage;
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+pub struct VaapiH264Encoder {
+    child: Child,
+    stdin: ChildStdin,
+    frames: Receiver<Vec<u8>>,
+    reader: Option<JoinHandle<()>>,
+    width: u16,
+    height: u16,
+    fps: u32,
+    bitrate: u32,
+}
+
+impl VaapiH264Encoder {
+    pub fn new(width: u16, height: u16, fps: u32, bitrate: u32) -> Result<Self> {
+        if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
+            bail!("VA-API H.264 编码尺寸需为 16 的正整数倍: {width}x{height}");
+        }
+        let fps = fps.clamp(1, 60);
+        let device =
+            std::env::var("MZ_VAAPI_DEVICE").unwrap_or_else(|_| "/dev/dri/renderD128".to_string());
+        let gop = (fps.saturating_mul(2)).max(1);
+        let bitrate = bitrate.clamp(super::h264::MIN_BITRATE_BPS, super::h264::MAX_BITRATE_BPS);
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-vaapi_device",
+                &device,
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-s",
+                &format!("{width}x{height}"),
+                "-framerate",
+                &fps.to_string(),
+                "-i",
+                "pipe:0",
+                "-vf",
+                "format=nv12,hwupload",
+                "-c:v",
+                "h264_vaapi",
+                "-profile:v",
+                "high",
+                "-bf",
+                "0",
+                "-g",
+                &gop.to_string(),
+                "-b:v",
+                &bitrate.to_string(),
+                "-maxrate",
+                &bitrate.to_string(),
+                "-bufsize",
+                &bitrate.to_string(),
+                "-flush_packets",
+                "1",
+                "-f",
+                "h264",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("启动 ffmpeg/h264_vaapi 失败（请确认已安装 ffmpeg 与 iHD 驱动）")?;
+        let stdin = child.stdin.take().context("读取 ffmpeg stdin 失败")?;
+        let stdout = child.stdout.take().context("读取 ffmpeg stdout 失败")?;
+        let (tx, frames) = mpsc::channel();
+        let reader = thread::Builder::new()
+            .name("mz-linux-vaapi".to_string())
+            .spawn(move || read_access_units(stdout, tx))
+            .context("启动 VA-API 输出读取线程失败")?;
+        Ok(Self {
+            child,
+            stdin,
+            frames,
+            reader: Some(reader),
+            width,
+            height,
+            fps,
+            bitrate,
+        })
+    }
+
+    pub fn dimensions(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+
+    pub fn bitrate(&self) -> u32 {
+        self.bitrate
+    }
+
+    pub fn request_key_frame(&mut self) {
+        // ffmpeg pipe 没有低延迟的强制 IDR 通道；GOP 已设为 2 秒，等待下一个 IDR。
+    }
+
+    pub fn set_bitrate(&mut self, bitrate: u32) -> u32 {
+        self.bitrate = bitrate.clamp(super::h264::MIN_BITRATE_BPS, super::h264::MAX_BITRATE_BPS);
+        self.bitrate
+    }
+
+    pub fn encode(&mut self, image: &RgbImage) -> Result<Vec<u8>> {
+        if image.width != self.width || image.height != self.height {
+            bail!(
+                "输入帧尺寸 {}x{} 与 VA-API 编码器 {}x{} 不一致",
+                image.width,
+                image.height,
+                self.width,
+                self.height
+            );
+        }
+        self.stdin
+            .write_all(&image.data)
+            .context("写入 VA-API 编码器输入失败")?;
+        self.stdin.flush().context("刷新 VA-API 编码器输入失败")?;
+        match self.frames.recv_timeout(Duration::from_secs(5)) {
+            Ok(frame) => Ok(frame),
+            Err(RecvTimeoutError::Timeout) => {
+                bail!("等待 VA-API 编码输出超时（ffmpeg 可能未启用 h264_vaapi）")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                bail!("VA-API 编码进程已退出（请检查 /dev/dri/renderD128 与 iHD 驱动）")
+            }
+        }
+    }
+}
+
+impl Drop for VaapiH264Encoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+/// 从 ffmpeg 的 Annex-B 字节流中切出访问单元。
+struct AuSplitter {
+    buffer: Vec<u8>,
+    current: Vec<Vec<u8>>,
+    trailing: Vec<Vec<u8>>,
+    seen_vcl: bool,
+}
+
+impl AuSplitter {
+    fn new() -> Self {
+        Self {
+            buffer: Vec::new(),
+            current: Vec::new(),
+            trailing: Vec::new(),
+            seen_vcl: false,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        self.buffer.extend_from_slice(data);
+        let starts = start_codes(&self.buffer);
+        if starts.len() < 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for pair in starts.windows(2) {
+            let start = pair[0];
+            let end = pair[1];
+            let nal = self.buffer[start..end].to_vec();
+            self.accept_nal(nal, &mut out);
+        }
+        let last = *starts.last().unwrap_or(&0);
+        self.buffer.drain(..last);
+        out
+    }
+
+    fn accept_nal(&mut self, nal: Vec<u8>, out: &mut Vec<Vec<u8>>) {
+        let Some(header) = nal_header_type(&nal) else {
+            return;
+        };
+        let is_vcl = header == 1 || header == 5;
+        if is_vcl {
+            if self.seen_vcl {
+                let au = take_joined(&mut self.current);
+                if !au.is_empty() {
+                    out.push(au);
+                }
+                self.current = std::mem::take(&mut self.trailing);
+            }
+            self.current.push(nal);
+            self.seen_vcl = true;
+        } else if self.seen_vcl {
+            self.trailing.push(nal);
+        } else {
+            self.current.push(nal);
+        }
+    }
+
+    fn flush(&mut self) -> Option<Vec<u8>> {
+        self.current.append(&mut self.trailing);
+        let au = take_joined(&mut self.current);
+        self.seen_vcl = false;
+        if au.is_empty() {
+            None
+        } else {
+            Some(au)
+        }
+    }
+}
+
+fn take_joined(parts: &mut Vec<Vec<u8>>) -> Vec<u8> {
+    let total: usize = parts.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for part in parts.drain(..) {
+        out.extend_from_slice(&part);
+    }
+    out
+}
+
+fn start_codes(data: &[u8]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 2 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 {
+            if data[i + 2] == 1 {
+                starts.push(i);
+                i += 3;
+                continue;
+            }
+            if i + 3 < data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
+                starts.push(i);
+                i += 4;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    starts
+}
+
+fn nal_header_type(nal: &[u8]) -> Option<u8> {
+    let start = start_codes(nal).first().copied()?;
+    let sc = if nal.get(start + 2) == Some(&1) { 3 } else { 4 };
+    nal.get(start + sc).map(|byte| byte & 0x1f)
+}
+
+fn read_access_units(mut stdout: impl Read, tx: mpsc::Sender<Vec<u8>>) {
+    let mut splitter = AuSplitter::new();
+    let mut buffer = [0u8; 32 * 1024];
+    loop {
+        match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                for au in splitter.push(&buffer[..n]) {
+                    if tx.send(au).is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(au) = splitter.flush() {
+        let _ = tx.send(au);
+    }
+}
