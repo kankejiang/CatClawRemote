@@ -86,4 +86,8 @@ level=31
   - 截图见 `docs/screenshots/linux-vaapi/session.png`
 - 关键帧：收到 PLI 后下一次编码前重启 ffmpeg 编码器，输出新的 SPS/PPS/IDR；已用 headless 控制器验证首帧解码成功。
 - 连续画面：KDE 内 Konsole 持续刷新文本，10 秒会话收到 **64 帧**（HUD ≈7.0 fps、≈1.7 Mbps），H.264 硬件编码持续输出。
+- CPU 对比（同一 KDE 连续文本画面，10 秒会话，1280×576，host + ffmpeg 子进程合计）：
+  - VA-API：约 **19.6%** 单核，控制器收到 44 帧
+  - OpenH264：约 **19.4%** 单核，控制器收到 66 帧
+  - 说明 RGB→NV12 转换与 X11 抓屏仍占主要 CPU；硬件编码本身已 offload，但当前测试未体现总 CPU 下降。
 - 已知限制：动态码率更新不会在进程内生效；头部两帧存在固定延迟。
