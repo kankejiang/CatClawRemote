@@ -21,6 +21,7 @@ pub struct VaapiH264Encoder {
     fps: u32,
     bitrate: u32,
     primed: u8,
+    force_keyframe: bool,
 }
 
 impl VaapiH264Encoder {
@@ -96,6 +97,7 @@ impl VaapiH264Encoder {
             fps,
             bitrate,
             primed: 0,
+            force_keyframe: false,
         })
     }
 
@@ -112,7 +114,8 @@ impl VaapiH264Encoder {
     }
 
     pub fn request_key_frame(&mut self) {
-        // ffmpeg pipe 没有低延迟的强制 IDR 通道；GOP 已设为 2 秒，等待下一个 IDR。
+        // ffmpeg 管道无法直接插入 IDR；下一次编码前重启编码器，输出新的 SPS/PPS/IDR。
+        self.force_keyframe = true;
     }
 
     pub fn set_bitrate(&mut self, bitrate: u32) -> u32 {
@@ -129,6 +132,11 @@ impl VaapiH264Encoder {
                 self.width,
                 self.height
             );
+        }
+        if self.force_keyframe {
+            let replacement = Self::new(self.width, self.height, self.fps, self.bitrate)?;
+            let old = std::mem::replace(self, replacement);
+            drop(old);
         }
         self.stdin
             .write_all(&image.data)
