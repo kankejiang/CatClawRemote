@@ -20,6 +20,7 @@ pub struct VaapiH264Encoder {
     height: u16,
     fps: u32,
     bitrate: u32,
+    primed: bool,
 }
 
 impl VaapiH264Encoder {
@@ -65,6 +66,8 @@ impl VaapiH264Encoder {
                 &bitrate.to_string(),
                 "-bufsize",
                 &bitrate.to_string(),
+                "-async_depth",
+                "1",
                 "-flush_packets",
                 "1",
                 "-f",
@@ -92,6 +95,7 @@ impl VaapiH264Encoder {
             height,
             fps,
             bitrate,
+            primed: false,
         })
     }
 
@@ -130,6 +134,12 @@ impl VaapiH264Encoder {
             .write_all(&image.data)
             .context("写入 VA-API 编码器输入失败")?;
         self.stdin.flush().context("刷新 VA-API 编码器输入失败")?;
+        // h264_vaapi 至少需要下一帧到达后才稳定输出上一帧；第一帧先返回空，
+        // 由下一帧读取到上一帧的访问单元，形成固定一帧延迟。
+        if !self.primed {
+            self.primed = true;
+            return Ok(Vec::new());
+        }
         match self.frames.recv_timeout(Duration::from_secs(5)) {
             Ok(frame) => Ok(frame),
             Err(RecvTimeoutError::Timeout) => {
