@@ -85,4 +85,5 @@ level=31
   - 客户端显示远端 KDE 桌面（Konsole/Dolphin），Rust FFI 纹理正常
   - 截图见 `docs/screenshots/linux-vaapi/session.png`
 - 关键帧：收到 PLI 后下一次编码前重启 ffmpeg 编码器，输出新的 SPS/PPS/IDR；已用 headless 控制器验证首帧解码成功。
+- 连续画面：KDE 内 Konsole 持续刷新文本，10 秒会话收到 **64 帧**（HUD ≈7.0 fps、≈1.7 Mbps），H.264 硬件编码持续输出。
 - 已知限制：动态码率更新不会在进程内生效；头部两帧存在固定延迟。
