@@ -29,7 +29,7 @@
 | P3 Flutter Desktop 音频、音画同步、麦克风 | 未实现 | 桌面端播放/回传链路未接入 |
 | P4 ConPTY/ANSI/resize、独立 DataChannel、桌面终端 UI | 未实现 | 当前为管道终端 MVP；VM 嵌套控制台环境下 ConPTY 验证失败 |
 | P5 多显示器同时多路流、光标归属 | 未实现 | 仅支持单路显示器切换；VM 只有一块屏 |
-| P5 远程应用输入 | 部分 | WGC/PrintWindow 画面正常，窗口移动可跟随；已增加 `AttachThreadInput` 强制前台路径后再投递点击；手工测试中目标 Notepad 被第二个 Notepad 置前时，点击后目标窗口成功成为前台（`window_click_forces_foreground`）；仍需完整 WebRTC 会话点击验证 |
+| P5 远程应用输入 | 部分 | WGC/PrintWindow 画面正常，窗口移动可跟随；已增加 `AttachThreadInput` 强制前台路径后再投递点击，并在远程应用键盘输入前重申目标窗口前台；手工测试中目标 Notepad 被第二个 Notepad 置前时，点击后目标窗口成功成为前台（`window_click_forces_foreground`）；仍需完整 WebRTC 会话点击验证 |
 | P5 Windows 安全桌面（锁屏/UAC/登录界面） | 未验证 | 服务已有 `winsta0\Winlogon` 启动路径，但未在安全桌面实机验证 |
 
 ## 环境限制
