@@ -17,15 +17,25 @@
 - **P4 ConPTY/ANSI/resize、独立终端 DataChannel、桌面终端 UI**：当前为管道终端 MVP；嵌套控制台环境 ConPTY 验证失败。
 - **P5 多显示器同时多路流与光标归属**：VM 只有一块显示器，无法验证。
 - **P5 Windows 安全桌面（锁屏/UAC/登录界面）**：服务已有 `winsta0\Winlogon` 启动路径，但当前环境未做安全桌面实机验证。
-- **P5 远程应用输入**：画面捕获与坐标映射正常，但目标窗口被管理员终端占用/前台锁时，`SendInput` 与 `PostMessage` 均未成功触发 Chromium/Notepad 菜单点击。
+- **P5 远程应用输入**：已增加 `AttachThreadInput` 强制前台并用点击/键盘重申；Notepad 前后台切换测试通过，但完整 WebRTC 会话点击仍需联调验证。
+
+## 后续增强（Linux 核显 / 远程应用输入）
+
+- **P1 Linux VA-API**：`mz-linux-host --encoder vaapi` 接入 Intel iHD/VA-API，10.0.0.108（AlderLake-S SR-IOV）实测 720p30 22.3×、1080p30 10.5×，PC Flutter 客户端真实会话；连续画面 10 秒 64 帧。
+- **Linux X11 SHM**：截图改用 MIT-SHM，VA-API 场景 CPU 19.6% → 12.9%，OpenH264 19.4% → 10.7%。
+- **P1 健壮性**：VA-API 启动预检；设备不可用时自动回退 OpenH264（实测 34 帧）。
+- **P5 远程应用输入**：点击/键盘前用 `AttachThreadInput` 强制目标窗口前台；交互式 Notepad 测试验证后台窗口可被拉回前台。
 
 ## 验证状态
 
 - Android 单测：47/47。
+- `cargo test -p mz-linux --lib`：11/11。
+- `cargo test -p mz-win-core input`：7 passed，1 个需交互式桌面的前台测试默认 ignored。
 - `mz-core`：55 通过、10 个因受限测试进程无法写 `%TEMP%` 失败。
 - `mz-win-core`：42 通过、3 个环境相关失败（WGC/GDI、服务 ACL、管道终端）。
 - `cargo check -p mz-host -p mz-win-core`：通过。
-- 当前 host 以 `--auto-accept --file-dir ... --encoder software --keep-awake` 运行，Android 已连接 1024×768。
+- 当前 Windows host 以 `--auto-accept --file-dir ... --encoder software --keep-awake` 运行；本次 DSH 进程下 WGC 被拒后回退 GDI。
+- Linux 10.0.0.108 以 `--encoder vaapi` 运行，KDE X11 桌面可被 PC Flutter 客户端连接。
 
 详细证据见 [`airhand-verification-status.md`](airhand-verification-status.md)，阶段计划见
 [`airhand-porting-plan.md`](airhand-porting-plan.md)。
