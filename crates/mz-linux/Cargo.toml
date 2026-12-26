@@ -23,4 +23,5 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.30.0", features = ["v4"] }
 webrtc = "0.21.5"
-x11rb = { version = "0.14.0", features = ["xtest"] }
+x11rb = { version = "0.14.0", features = ["xtest", "shm"] }
+libc = "0.2"

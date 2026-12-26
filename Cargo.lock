@@ -1794,6 +1794,7 @@ dependencies = [
  "bytes",
  "jpeg-decoder",
  "jpeg-encoder",
+ "libc",
  "minifb",
  "mz-core",
  "mz-ddns",

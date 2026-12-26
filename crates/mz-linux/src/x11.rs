@@ -5,9 +5,17 @@
 use crate::image::RgbImage;
 use crate::protocol::InputEvent;
 use anyhow::{bail, Context, Result};
+#[cfg(unix)]
+use libc::{mmap, munmap, MAP_FAILED, MAP_SHARED, PROT_READ, PROT_WRITE};
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
+use std::ptr::null_mut;
 use std::sync::Mutex;
 use x11rb::connection::{Connection, RequestConnection};
+#[cfg(unix)]
+use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Window};
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
@@ -33,7 +41,20 @@ pub struct X11Screen {
     spare_keycode: Mutex<Option<u8>>,
     /// 空闲 keycode 当前保留的 keysym（xev 等客户端按事件 keycode 解析 keysym，映射需保持到下次更新）。
     spare_mapped_keysym: Mutex<Option<u32>>,
+    #[cfg(unix)]
+    shm: Option<ShmCapture>,
 }
+
+#[cfg(unix)]
+struct ShmCapture {
+    seg: shm::Seg,
+    addr: *mut u8,
+    size: usize,
+}
+
+// X11Screen 只在单一异步任务中顺序访问；共享内存指针由该任务独占。
+#[cfg(unix)]
+unsafe impl Send for ShmCapture {}
 
 /// 解析 X11 Unicode keysym（`0x01000000 + 码点`）；非 Unicode keysym 或非法码点返回 `None`。
 pub fn unicode_codepoint(keysym: u32) -> Option<u32> {
@@ -46,6 +67,83 @@ pub fn unicode_codepoint(keysym: u32) -> Option<u32> {
     }
     char::from_u32(codepoint)?;
     Some(codepoint)
+}
+
+#[cfg(unix)]
+fn create_shm(conn: &RustConnection, width: u16, height: u16) -> Result<Option<ShmCapture>> {
+    if conn
+        .extension_information(shm::X11_EXTENSION_NAME)
+        .context("查询 MIT-SHM 扩展失败")?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let size = u32::from(width) * u32::from(height) * 4;
+    if size == 0 {
+        return Ok(None);
+    }
+    let seg = conn.generate_id().context("生成 SHM 段 ID 失败")?;
+    let reply = conn
+        .shm_create_segment(seg, size, false)
+        .context("创建 X11 SHM 段失败")?
+        .reply()
+        .context("读取 X11 SHM 段失败")?;
+    let addr = unsafe {
+        mmap(
+            null_mut(),
+            size as usize,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            reply.shm_fd.as_raw_fd(),
+            0,
+        )
+    };
+    if addr == MAP_FAILED {
+        let _ = conn.shm_detach(seg);
+        return Ok(None);
+    }
+    Ok(Some(ShmCapture {
+        seg,
+        addr: addr as *mut u8,
+        size: size as usize,
+    }))
+}
+
+fn rgb_from_pixels(data: &[u8], width: u16, height: u16, lsb_first: bool) -> Result<RgbImage> {
+    let pixels = width as usize * height as usize;
+    if pixels == 0 || data.len() < pixels * 3 {
+        bail!(
+            "屏幕截图数据长度异常: {} 字节（{}x{}）",
+            data.len(),
+            width,
+            height
+        );
+    }
+    let bpp = data.len() / pixels;
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    match (bpp, lsb_first) {
+        (4, true) => {
+            let (pixels4, _) = data.as_chunks::<4>();
+            for px in pixels4 {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            }
+        }
+        (4, false) => {
+            let (pixels4, _) = data.as_chunks::<4>();
+            for px in pixels4 {
+                rgb.extend_from_slice(&[px[1], px[2], px[3]]);
+            }
+        }
+        (3, true) => {
+            let (pixels3, _) = data.as_chunks::<3>();
+            for px in pixels3 {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            }
+        }
+        (3, false) => rgb.extend_from_slice(&data[..pixels * 3]),
+        _ => bail!("不支持的屏幕像素格式: 每像素 {bpp} 字节"),
+    }
+    RgbImage::new(width, height, rgb)
 }
 
 impl X11Screen {
@@ -67,6 +165,14 @@ impl X11Screen {
         let width = screen.width_in_pixels;
         let height = screen.height_in_pixels;
         let lsb_first = setup.image_byte_order == ImageOrder::LSB_FIRST;
+        #[cfg(unix)]
+        let shm = match create_shm(&conn, width, height) {
+            Ok(shm) => shm,
+            Err(err) => {
+                tracing::debug!(%err, "X11 SHM 初始化失败，使用普通 XGetImage");
+                None
+            }
+        };
 
         // 建立 keysym → keycode 映射（每个 keycode 的所有列都登记，后出现的 Shift 变体不覆盖基础键位）。
         let min = setup.min_keycode;
@@ -108,6 +214,8 @@ impl X11Screen {
             keysyms_per_keycode: per.min(u8::MAX as usize) as u8,
             spare_keycode: Mutex::new(spare_keycode),
             spare_mapped_keysym: Mutex::new(None),
+            #[cfg(unix)]
+            shm,
         })
     }
 
@@ -117,6 +225,26 @@ impl X11Screen {
 
     /// 截取整个根窗口并转换为 RGB。
     pub fn capture(&self) -> Result<RgbImage> {
+        #[cfg(unix)]
+        if let Some(shm) = &self.shm {
+            self.conn
+                .shm_get_image(
+                    self.root,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    u32::MAX,
+                    u8::from(ImageFormat::Z_PIXMAP),
+                    shm.seg,
+                    0,
+                )
+                .context("请求 SHM 屏幕截图失败")?
+                .reply()
+                .context("读取 SHM 屏幕截图失败")?;
+            let data = unsafe { std::slice::from_raw_parts(shm.addr, shm.size) };
+            return rgb_from_pixels(data, self.width, self.height, self.lsb_first);
+        }
         let reply = self
             .conn
             .get_image(
@@ -131,43 +259,7 @@ impl X11Screen {
             .context("请求屏幕截图失败")?
             .reply()
             .context("读取屏幕截图失败")?;
-        let pixels = self.width as usize * self.height as usize;
-        let data = &reply.data;
-        if pixels == 0 || data.len() < pixels * 3 {
-            bail!(
-                "屏幕截图数据长度异常: {} 字节（{}x{}）",
-                data.len(),
-                self.width,
-                self.height
-            );
-        }
-        let bpp = data.len() / pixels;
-        let mut rgb = Vec::with_capacity(pixels * 3);
-        match (bpp, self.lsb_first) {
-            (4, true) => {
-                // 小端 32 位像素：B G R X
-                let (pixels4, _) = data.as_chunks::<4>();
-                for px in pixels4 {
-                    rgb.extend_from_slice(&[px[2], px[1], px[0]]);
-                }
-            }
-            (4, false) => {
-                // 大端 32 位像素：X R G B
-                let (pixels4, _) = data.as_chunks::<4>();
-                for px in pixels4 {
-                    rgb.extend_from_slice(&[px[1], px[2], px[3]]);
-                }
-            }
-            (3, true) => {
-                let (pixels3, _) = data.as_chunks::<3>();
-                for px in pixels3 {
-                    rgb.extend_from_slice(&[px[2], px[1], px[0]]);
-                }
-            }
-            (3, false) => rgb.extend_from_slice(&data[..pixels * 3]),
-            _ => bail!("不支持的屏幕像素格式: 每像素 {bpp} 字节"),
-        }
-        RgbImage::new(self.width, self.height, rgb)
+        rgb_from_pixels(&reply.data, self.width, self.height, self.lsb_first)
     }
 
     /// 应用一条来自主控端的输入事件（坐标已归一化到 0..=1）。
@@ -309,6 +401,13 @@ impl X11Screen {
 
 impl Drop for X11Screen {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(shm) = self.shm.take() {
+            unsafe {
+                munmap(shm.addr as *mut core::ffi::c_void, shm.size);
+            }
+            let _ = self.conn.shm_detach(shm.seg);
+        }
         let keycode = match self.spare_keycode.get_mut() {
             Ok(option) => *option,
             Err(error) => *error.into_inner(),
