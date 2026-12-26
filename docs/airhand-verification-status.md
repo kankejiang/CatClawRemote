@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | P0 | Android 本地光标模式 | 真机解析 `cursor/cursor_shape`，视频帧不再合成光标，形状未到达时回退箭头；Android 端已实机使用 |
 | P1 | 编码器枚举/诊断 + 软件回退 | 日志记录候选/最终 MFT；VM 无 GPU 时选择 `H264 Encoder MFT`；`--encoder software` 强制跳过硬件 MFT |
-| P1 | Linux 核显 VA-API 编码 | 10.0.0.108 Intel AlderLake-S（SR-IOV）iHD/VA-API：720p30 22.3×、1080p30 10.5×；`mz-linux-host --encoder vaapi` + Flutter 客户端真实会话；连续画面 10s 收到 64 帧；CPU 对比 VAAPI 19.6% vs OpenH264 19.4%（转换/抓屏占主导） |
+| P1 | Linux 核显 VA-API 编码 | 10.0.0.108 Intel AlderLake-S（SR-IOV）iHD/VA-API：720p30 22.3×、1080p30 10.5×；`mz-linux-host --encoder vaapi` + Flutter 客户端真实会话；连续画面 10s 收到 64 帧；X11 SHM 截图后 CPU VAAPI 12.9% / OpenH264 10.7%（此前 19.6%/19.4%） |
 | P2 | 仅观看、文件发送、前台保活、灵敏度/滚动速度、HUD 折叠 | 文件选择器真实路径 37B + SHA-256 通过；打开系统选择器 40s 不断连；HUD 可折叠 |
 | P2 | 显示器列表与热切换 | Android 列表显示当前显示器；切换时 host 重建捕获/编码器且会话不中断（VM 单显示器路径） |
 | P3 | Android Opus 播放 | 440Hz 测试音下 AudioTrack 活跃；真实 WASAPI loopback 44.1kHz → 48kHz Opus，Android 持续消费帧 |
