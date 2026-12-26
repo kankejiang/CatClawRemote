@@ -6,6 +6,7 @@
 use anyhow::{bail, Context, Result};
 use mz_core::image::RgbImage;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -32,6 +33,37 @@ impl VaapiH264Encoder {
         let fps = fps.clamp(1, 60);
         let device =
             std::env::var("MZ_VAAPI_DEVICE").unwrap_or_else(|_| "/dev/dri/renderD128".to_string());
+        if !Path::new(&device).exists() {
+            bail!("VA-API 设备不存在: {device}（可用 MZ_VAAPI_DEVICE 指定 render node）");
+        }
+        let probe = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-vaapi_device",
+                &device,
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=1",
+                "-frames:v",
+                "1",
+                "-vf",
+                "format=nv12,hwupload",
+                "-c:v",
+                "h264_vaapi",
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("执行 VA-API 预检失败（请确认已安装 ffmpeg）")?;
+        if !probe.success() {
+            bail!("VA-API 设备不可用或 h264_vaapi 不可用: {device}");
+        }
         let gop = (fps.saturating_mul(2)).max(1);
         let bitrate = bitrate.clamp(super::h264::MIN_BITRATE_BPS, super::h264::MAX_BITRATE_BPS);
         let mut child = Command::new("ffmpeg")

@@ -25,6 +25,23 @@ use tokio::time::MissedTickBehavior;
 use webrtc::data_channel::{DataChannelEvent, RTCDataChannelMessage};
 use webrtc::peer_connection::RTCPeerConnectionState;
 
+fn create_h264_encoder(
+    kind: LinuxEncoderKind,
+    width: u16,
+    height: u16,
+    fps: u32,
+    bitrate: u32,
+) -> Result<LinuxVideoEncoder> {
+    match LinuxVideoEncoder::new(kind, width, height, fps, bitrate) {
+        Ok(encoder) => Ok(encoder),
+        Err(err) if kind == LinuxEncoderKind::Vaapi => {
+            tracing::warn!(%err, "VA-API 编码器初始化失败，回退 OpenH264 软件编码");
+            LinuxVideoEncoder::new(LinuxEncoderKind::OpenH264, width, height, fps, bitrate)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Linux 被控端运行参数。
 #[derive(Clone)]
 pub struct LinuxHostOptions {
@@ -404,7 +421,7 @@ async fn handle_session(
         let (sw, sh) = screen.size();
         let (width, height) = video_dimensions(sw, sh, tuning.max_width);
         let bitrate = video_bitrate(&tuning);
-        match LinuxVideoEncoder::new(options.encoder, width, height, tuning.fps, bitrate) {
+        match create_h264_encoder(options.encoder, width, height, tuning.fps, bitrate) {
             Ok(encoder) => {
                 tracing::info!(
                     width,
@@ -521,277 +538,353 @@ async fn handle_session(
 
     loop {
         tokio::select! {
-                state = recv_peer_state(&mut peer_states) => {
-                    match state {
-                        Some(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) | None => {
-                            tracing::info!(?state, "WebRTC 连接已结束，会话关闭");
-                            break;
+                    state = recv_peer_state(&mut peer_states) => {
+                        match state {
+                            Some(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) | None => {
+                                tracing::info!(?state, "WebRTC 连接已结束，会话关闭");
+                                break;
+                            }
+                            Some(other) => tracing::debug!(?other, "WebRTC 连接状态变化"),
                         }
-                        Some(other) => tracing::debug!(?other, "WebRTC 连接状态变化"),
                     }
-                }
-                event = dc.poll() => {
-                    match event {
-                        Some(DataChannelEvent::OnOpen) => {
-                            opened = true;
-                            last_ack_at = Instant::now();
-                            if video_mode {
-                                tracing::info!("被控端 DataChannel 已打开，使用 H.264 视频轨推送 Linux 屏幕画面");
-                            } else {
-                                tracing::info!("被控端 DataChannel 已打开，开始推送 JPEG 屏幕画面");
-                            }
-                            let (width, height) = screen.size();
-                            let hello = ControlMessage::Hello { width, height }.to_json()?;
-                            dc.send_text(&hello).await.context("发送 hello 失败")?;
-                        }
-                        Some(DataChannelEvent::OnMessage(message)) => {
-                            let reply = handle_control_message(
-                                screen,
-                                message,
-                                &mut awaiting_ack,
-                                seq,
-                                &mut last_acked_seq,
-                                &mut tuning,
-                            );
-                            if reply.new_ack {
+                    event = dc.poll() => {
+                        match event {
+                            Some(DataChannelEvent::OnOpen) => {
+                                opened = true;
                                 last_ack_at = Instant::now();
+                                if video_mode {
+                                    tracing::info!("被控端 DataChannel 已打开，使用 H.264 视频轨推送 Linux 屏幕画面");
+                                } else {
+                                    tracing::info!("被控端 DataChannel 已打开，开始推送 JPEG 屏幕画面");
+                                }
+                                let (width, height) = screen.size();
+                                let hello = ControlMessage::Hello { width, height }.to_json()?;
+                                dc.send_text(&hello).await.context("发送 hello 失败")?;
                             }
-                            if let Some(ts) = reply.pong_ts {
-                                let pong = ControlMessage::Pong { ts }.to_json()?;
-                                dc.send_text(&pong).await.context("发送 pong 失败")?;
-                            }
-                            if reply.config_changed {
-                                frame_interval = tuning.frame_interval();
-                                ack_timeout = (frame_interval * 3).max(Duration::from_millis(500));
-                                ticker = tokio::time::interval(frame_interval);
-                                ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-                                // 新编码器必须从关键帧重新开始，即使画面静止也要送一帧。
-                                frame_dedupe.reset();
-                                force_next_frame = true;
-                                tracing::info!(
-                                    fps = tuning.fps,
-                                    max_width = tuning.max_width,
-                                    quality = tuning.quality,
-                                    "已应用主控端串流配置"
+                            Some(DataChannelEvent::OnMessage(message)) => {
+                                let reply = handle_control_message(
+                                    screen,
+                                    message,
+                                    &mut awaiting_ack,
+                                    seq,
+                                    &mut last_acked_seq,
+                                    &mut tuning,
                                 );
-                                if let Some((encoder, sender)) = h264.take() {
-                                    drop(encoder);
-                                    let (sw, sh) = screen.size();
-                                    let (width, height) = video_dimensions(sw, sh, tuning.max_width);
-                                    let bitrate = video_bitrate(&tuning);
-        match LinuxVideoEncoder::new(options.encoder, width, height, tuning.fps, bitrate) {
-                                        Ok(new_encoder) => {
-                                            tracing::info!(
-                                                width,
-                                                height,
-                                                fps = tuning.fps,
-                                                bitrate,
-                                                "已按新串流配置重建 Linux H.264 编码器"
-                                            );
-                                            adaptive = AdaptiveBitrate::new(bitrate);
-                                            let stats = sender.bandwidth_stats();
-                                            seen_gcc_updates = stats.estimate_updates;
-                                            seen_rr_reports = stats.rr_reports;
-                                            let now = StdInstant::now();
-                                            if let Some(target) = stats.target_bps {
-                                                adaptive.observe_gcc(now, target);
+                                if reply.new_ack {
+                                    last_ack_at = Instant::now();
+                                }
+                                if let Some(ts) = reply.pong_ts {
+                                    let pong = ControlMessage::Pong { ts }.to_json()?;
+                                    dc.send_text(&pong).await.context("发送 pong 失败")?;
+                                }
+                                if reply.config_changed {
+                                    frame_interval = tuning.frame_interval();
+                                    ack_timeout = (frame_interval * 3).max(Duration::from_millis(500));
+                                    ticker = tokio::time::interval(frame_interval);
+                                    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                                    // 新编码器必须从关键帧重新开始，即使画面静止也要送一帧。
+                                    frame_dedupe.reset();
+                                    force_next_frame = true;
+                                    tracing::info!(
+                                        fps = tuning.fps,
+                                        max_width = tuning.max_width,
+                                        quality = tuning.quality,
+                                        "已应用主控端串流配置"
+                                    );
+                                    if let Some((encoder, sender)) = h264.take() {
+                                        drop(encoder);
+                                        let (sw, sh) = screen.size();
+                                        let (width, height) = video_dimensions(sw, sh, tuning.max_width);
+                                        let bitrate = video_bitrate(&tuning);
+        match create_h264_encoder(options.encoder, width, height, tuning.fps, bitrate) {
+                                            Ok(new_encoder) => {
+                                                tracing::info!(
+                                                    width,
+                                                    height,
+                                                    fps = tuning.fps,
+                                                    bitrate,
+                                                    "已按新串流配置重建 Linux H.264 编码器"
+                                                );
+                                                adaptive = AdaptiveBitrate::new(bitrate);
+                                                let stats = sender.bandwidth_stats();
+                                                seen_gcc_updates = stats.estimate_updates;
+                                                seen_rr_reports = stats.rr_reports;
+                                                let now = StdInstant::now();
+                                                if let Some(target) = stats.target_bps {
+                                                    adaptive.observe_gcc(now, target);
+                                                }
+                                                if let Some(loss) = stats.rr_fraction_lost {
+                                                    adaptive.observe_receiver_report(now, loss);
+                                                }
+                                                h264 = Some((new_encoder, sender));
                                             }
-                                            if let Some(loss) = stats.rr_fraction_lost {
-                                                adaptive.observe_receiver_report(now, loss);
+                                            Err(err) => {
+                                                tracing::warn!(%err, "重建 Linux H.264 编码器失败，回退 JPEG over DataChannel");
+                                                video_mode = false;
                                             }
-                                            h264 = Some((new_encoder, sender));
-                                        }
-                                        Err(err) => {
-                                            tracing::warn!(%err, "重建 Linux H.264 编码器失败，回退 JPEG over DataChannel");
-                                            video_mode = false;
                                         }
                                     }
                                 }
-                            }
-                            if let Some(file_message) = reply.file_control {
-                                let kind = file_message.kind();
-                                if let Some(receiver) = file_receiver.as_mut() {
-                                    // 逐文件确认（L11）：仅对校验合法的 offer（且当前无活动接收）提示终端 y/N。
-                                    let mut user_rejected_id: Option<String> = None;
-                                    if options.file_confirm && !receiver.is_active() {
-                                        if let ControlMessage::FileOffer {
-                                            id,
-                                            name,
-                                            size,
-                                            sha256,
-                                        } = &file_message
-                                        {
-                                            if mz_core::file::validate_file_offer(
-                                                id, name, *size, sha256,
-                                            )
-                                            .is_ok()
-                                                && !mz_lan::prompt_file_confirmation(name, *size)
-                                                    .await
+                                if let Some(file_message) = reply.file_control {
+                                    let kind = file_message.kind();
+                                    if let Some(receiver) = file_receiver.as_mut() {
+                                        // 逐文件确认（L11）：仅对校验合法的 offer（且当前无活动接收）提示终端 y/N。
+                                        let mut user_rejected_id: Option<String> = None;
+                                        if options.file_confirm && !receiver.is_active() {
+                                            if let ControlMessage::FileOffer {
+                                                id,
+                                                name,
+                                                size,
+                                                sha256,
+                                            } = &file_message
                                             {
-                                                user_rejected_id =
-                                                    Some(id.chars().take(64).collect());
+                                                if mz_core::file::validate_file_offer(
+                                                    id, name, *size, sha256,
+                                                )
+                                                .is_ok()
+                                                    && !mz_lan::prompt_file_confirmation(name, *size)
+                                                        .await
+                                                {
+                                                    user_rejected_id =
+                                                        Some(id.chars().take(64).collect());
+                                                }
                                             }
                                         }
-                                    }
-                                    if let Some(id) = user_rejected_id {
-                                        tracing::info!(kind, "用户拒绝接收远端文件");
+                                        if let Some(id) = user_rejected_id {
+                                            tracing::info!(kind, "用户拒绝接收远端文件");
+                                            send_file_reply(
+                                                &dc,
+                                                ControlMessage::FileReject {
+                                                    id,
+                                                    reason: "user_rejected".to_string(),
+                                                },
+                                            )
+                                            .await;
+                                        } else if let Some(response) = receiver.on_control(file_message)
+                                        {
+                                            send_file_reply(&dc, response).await;
+                                        }
+                                    } else if let ControlMessage::FileOffer { id, .. } = file_message {
+                                        tracing::info!(kind, "文件传输未启用，拒绝 file_offer");
                                         send_file_reply(
                                             &dc,
                                             ControlMessage::FileReject {
-                                                id,
-                                                reason: "user_rejected".to_string(),
+                                                id: id.chars().take(64).collect(),
+                                                reason: "file_transfer_disabled".to_string(),
                                             },
                                         )
                                         .await;
-                                    } else if let Some(response) = receiver.on_control(file_message)
-                                    {
+                                    } else {
+                                        tracing::debug!(kind, "忽略文件传输控制消息（未启用文件接收）");
+                                    }
+                                }
+                                if let Some(text) = reply.remote_clipboard {
+                                    if let Some(clipboard) = clipboard.as_ref() {
+                                        let chars = text.chars().count();
+                                        clipboard.set_text(text);
+                                        tracing::info!(chars, "已应用主控端剪贴板文本到 Linux CLIPBOARD");
+                                    }
+                                }
+                            }
+                            Some(DataChannelEvent::OnClose) | None => {
+                                tracing::info!("DataChannel 已关闭，会话结束");
+                                break;
+                            }
+                            Some(DataChannelEvent::OnError) => {
+                                tracing::warn!("DataChannel 报告错误");
+                            }
+                            _ => {}
+                        }
+                    }
+                    incoming_file = file_dc_rx.recv(), if file_dc_rx_open => {
+                        match incoming_file {
+                            Some(channel) => {
+                                tracing::info!("文件 DataChannel 已就绪，开始处理文件分块");
+                                file_channel = Some(channel);
+                            }
+                            None => tracing::debug!("文件 DataChannel 接收端已关闭"),
+                        }
+                        file_dc_rx_open = false;
+                    }
+                    file_event = poll_optional_channel(file_channel.clone()) => {
+                        match file_event {
+                            Some(DataChannelEvent::OnOpen) => tracing::debug!("文件 DataChannel 已打开"),
+                            Some(DataChannelEvent::OnMessage(message)) if !message.is_string => {
+                                if let Some(receiver) = file_receiver.as_mut() {
+                                    if let Some(response) = receiver.on_chunk(&message.data) {
                                         send_file_reply(&dc, response).await;
                                     }
-                                } else if let ControlMessage::FileOffer { id, .. } = file_message {
-                                    tracing::info!(kind, "文件传输未启用，拒绝 file_offer");
-                                    send_file_reply(
-                                        &dc,
-                                        ControlMessage::FileReject {
-                                            id: id.chars().take(64).collect(),
-                                            reason: "file_transfer_disabled".to_string(),
-                                        },
-                                    )
-                                    .await;
-                                } else {
-                                    tracing::debug!(kind, "忽略文件传输控制消息（未启用文件接收）");
                                 }
                             }
-                            if let Some(text) = reply.remote_clipboard {
-                                if let Some(clipboard) = clipboard.as_ref() {
-                                    let chars = text.chars().count();
-                                    clipboard.set_text(text);
-                                    tracing::info!(chars, "已应用主控端剪贴板文本到 Linux CLIPBOARD");
-                                }
+                            Some(DataChannelEvent::OnMessage(_)) => {}
+                            Some(DataChannelEvent::OnClose) | None => {
+                                tracing::debug!("文件 DataChannel 已关闭");
+                                file_channel = None;
                             }
+                            _ => {}
                         }
-                        Some(DataChannelEvent::OnClose) | None => {
-                            tracing::info!("DataChannel 已关闭，会话结束");
-                            break;
-                        }
-                        Some(DataChannelEvent::OnError) => {
-                            tracing::warn!("DataChannel 报告错误");
-                        }
-                        _ => {}
                     }
-                }
-                incoming_file = file_dc_rx.recv(), if file_dc_rx_open => {
-                    match incoming_file {
-                        Some(channel) => {
-                            tracing::info!("文件 DataChannel 已就绪，开始处理文件分块");
-                            file_channel = Some(channel);
-                        }
-                        None => tracing::debug!("文件 DataChannel 接收端已关闭"),
-                    }
-                    file_dc_rx_open = false;
-                }
-                file_event = poll_optional_channel(file_channel.clone()) => {
-                    match file_event {
-                        Some(DataChannelEvent::OnOpen) => tracing::debug!("文件 DataChannel 已打开"),
-                        Some(DataChannelEvent::OnMessage(message)) if !message.is_string => {
-                            if let Some(receiver) = file_receiver.as_mut() {
-                                if let Some(response) = receiver.on_chunk(&message.data) {
-                                    send_file_reply(&dc, response).await;
+                    Some(text) = recv_optional_clipboard(&mut local_clipboard_rx) => {
+                        if opened {
+                            let outbound = truncate_clipboard(&text);
+                            if !outbound.is_empty() {
+                                match (ControlMessage::Clipboard { text: outbound.clone() }).to_json() {
+                                    Ok(json) => {
+                                        if let Err(err) = dc.send_text(&json).await {
+                                            tracing::warn!(%err, "发送剪贴板文本失败");
+                                        } else {
+                                            tracing::info!(
+                                                chars = outbound.chars().count(),
+                                                "已发送 Linux 剪贴板文本到主控端"
+                                            );
+                                        }
+                                    }
+                                    Err(err) => tracing::warn!(%err, "序列化剪贴板文本失败"),
                                 }
                             }
                         }
-                        Some(DataChannelEvent::OnMessage(_)) => {}
-                        Some(DataChannelEvent::OnClose) | None => {
-                            tracing::debug!("文件 DataChannel 已关闭");
-                            file_channel = None;
-                        }
-                        _ => {}
                     }
-                }
-                Some(text) = recv_optional_clipboard(&mut local_clipboard_rx) => {
-                    if opened {
-                        let outbound = truncate_clipboard(&text);
-                        if !outbound.is_empty() {
-                            match (ControlMessage::Clipboard { text: outbound.clone() }).to_json() {
-                                Ok(json) => {
-                                    if let Err(err) = dc.send_text(&json).await {
-                                        tracing::warn!(%err, "发送剪贴板文本失败");
-                                    } else {
+                    _ = ticker.tick() => {
+                        if !opened {
+                            continue;
+                        }
+                        if let Some((encoder, sender)) = h264.as_mut() {
+                            // H.264 视频轨：不走 JPEG 的 frame_ack 背压，按帧间隔编码推送。
+                            // 主控端通过 RTCP PLI/FIR 请求关键帧时，让下一帧强制输出 IDR，并且
+                            // 即使画面静止也强制发送一次（否则对端丢包后无法恢复）。
+                            let mut force_frame = force_next_frame;
+                            if sender.take_keyframe_request() {
+                                encoder.request_key_frame();
+                                force_frame = true;
+                                force_next_frame = true;
+                            }
+                            let now = StdInstant::now();
+                            let stats = sender.bandwidth_stats();
+                            if stats.estimate_updates != seen_gcc_updates {
+                                seen_gcc_updates = stats.estimate_updates;
+                                if let Some(target) = stats.target_bps {
+                                    if !gcc_announced {
+                                        gcc_announced = true;
                                         tracing::info!(
-                                            chars = outbound.chars().count(),
-                                            "已发送 Linux 剪贴板文本到主控端"
+                                            target_bps = target,
+                                            twcc_feedback_packets = stats.twcc_feedback_packets,
+                                            "收到 TWCC/GCC 带宽估计，启用 Linux H.264 码率自适应"
+                                        );
+                                    } else {
+                                        tracing::debug!(
+                                            target_bps = target,
+                                            updates = stats.estimate_updates,
+                                            "GCC 带宽估计更新"
                                         );
                                     }
+                                    adaptive.observe_gcc(now, target);
                                 }
-                                Err(err) => tracing::warn!(%err, "序列化剪贴板文本失败"),
                             }
-                        }
-                    }
-                }
-                _ = ticker.tick() => {
-                    if !opened {
-                        continue;
-                    }
-                    if let Some((encoder, sender)) = h264.as_mut() {
-                        // H.264 视频轨：不走 JPEG 的 frame_ack 背压，按帧间隔编码推送。
-                        // 主控端通过 RTCP PLI/FIR 请求关键帧时，让下一帧强制输出 IDR，并且
-                        // 即使画面静止也强制发送一次（否则对端丢包后无法恢复）。
-                        let mut force_frame = force_next_frame;
-                        if sender.take_keyframe_request() {
-                            encoder.request_key_frame();
-                            force_frame = true;
-                            force_next_frame = true;
-                        }
-                        let now = StdInstant::now();
-                        let stats = sender.bandwidth_stats();
-                        if stats.estimate_updates != seen_gcc_updates {
-                            seen_gcc_updates = stats.estimate_updates;
-                            if let Some(target) = stats.target_bps {
-                                if !gcc_announced {
-                                    gcc_announced = true;
-                                    tracing::info!(
-                                        target_bps = target,
-                                        twcc_feedback_packets = stats.twcc_feedback_packets,
-                                        "收到 TWCC/GCC 带宽估计，启用 Linux H.264 码率自适应"
-                                    );
-                                } else {
-                                    tracing::debug!(
-                                        target_bps = target,
-                                        updates = stats.estimate_updates,
-                                        "GCC 带宽估计更新"
-                                    );
+                            if stats.rr_reports != seen_rr_reports {
+                                seen_rr_reports = stats.rr_reports;
+                                if let Some(loss) = stats.rr_fraction_lost {
+                                    adaptive.observe_receiver_report(now, loss);
                                 }
-                                adaptive.observe_gcc(now, target);
                             }
-                        }
-                        if stats.rr_reports != seen_rr_reports {
-                            seen_rr_reports = stats.rr_reports;
-                            if let Some(loss) = stats.rr_fraction_lost {
-                                adaptive.observe_receiver_report(now, loss);
-                            }
-                        }
-                        if let Some(change) = adaptive.tick(now) {
-                            let previous = encoder.bitrate();
-                            let applied = encoder.set_bitrate(change.bitrate_bps);
-                            tracing::info!(
-                                previous_bitrate = previous,
-                                bitrate = applied,
-                                reason = change.reason,
-                                base_bitrate = adaptive.base_bps(),
-                                gcc_target = stats.target_bps,
-                                gcc_updates = stats.estimate_updates,
-                                rr_fraction_lost = stats.rr_fraction_lost,
-                                "码率自适应调整 Linux H.264 目标码率"
-                            );
-                        }
-                        let started = StdInstant::now();
-                        let full = screen.capture().context("捕获屏幕失败")?;
-                        if !force_frame && !frame_dedupe.is_new(&full) {
-                            skipped_static_frames += 1;
-                            if skipped_static_frames == 1 {
-                                tracing::debug!(
-                                    "画面未变化，跳过缩放/编码/发送（画面变化或关键帧请求时恢复）"
+                            if let Some(change) = adaptive.tick(now) {
+                                let previous = encoder.bitrate();
+                                let applied = encoder.set_bitrate(change.bitrate_bps);
+                                tracing::info!(
+                                    previous_bitrate = previous,
+                                    bitrate = applied,
+                                    reason = change.reason,
+                                    base_bitrate = adaptive.base_bps(),
+                                    gcc_target = stats.target_bps,
+                                    gcc_updates = stats.estimate_updates,
+                                    rr_fraction_lost = stats.rr_fraction_lost,
+                                    "码率自适应调整 Linux H.264 目标码率"
                                 );
                             }
+                            let started = StdInstant::now();
+                            let full = screen.capture().context("捕获屏幕失败")?;
+                            if !force_frame && !frame_dedupe.is_new(&full) {
+                                skipped_static_frames += 1;
+                                if skipped_static_frames == 1 {
+                                    tracing::debug!(
+                                        "画面未变化，跳过缩放/编码/发送（画面变化或关键帧请求时恢复）"
+                                    );
+                                }
+                                continue;
+                            }
+                            let scaled_storage;
+                            let scaled = if tuning.max_width == 0 {
+                                &full
+                            } else {
+                                scaled_storage = scale_down(&full, tuning.max_width);
+                                &scaled_storage
+                            };
+                            let aligned = crop_to_multiple_of_16(scaled)?;
+                            let encoded = encoder.encode(&aligned)?;
+                            if !encoded.is_empty() {
+                                // duration 推进 RTP 时间戳：用距上一次成功样本的真实间隔，静止跳帧后
+                                // 时间戳仍与墙上时钟对齐（接收端音画同步/抖动缓冲不误判）。
+                                let sample_now = StdInstant::now();
+                                let sample_duration = last_video_sample_at
+                                    .map(|at| sample_now.saturating_duration_since(at))
+                                    .unwrap_or(frame_interval)
+                                    .max(Duration::from_millis(1));
+                                let write_started = StdInstant::now();
+                                let write_result = sender.write_h264(&encoded, sample_duration).await;
+                                let write_elapsed = write_started.elapsed();
+                                adaptive.observe_send_time(StdInstant::now(), write_elapsed, frame_interval);
+                                match write_result {
+                                    Ok(()) => {
+                                        frame_dedupe.mark_sent(full);
+                                        last_video_sample_at = Some(sample_now);
+                                        force_next_frame = false;
+                                        sent_frames += 1;
+                                        if skipped_static_frames > 0 {
+                                            tracing::debug!(
+                                                skipped_static_frames,
+                                                "画面恢复变化，重新开始发送 Linux H.264 视频"
+                                            );
+                                            skipped_static_frames = 0;
+                                        }
+                                        if sent_frames == 1 {
+                                            tracing::info!(
+                                                width = encoder.dimensions().0,
+                                                height = encoder.dimensions().1,
+                                                bytes = encoded.len(),
+                                                "已发送首帧 Linux H.264 视频（含 SPS/PPS/IDR）"
+                                            );
+                                        }
+                                        tracing::debug!(
+                                            bytes = encoded.len(),
+                                            elapsed_ms = started.elapsed().as_millis(),
+                                            write_ms = write_elapsed.as_millis(),
+                                            sent_frames,
+                                            "已发送 Linux H.264 视频帧"
+                                        );
+                                    }
+                                    Err(err) => tracing::warn!(%err, "写入 Linux H.264 视频样本失败"),
+                                }
+                            }
+                            continue;
+                        }
+                        if last_ack_at.elapsed() > ack_watchdog {
+                            tracing::warn!(
+                                timeout_secs = ack_watchdog.as_secs(),
+                                "长时间未收到主控端 frame_ack，判定对端已断开，结束会话"
+                            );
+                            break;
+                        }
+                        if let Some((ack_seq, sent_at)) = awaiting_ack {
+                            if sent_at.elapsed() < ack_timeout {
+                                continue;
+                            }
+                            tracing::debug!(ack_seq, "等待 frame_ack 超时，继续发送下一帧");
+                        }
+                        let started = Instant::now();
+                        let full = screen.capture().context("捕获屏幕失败")?;
+                        // 画面未变化时跳过 JPEG 编码/发送；每 5 秒补发一帧维持 frame_ack 看门狗与对端刷新。
+                        let recently_sent = last_jpeg_sent_at
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+                        if recently_sent && !frame_dedupe.is_new(&full) {
                             continue;
                         }
                         let scaled_storage;
@@ -801,118 +894,42 @@ async fn handle_session(
                             scaled_storage = scale_down(&full, tuning.max_width);
                             &scaled_storage
                         };
-                        let aligned = crop_to_multiple_of_16(scaled)?;
-                        let encoded = encoder.encode(&aligned)?;
-                        if !encoded.is_empty() {
-                            // duration 推进 RTP 时间戳：用距上一次成功样本的真实间隔，静止跳帧后
-                            // 时间戳仍与墙上时钟对齐（接收端音画同步/抖动缓冲不误判）。
-                            let sample_now = StdInstant::now();
-                            let sample_duration = last_video_sample_at
-                                .map(|at| sample_now.saturating_duration_since(at))
-                                .unwrap_or(frame_interval)
-                                .max(Duration::from_millis(1));
-                            let write_started = StdInstant::now();
-                            let write_result = sender.write_h264(&encoded, sample_duration).await;
-                            let write_elapsed = write_started.elapsed();
-                            adaptive.observe_send_time(StdInstant::now(), write_elapsed, frame_interval);
-                            match write_result {
-                                Ok(()) => {
-                                    frame_dedupe.mark_sent(full);
-                                    last_video_sample_at = Some(sample_now);
-                                    force_next_frame = false;
-                                    sent_frames += 1;
-                                    if skipped_static_frames > 0 {
-                                        tracing::debug!(
-                                            skipped_static_frames,
-                                            "画面恢复变化，重新开始发送 Linux H.264 视频"
-                                        );
-                                        skipped_static_frames = 0;
-                                    }
-                                    if sent_frames == 1 {
-                                        tracing::info!(
-                                            width = encoder.dimensions().0,
-                                            height = encoder.dimensions().1,
-                                            bytes = encoded.len(),
-                                            "已发送首帧 Linux H.264 视频（含 SPS/PPS/IDR）"
-                                        );
-                                    }
-                                    tracing::debug!(
-                                        bytes = encoded.len(),
-                                        elapsed_ms = started.elapsed().as_millis(),
-                                        write_ms = write_elapsed.as_millis(),
-                                        sent_frames,
-                                        "已发送 Linux H.264 视频帧"
-                                    );
-                                }
-                                Err(err) => tracing::warn!(%err, "写入 Linux H.264 视频样本失败"),
-                            }
-                        }
-                        continue;
-                    }
-                    if last_ack_at.elapsed() > ack_watchdog {
-                        tracing::warn!(
-                            timeout_secs = ack_watchdog.as_secs(),
-                            "长时间未收到主控端 frame_ack，判定对端已断开，结束会话"
-                        );
-                        break;
-                    }
-                    if let Some((ack_seq, sent_at)) = awaiting_ack {
-                        if sent_at.elapsed() < ack_timeout {
-                            continue;
-                        }
-                        tracing::debug!(ack_seq, "等待 frame_ack 超时，继续发送下一帧");
-                    }
-                    let started = Instant::now();
-                    let full = screen.capture().context("捕获屏幕失败")?;
-                    // 画面未变化时跳过 JPEG 编码/发送；每 5 秒补发一帧维持 frame_ack 看门狗与对端刷新。
-                    let recently_sent = last_jpeg_sent_at
-                        .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
-                    if recently_sent && !frame_dedupe.is_new(&full) {
-                        continue;
-                    }
-                    let scaled_storage;
-                    let scaled = if tuning.max_width == 0 {
-                        &full
-                    } else {
-                        scaled_storage = scale_down(&full, tuning.max_width);
-                        &scaled_storage
-                    };
-                    let jpeg = encode_jpeg(scaled, tuning.quality.clamp(1, 100))?;
-                    let chunks = encode_frame_chunks(seq.wrapping_add(1), &jpeg);
-                    let total_chunks = u16::try_from(chunks.len()).unwrap_or(u16::MAX);
-                    seq = seq.wrapping_add(1);
-                    let meta = ControlMessage::Frame {
-                        seq,
-                        width: scaled.width,
-                        height: scaled.height,
-                        size: jpeg.len() as u32,
-                        chunks: total_chunks,
-                    };
-                    dc.send_text(&meta.to_json()?)
-                        .await
-                        .context("发送 frame 元数据失败")?;
-                    for chunk in chunks {
-                        dc.send(BytesMut::from(chunk.as_slice()))
+                        let jpeg = encode_jpeg(scaled, tuning.quality.clamp(1, 100))?;
+                        let chunks = encode_frame_chunks(seq.wrapping_add(1), &jpeg);
+                        let total_chunks = u16::try_from(chunks.len()).unwrap_or(u16::MAX);
+                        seq = seq.wrapping_add(1);
+                        let meta = ControlMessage::Frame {
+                            seq,
+                            width: scaled.width,
+                            height: scaled.height,
+                            size: jpeg.len() as u32,
+                            chunks: total_chunks,
+                        };
+                        dc.send_text(&meta.to_json()?)
                             .await
-                            .context("发送帧分片失败")?;
+                            .context("发送 frame 元数据失败")?;
+                        for chunk in chunks {
+                            dc.send(BytesMut::from(chunk.as_slice()))
+                                .await
+                                .context("发送帧分片失败")?;
+                        }
+                        awaiting_ack = Some((seq, Instant::now()));
+                        sent_frames += 1;
+                        tracing::debug!(
+                            seq,
+                            width = scaled.width,
+                            height = scaled.height,
+                            bytes = jpeg.len(),
+                            chunks = total_chunks,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            sent_frames,
+                            "已发送一帧"
+                        );
+                        // 所有 scaled 借用结束后再更新静止画面的比较基准与刷新时刻。
+                        frame_dedupe.mark_sent(full);
+                        last_jpeg_sent_at = Some(Instant::now());
                     }
-                    awaiting_ack = Some((seq, Instant::now()));
-                    sent_frames += 1;
-                    tracing::debug!(
-                        seq,
-                        width = scaled.width,
-                        height = scaled.height,
-                        bytes = jpeg.len(),
-                        chunks = total_chunks,
-                        elapsed_ms = started.elapsed().as_millis(),
-                        sent_frames,
-                        "已发送一帧"
-                    );
-                    // 所有 scaled 借用结束后再更新静止画面的比较基准与刷新时刻。
-                    frame_dedupe.mark_sent(full);
-                    last_jpeg_sent_at = Some(Instant::now());
                 }
-            }
     }
     Ok(())
 }
