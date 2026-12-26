@@ -6,15 +6,17 @@ use anyhow::{bail, Result};
 use mz_core::stream::{InputEvent, TouchPhase};
 use std::sync::{mpsc, OnceLock};
 use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, SetActiveWindow, SetFocus, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    MapVirtualKeyW, SendInput, SetActiveWindow, SetFocus, VkKeyScanW, INPUT, INPUT_0,
+    INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
@@ -22,12 +24,13 @@ use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowThreadProcessId, PostMessageW, SetForegroundWindow, ShowWindow, PT_TOUCH,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
-    TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE, WM_ACTIVATE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETFOCUS,
+    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowRect, GetWindowThreadProcessId, IsChild, PostMessageW, SetForegroundWindow,
+    ShowWindow, GUITHREADINFO, PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_RESTORE, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION,
+    TOUCH_MASK_PRESSURE, WHEEL_DELTA, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +42,10 @@ pub enum WindowMouseEvent {
     MiddleUp,
     RightDown,
     RightUp,
+    XButton1Down,
+    XButton1Up,
+    XButton2Down,
+    XButton2Up,
 }
 
 /// 绕过 Windows 前台锁：临时附加当前线程、目标窗口与当前前台线程的输入队列，
@@ -92,6 +99,10 @@ pub fn post_window_mouse(
         WindowMouseEvent::MiddleUp => (WM_MBUTTONUP, 0usize),
         WindowMouseEvent::RightDown => (WM_RBUTTONDOWN, 2usize),
         WindowMouseEvent::RightUp => (WM_RBUTTONUP, 0usize),
+        WindowMouseEvent::XButton1Down => (WM_XBUTTONDOWN, 1usize << 16),
+        WindowMouseEvent::XButton1Up => (WM_XBUTTONUP, 1usize << 16),
+        WindowMouseEvent::XButton2Down => (WM_XBUTTONDOWN, 2usize << 16),
+        WindowMouseEvent::XButton2Up => (WM_XBUTTONUP, 2usize << 16),
     };
     if matches!(event, WindowMouseEvent::LeftDown) {
         unsafe {
@@ -106,6 +117,164 @@ pub fn post_window_mouse(
         bail!("向远程应用窗口投递鼠标消息失败");
     }
     Ok(())
+}
+
+/// 把滚轮消息投递到目标窗口（`WM_MOUSEWHEEL` 的 lParam 使用屏幕坐标）。
+pub fn post_window_wheel(
+    hwnd: isize,
+    dx: f64,
+    dy: f64,
+    x: f64,
+    y: f64,
+    width: u16,
+    height: u16,
+) -> Result<()> {
+    let px = (x.clamp(0.0, 1.0) * width.saturating_sub(1).max(1) as f64) as i32;
+    let py = (y.clamp(0.0, 1.0) * height.saturating_sub(1).max(1) as f64) as i32;
+    let mut point = POINT { x: px, y: py };
+    if unsafe { ClientToScreen(hwnd as *mut core::ffi::c_void, &mut point) } == 0 {
+        bail!("远程应用窗口客户区坐标转换失败");
+    }
+    let lparam = (((point.y as i16 as u16) as isize) << 16) | ((point.x as i16 as u16) as isize);
+    let mut posted = false;
+    let vertical = wheel_delta(dy);
+    if vertical != 0 {
+        let wparam = ((vertical as i16 as u16) as usize) << 16;
+        let ok = unsafe {
+            PostMessageW(
+                hwnd as *mut core::ffi::c_void,
+                WM_MOUSEWHEEL,
+                wparam,
+                lparam,
+            )
+        };
+        if ok == 0 {
+            bail!("向远程应用窗口投递纵向滚轮失败");
+        }
+        posted = true;
+    }
+    let horizontal = wheel_delta(dx);
+    if horizontal != 0 {
+        let wparam = ((horizontal as i16 as u16) as usize) << 16;
+        let ok = unsafe {
+            PostMessageW(
+                hwnd as *mut core::ffi::c_void,
+                WM_MOUSEHWHEEL,
+                wparam,
+                lparam,
+            )
+        };
+        if ok == 0 {
+            bail!("向远程应用窗口投递横向滚轮失败");
+        }
+        posted = true;
+    }
+    if !posted {
+        return Ok(());
+    }
+    Ok(())
+}
+
+fn wheel_delta(notches: f64) -> i32 {
+    (notches.clamp(-10.0, 10.0) * WHEEL_DELTA as f64).round() as i32
+}
+
+/// 把键盘事件直接投递到目标窗口（或该窗口线程的焦点子窗口），不依赖前台焦点。
+pub fn post_window_key(hwnd: isize, keysym: u32, down: bool) -> Result<()> {
+    let target = focused_window(hwnd);
+    if let Some(units) = unicode_units_from_keysym(keysym) {
+        if down {
+            for unit in units {
+                post_key_message(target, WM_CHAR, unit as usize, 1)?;
+            }
+        }
+        return Ok(());
+    }
+    let Some((vk, auto_shift)) = keysym_to_vk(keysym) else {
+        return Ok(());
+    };
+    if auto_shift {
+        post_key_message(
+            target,
+            WM_KEYDOWN,
+            VK_SHIFT as usize,
+            key_lparam(VK_SHIFT, true),
+        )?;
+    }
+    post_key_message(
+        target,
+        if down { WM_KEYDOWN } else { WM_KEYUP },
+        vk as usize,
+        key_lparam(vk, down),
+    )?;
+    if auto_shift {
+        post_key_message(
+            target,
+            WM_KEYUP,
+            VK_SHIFT as usize,
+            key_lparam(VK_SHIFT, false),
+        )?;
+    }
+    if down {
+        if let Some(ch) = char::from_u32(keysym).filter(|ch| !ch.is_control()) {
+            let mut units = [0u16; 2];
+            for unit in ch.encode_utf16(&mut units) {
+                post_key_message(target, WM_CHAR, *unit as usize, 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 目标窗口当前是否为前台窗口（前台时沿用 SendInput，保留 IME/输入法行为）。
+pub fn is_window_foreground(hwnd: isize) -> bool {
+    unsafe { GetForegroundWindow() == hwnd as *mut core::ffi::c_void }
+}
+
+fn focused_window(hwnd: isize) -> isize {
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd as *mut core::ffi::c_void, std::ptr::null_mut());
+        if thread == 0 {
+            return hwnd;
+        }
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(thread, &mut info) == 0 || info.hwndFocus.is_null() {
+            return hwnd;
+        }
+        let focus = info.hwndFocus as isize;
+        if focus == hwnd || IsChild(hwnd as *mut core::ffi::c_void, info.hwndFocus) != 0 {
+            focus
+        } else {
+            hwnd
+        }
+    }
+}
+
+fn post_key_message(target: isize, message: u32, wparam: usize, lparam: isize) -> Result<()> {
+    let ok = unsafe { PostMessageW(target as *mut core::ffi::c_void, message, wparam, lparam) };
+    if ok == 0 {
+        bail!(
+            "向远程应用窗口投递键盘消息失败: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
+fn key_lparam(vk: u16, down: bool) -> isize {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } & 0xff;
+    let mut lparam = 1isize | ((scan as isize) << 16);
+    if !down {
+        lparam |= (1isize << 30) | (1isize << 31);
+    }
+    lparam
+}
+
+/// 测试/调试用：可见的窗口键盘消息参数。
+#[cfg(test)]
+fn window_key_lparam(vk: u16, down: bool) -> isize {
+    key_lparam(vk, down)
 }
 
 const VK_F1: u16 = 0x70;
@@ -855,5 +1024,26 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.to_string().contains("越界"), "{err}");
+    }
+
+    #[test]
+    fn wheel_notches_map_to_windows_delta() {
+        assert_eq!(wheel_delta(1.0), 120);
+        assert_eq!(wheel_delta(-1.0), -120);
+        assert_eq!(wheel_delta(0.0), 0);
+        assert_eq!(wheel_delta(2.5), 300);
+        assert_eq!(wheel_delta(100.0), 1200, "异常大增量应被钳制");
+        assert_eq!(wheel_delta(-100.0), -1200);
+    }
+
+    #[test]
+    fn window_key_lparam_marks_keyup_and_scan_code() {
+        let down = window_key_lparam(0x41, true);
+        let up = window_key_lparam(0x41, false);
+        assert_eq!(down & 0xffff, 1);
+        assert_eq!(up & 0xffff, 1);
+        assert_eq!(up & (1 << 30), 1 << 30);
+        assert_eq!(up & (1 << 31), 1 << 31);
+        assert_ne!((down >> 16) & 0xff, 0, "应包含扫描码");
     }
 }

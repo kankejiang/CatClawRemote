@@ -58,25 +58,21 @@ class _NativeRemoteViewState extends State<NativeRemoteView> {
         return;
       }
       _decodingSeq = seq;
-      ui.decodeImageFromPixels(
-        latest,
-        width,
-        height,
-        ui.PixelFormat.rgba8888,
-        (image) {
-          if (!mounted || widget.state.nativeFrameSeq != seq) {
-            image.dispose();
-            if (_decodingSeq == seq) _decodingSeq = -1;
-            return;
-          }
-          setState(() {
-            _rgbaImage?.dispose();
-            _rgbaImage = image;
-            _rgbaImageSeq = seq;
-            _decodingSeq = -1;
-          });
-        },
-      );
+      ui.decodeImageFromPixels(latest, width, height, ui.PixelFormat.rgba8888, (
+        image,
+      ) {
+        if (!mounted || widget.state.nativeFrameSeq != seq) {
+          image.dispose();
+          if (_decodingSeq == seq) _decodingSeq = -1;
+          return;
+        }
+        setState(() {
+          _rgbaImage?.dispose();
+          _rgbaImage = image;
+          _rgbaImageSeq = seq;
+          _decodingSeq = -1;
+        });
+      });
     });
   }
 
@@ -84,7 +80,8 @@ class _NativeRemoteViewState extends State<NativeRemoteView> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final frame = state.nativeFrameBytes;
-    final resolutionWidth = state.nativeFrameWidth ?? state.selectedMonitor.width;
+    final resolutionWidth =
+        state.nativeFrameWidth ?? state.selectedMonitor.width;
     final resolutionHeight =
         state.nativeFrameHeight ?? state.selectedMonitor.height;
     final fitLabel = state.fitMode == 'fill' ? '铺满窗口' : '适应窗口';
@@ -216,107 +213,87 @@ class _NativeRemoteViewState extends State<NativeRemoteView> {
                 );
               }
             },
-            child: ClipRect(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  const ColoredBox(color: Color(0xFF03060B)),
-                  if (hasFrame)
-                    Positioned(
-                      left: left,
-                      top: top,
-                      width: contentWidth,
-                      height: contentHeight,
-                      child: hasTexture
-                          ? Texture(
-                              textureId: textureId,
-                              filterQuality: FilterQuality.low,
-                            )
-                          : isRgba
-                          ? (_rgbaImage != null &&
-                                    _rgbaImageSeq == state.nativeFrameSeq
-                                ? RawImage(
-                                    image: _rgbaImage,
-                                    fit: BoxFit.fill,
-                                    filterQuality: FilterQuality.low,
-                                  )
-                                : const ColoredBox(color: Color(0xFF03060B)))
-                          : frame != null
-                          ? Image.memory(
-                              frame,
-                              key: ValueKey(state.nativeFrameSeq),
-                              gaplessPlayback: true,
-                              fit: BoxFit.fill,
-                              filterQuality: FilterQuality.low,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  const Center(
-                                    child: Text(
-                                      '画面帧解码失败',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: MzColors.muted,
+            child: MouseRegion(
+              cursor: state.remoteCursorShape != null
+                  ? SystemMouseCursors.none
+                  : MouseCursor.defer,
+              child: ClipRect(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(color: Color(0xFF03060B)),
+                    if (hasFrame)
+                      Positioned(
+                        left: left,
+                        top: top,
+                        width: contentWidth,
+                        height: contentHeight,
+                        child: hasTexture
+                            ? Texture(
+                                textureId: textureId,
+                                filterQuality: FilterQuality.low,
+                              )
+                            : isRgba
+                            ? (_rgbaImage != null &&
+                                      _rgbaImageSeq == state.nativeFrameSeq
+                                  ? RawImage(
+                                      image: _rgbaImage,
+                                      fit: BoxFit.fill,
+                                      filterQuality: FilterQuality.low,
+                                    )
+                                  : const ColoredBox(color: Color(0xFF03060B)))
+                            : frame != null
+                            ? Image.memory(
+                                frame,
+                                key: ValueKey(state.nativeFrameSeq),
+                                gaplessPlayback: true,
+                                fit: BoxFit.fill,
+                                filterQuality: FilterQuality.low,
+                                errorBuilder: (context, error, stackTrace) =>
+                                    const Center(
+                                      child: Text(
+                                        '画面帧解码失败',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: MzColors.muted,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                            )
-                          : const ColoredBox(color: Color(0xFF03060B)),
-                    )
-                  else
-                    Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const SizedBox(
-                            width: 28,
-                            height: 28,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            state.nativeStatusMessage ?? '已连接，等待首帧…',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: MzColors.muted,
+                              )
+                            : const ColoredBox(color: Color(0xFF03060B)),
+                      )
+                    else
+                      Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 28,
+                              height: 28,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            state.nativeSasCode != null &&
-                                    state.nativeSasCode!.isNotEmpty
-                                ? 'Rust FFI · SAS ${state.nativeSasCode}'
-                                : 'Rust FFI · 安全通道已建立',
-                            style: mzMono(size: 10.5, color: MzColors.dim),
-                          ),
-                        ],
-                      ),
-                    ),
-                  Positioned(
-                    top: 14,
-                    right: 14,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        color: const Color(0xFF05090F).withValues(alpha: 0.62),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.12),
+                            const SizedBox(height: 14),
+                            Text(
+                              state.nativeStatusMessage ?? '已连接，等待首帧…',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: MzColors.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              state.nativeSasCode != null &&
+                                      state.nativeSasCode!.isNotEmpty
+                                  ? 'Rust FFI · SAS ${state.nativeSasCode}'
+                                  : 'Rust FFI · 安全通道已建立',
+                              style: mzMono(size: 10.5, color: MzColors.dim),
+                            ),
+                          ],
                         ),
                       ),
-                      child: Text(
-                        hasFrame
-                            ? 'Rust FFI · ${hasTexture ? 'RGBA 纹理' : state.nativeFrameFormat.toUpperCase()} #${state.nativeFrameSeq} · $resolutionWidth×$resolutionHeight · $fitLabel'
-                            : 'Rust FFI · 等待首帧 · $fitLabel',
-                        style: mzMono(size: 10, color: const Color(0xFFD7E2F2)),
-                      ),
-                    ),
-                  ),
-                  if (hasFrame && state.nativeStatusMessage != null)
                     Positioned(
-                      left: 14,
-                      bottom: 52,
+                      top: 14,
+                      right: 14,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 9,
@@ -324,23 +301,91 @@ class _NativeRemoteViewState extends State<NativeRemoteView> {
                         ),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(8),
-                          color: const Color(0xFF05090F).withValues(
-                            alpha: 0.72,
-                          ),
+                          color: const Color(0xFF05090F)
+                              .withValues(alpha: 0.62),
                           border: Border.all(
-                            color: MzColors.amber.withValues(alpha: 0.35),
+                            color: Colors.white.withValues(alpha: 0.12),
                           ),
                         ),
                         child: Text(
-                          state.nativeStatusMessage!,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFFFFD8A8),
+                          hasFrame
+                              ? 'Rust FFI · ${hasTexture ? 'RGBA 纹理' : state.nativeFrameFormat.toUpperCase()} #${state.nativeFrameSeq} · $resolutionWidth×$resolutionHeight · $fitLabel'
+                              : 'Rust FFI · 等待首帧 · $fitLabel',
+                          style: mzMono(
+                            size: 10,
+                            color: const Color(0xFFD7E2F2),
                           ),
                         ),
                       ),
                     ),
-                ],
+                    if (hasFrame && state.nativeStatusMessage != null)
+                      Positioned(
+                        left: 14,
+                        bottom: 52,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: const Color(0xFF05090F)
+                                .withValues(alpha: 0.72),
+                            border: Border.all(
+                              color: MzColors.amber.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Text(
+                            state.nativeStatusMessage!,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFFFFD8A8),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (hasFrame &&
+                        state.remoteCursorShape != null &&
+                        state.remoteCursorWidth > 0 &&
+                        state.remoteCursorHeight > 0)
+                      Positioned(
+                        left:
+                            left +
+                            state.remoteCursorX * contentWidth -
+                            state.remoteCursorHotX *
+                                (resolutionWidth > 0
+                                    ? contentWidth / resolutionWidth
+                                    : 1.0),
+                        top:
+                            top +
+                            state.remoteCursorY * contentHeight -
+                            state.remoteCursorHotY *
+                                (resolutionHeight > 0
+                                    ? contentHeight / resolutionHeight
+                                    : 1.0),
+                        width:
+                            state.remoteCursorWidth *
+                            (resolutionWidth > 0
+                                ? contentWidth / resolutionWidth
+                                : 1.0),
+                        height:
+                            state.remoteCursorHeight *
+                            (resolutionHeight > 0
+                                ? contentHeight / resolutionHeight
+                                : 1.0),
+                        child: IgnorePointer(
+                          child: Opacity(
+                            opacity: state.remoteCursorVisible ? 1.0 : 0.0,
+                            child: RawImage(
+                              image: state.remoteCursorShape,
+                              fit: BoxFit.fill,
+                              filterQuality: FilterQuality.none,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

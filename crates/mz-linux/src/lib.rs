@@ -13,6 +13,7 @@ pub mod image;
 pub mod keymap;
 pub mod privacy;
 pub mod protocol;
+pub mod terminal;
 pub mod x11;
 
 pub use clipboard::X11Clipboard;

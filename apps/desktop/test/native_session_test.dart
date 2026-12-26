@@ -80,6 +80,12 @@ class _FakeNativeTransport implements NativeSessionTransport {
   final List<String> filePaths = [];
   final List<String> cancelledFileIds = [];
   final List<bool> pausedFileValues = [];
+  String? openedTerminalSessionId;
+  final List<int> terminalInputs = [];
+  String? closedTerminalSessionId;
+  bool? localCursorEnabled;
+  bool? audioMuted;
+  int? audioVolume;
   String? fileError;
   FfiFileSendResult? fileResult;
   Completer<void>? fileGate;
@@ -122,6 +128,43 @@ class _FakeNativeTransport implements NativeSessionTransport {
   @override
   void setFileTransferPaused(String sessionId, String fileId, bool paused) {
     pausedFileValues.add(paused);
+  }
+
+  @override
+  void openTerminal(String sessionId, {int cols = 80, int rows = 24}) {
+    openedTerminalSessionId = sessionId;
+  }
+
+  @override
+  void sendTerminalInput(String sessionId, List<int> data) {
+    terminalInputs.addAll(data);
+  }
+
+  @override
+  void resizeTerminal(
+    String sessionId, {
+    required int cols,
+    required int rows,
+  }) {}
+
+  @override
+  void closeTerminal(String sessionId) {
+    closedTerminalSessionId = sessionId;
+  }
+
+  @override
+  void setLocalCursor(String sessionId, bool enabled) {
+    localCursorEnabled = enabled;
+  }
+
+  @override
+  void setAudioMuted(String sessionId, bool muted) {
+    audioMuted = muted;
+  }
+
+  @override
+  void setAudioVolume(String sessionId, int volume) {
+    audioVolume = volume;
   }
 
   @override
@@ -185,6 +228,20 @@ FfiSessionEvent _event(
   int fileSentBytes = 0,
   int fileTotalBytes = 0,
   int fileChunksSent = 0,
+  List<int> terminalData = const [],
+  String terminalBackend = '',
+  String terminalError = '',
+  int? terminalExitCode,
+  int terminalCols = 0,
+  int terminalRows = 0,
+  double cursorX = 0.5,
+  double cursorY = 0.5,
+  bool cursorVisible = true,
+  int cursorShapeWidth = 0,
+  int cursorShapeHeight = 0,
+  int cursorHotX = 0,
+  int cursorHotY = 0,
+  List<int> cursorRgba = const [],
   String peerName = '',
   String sasCode = '',
   bool peerTrusted = false,
@@ -212,6 +269,20 @@ FfiSessionEvent _event(
     fileSentBytes: fileSentBytes,
     fileTotalBytes: fileTotalBytes,
     fileChunksSent: fileChunksSent,
+    terminalData: Uint8List.fromList(terminalData),
+    terminalBackend: terminalBackend,
+    terminalError: terminalError,
+    terminalExitCode: terminalExitCode,
+    terminalCols: terminalCols,
+    terminalRows: terminalRows,
+    cursorX: cursorX,
+    cursorY: cursorY,
+    cursorVisible: cursorVisible,
+    cursorShapeWidth: cursorShapeWidth,
+    cursorShapeHeight: cursorShapeHeight,
+    cursorHotX: cursorHotX,
+    cursorHotY: cursorHotY,
+    cursorRgba: Uint8List.fromList(cursorRgba),
     peerName: peerName,
     deviceId: 'MZ-FFI-1',
     sasCode: sasCode,
@@ -840,6 +911,20 @@ void main() {
     expect(find.textContaining('设备码模式'), findsNothing);
   });
 
+  test('远端音频静音开关在本地即时切换', () {
+    final state = AppState();
+    addTearDown(state.dispose);
+    expect(state.audioMuted, isFalse);
+    state.toggleAudioMuted();
+    expect(state.audioMuted, isTrue);
+    state.toggleAudioMuted();
+    expect(state.audioMuted, isFalse);
+    state.setAudioVolume(35);
+    expect(state.audioVolume, 35);
+    state.setAudioVolume(150);
+    expect(state.audioVolume, 100);
+  });
+
   test('键盘映射支持扩展功能键、小键盘、锁定键与 Unicode 字符', () {
     int? sym(LogicalKeyboardKey key, {String? character}) =>
         keysymForKeyboardEvent(
@@ -1019,6 +1104,163 @@ void main() {
     await tester.tap(find.text('断开').first);
     await tester.pump();
     await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('终端面板：打开、输出、回车发送与退出状态', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final transport = _FakeNativeTransport();
+    addTearDown(transport.dispose);
+    final state = AppState(
+      hostLookup: _fakeLookup,
+      certificateProbe: _fakeProbe,
+      nativeBridge: NativeBridge(transport),
+    );
+    addTearDown(state.dispose);
+
+    await tester.pumpWidget(MzDesktopApp(state: state));
+    await tester.pumpAndSettle();
+    await _openDirectConfirm(tester, state);
+    await tester.tap(find.text('信任并连接'));
+    await tester.pump();
+    transport.emit(_event('connected', peerName: '终端主机', video: true));
+    await tester.pump();
+
+    await tester.tap(find.text('终端'));
+    await tester.pump();
+    expect(transport.openedTerminalSessionId, 'native-1');
+    expect(find.text('远程终端'), findsOneWidget);
+
+    transport.emit(
+      _event(
+        'terminal_opened',
+        terminalBackend: 'conpty',
+        terminalCols: 100,
+        terminalRows: 30,
+      ),
+    );
+    await tester.pump();
+    expect(state.terminalOpen, isTrue);
+    expect(find.textContaining('conpty'), findsWidgets);
+
+    transport.emit(
+      _event('terminal_output', terminalData: utf8.encode('PS C:\\> ')),
+    );
+    await tester.pump();
+    expect(find.textContaining('PS C:\\>'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).last, 'dir');
+    await tester.tap(find.widgetWithText(MzButton, '发送'));
+    await tester.pump();
+    expect(transport.terminalInputs, utf8.encode('dir\r'));
+
+    transport.emit(_event('terminal_exit', terminalError: '进程结束'));
+    await tester.pump();
+    expect(state.terminalOpen, isFalse);
+    expect(find.textContaining('进程结束'), findsWidgets);
+
+    await tester.tap(find.widgetWithText(MzButton, '关闭面板'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('本地光标模式：连接后请求并解析位置与形状', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final transport = _FakeNativeTransport();
+    addTearDown(transport.dispose);
+    final state = AppState(
+      hostLookup: _fakeLookup,
+      certificateProbe: _fakeProbe,
+      nativeBridge: NativeBridge(transport),
+    );
+    addTearDown(state.dispose);
+
+    await tester.pumpWidget(MzDesktopApp(state: state));
+    await tester.pumpAndSettle();
+    await _openDirectConfirm(tester, state);
+    await tester.tap(find.text('信任并连接'));
+    await tester.pump();
+    transport.emit(_event('connected', peerName: '光标主机', video: true));
+    await tester.pump();
+    expect(transport.localCursorEnabled, isTrue);
+
+    transport.emit(
+      _event('cursor', cursorX: 0.25, cursorY: 0.75, cursorVisible: false),
+    );
+    await tester.pump();
+    expect(state.remoteCursorX, 0.25);
+    expect(state.remoteCursorY, 0.75);
+    expect(state.remoteCursorVisible, isFalse);
+
+    transport.emit(
+      _event(
+        'cursor_shape',
+        cursorShapeWidth: 2,
+        cursorShapeHeight: 2,
+        cursorHotX: 1,
+        cursorHotY: 1,
+        cursorRgba: List<int>.filled(16, 255),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+    expect(state.remoteCursorShape, isNotNull);
+    expect((state.remoteCursorWidth, state.remoteCursorHeight), (2, 2));
+    expect((state.remoteCursorHotX, state.remoteCursorHotY), (1, 1));
+
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('批量文件发送：按顺序执行并全部完成', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final transport = _FakeNativeTransport();
+    addTearDown(transport.dispose);
+    final state = AppState(
+      hostLookup: _fakeLookup,
+      certificateProbe: _fakeProbe,
+      nativeBridge: NativeBridge(transport),
+    );
+    addTearDown(state.dispose);
+
+    await tester.pumpWidget(MzDesktopApp(state: state));
+    await tester.pumpAndSettle();
+    await _openDirectConfirm(tester, state);
+    await tester.tap(find.text('信任并连接'));
+    await tester.pump();
+    transport.emit(_event('connected', peerName: '批量文件主机', video: true));
+    await tester.pump();
+
+    final gate = Completer<void>();
+    transport.fileGate = gate;
+    final sending = state.sendFilesToHost(['/tmp/a.txt', '/tmp/b.txt']);
+    await tester.pump();
+    expect(transport.filePaths, ['/tmp/a.txt']);
+    expect(state.sendingFile, isTrue);
+    expect(state.pendingFileCount, 1);
+
+    gate.complete();
+    await sending;
+    await tester.pump();
+    expect(transport.filePaths, ['/tmp/a.txt', '/tmp/b.txt']);
+    expect(state.sendingFile, isFalse);
+    expect(state.pendingFileCount, 0);
+    expect(state.fileTransfers.length, 2);
+    expect(
+      state.fileTransfers.every((entry) => entry.status == 'done'),
+      isTrue,
+    );
     await tester.pump(const Duration(seconds: 3));
   });
 

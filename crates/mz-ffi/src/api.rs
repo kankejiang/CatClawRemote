@@ -6,7 +6,12 @@
 
 use crate::frb_generated::StreamSink;
 use anyhow::Result;
+use base64::Engine as _;
+#[cfg(windows)]
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use flutter_rust_bridge::frb;
+#[cfg(windows)]
+use mz_core::audio::{OpusAudioDecoder, OPUS_CHANNELS, OPUS_SAMPLE_RATE};
 use mz_core::identity::DeviceIdentity;
 use mz_core::pairing::{now_unix_ms, PairingStore};
 use mz_core::stream::{truncate_clipboard, ControlMessage, FrameAssembler, InputEvent};
@@ -19,8 +24,10 @@ use rtc::rtp::codec::h264::H264Packet;
 use rtc::rtp::packetizer::Depacketizer;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -102,6 +109,22 @@ pub struct FfiSessionEvent {
     pub file_sent_bytes: u64,
     pub file_total_bytes: u64,
     pub file_chunks_sent: u64,
+    /// 终端事件（`terminal_opened`/`terminal_output`/`terminal_exit`）。
+    pub terminal_data: Vec<u8>,
+    pub terminal_backend: String,
+    pub terminal_error: String,
+    pub terminal_exit_code: Option<i32>,
+    pub terminal_cols: u16,
+    pub terminal_rows: u16,
+    /// 本地光标模式（`cursor`/`cursor_shape` 事件）。
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    pub cursor_visible: bool,
+    pub cursor_shape_width: u16,
+    pub cursor_shape_height: u16,
+    pub cursor_hot_x: u16,
+    pub cursor_hot_y: u16,
+    pub cursor_rgba: Vec<u8>,
     pub peer_name: String,
     pub device_id: String,
     pub sas_code: String,
@@ -253,6 +276,94 @@ pub fn send_clipboard(session_id: String, text: String) -> Result<(), String> {
         .map_err(|_| "会话剪贴板通道已关闭".to_string())
 }
 
+fn send_terminal_command(session_id: &str, command: TerminalCommand) -> Result<(), String> {
+    let entry = lock(sessions())
+        .get(session_id)
+        .cloned()
+        .ok_or_else(|| format!("会话不存在: {session_id}"))?;
+    if !entry.shared.channel_open.load(Ordering::Acquire) {
+        return Err("控制数据通道尚未打开".to_string());
+    }
+    entry
+        .terminal_tx
+        .send(command)
+        .map_err(|_| "会话终端通道已关闭".to_string())
+}
+
+/// 打开远程终端（Windows 被控端优先 ConPTY，失败回退 PowerShell 管道）。
+#[frb(sync)]
+pub fn open_terminal(session_id: String, cols: u16, rows: u16) -> Result<(), String> {
+    if cols == 0 || rows == 0 || cols > 500 || rows > 300 {
+        return Err("终端尺寸无效".to_string());
+    }
+    send_terminal_command(&session_id, TerminalCommand::Open { cols, rows })
+}
+
+/// 发送终端输入字节（UTF-8 文本或控制字节）。
+#[frb(sync)]
+pub fn send_terminal_input(session_id: String, data: Vec<u8>) -> Result<(), String> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    send_terminal_command(&session_id, TerminalCommand::Input(data))
+}
+
+/// 调整远程终端尺寸。
+#[frb(sync)]
+pub fn resize_terminal(session_id: String, cols: u16, rows: u16) -> Result<(), String> {
+    if cols == 0 || rows == 0 || cols > 500 || rows > 300 {
+        return Err("终端尺寸无效".to_string());
+    }
+    send_terminal_command(&session_id, TerminalCommand::Resize { cols, rows })
+}
+
+/// 关闭远程终端。
+#[frb(sync)]
+pub fn close_terminal(session_id: String) -> Result<(), String> {
+    send_terminal_command(&session_id, TerminalCommand::Close)
+}
+
+/// 请求被控端改用本地光标模式（主控端绘制光标并接收 `cursor`/`cursor_shape`）。
+#[frb(sync)]
+pub fn set_local_cursor(session_id: String, enabled: bool) -> Result<(), String> {
+    let entry = lock(sessions())
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| format!("会话不存在: {session_id}"))?;
+    if !entry.shared.channel_open.load(Ordering::Acquire) {
+        return Err("控制数据通道尚未打开".to_string());
+    }
+    entry
+        .cursor_mode_tx
+        .send(enabled)
+        .map_err(|_| "会话光标模式通道已关闭".to_string())
+}
+
+/// 静音/恢复当前会话的远端音频（不影响音频轨或视频）。
+#[frb(sync)]
+pub fn set_audio_muted(session_id: String, muted: bool) -> Result<(), String> {
+    let entry = lock(sessions())
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| format!("会话不存在: {session_id}"))?;
+    entry.shared.audio_muted.store(muted, Ordering::Release);
+    Ok(())
+}
+
+/// 设置当前会话远端音频音量（0–100，100 为原始音量）。
+#[frb(sync)]
+pub fn set_audio_volume(session_id: String, volume: u32) -> Result<(), String> {
+    let entry = lock(sessions())
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| format!("会话不存在: {session_id}"))?;
+    entry
+        .shared
+        .audio_volume
+        .store(volume.min(100), Ordering::Release);
+    Ok(())
+}
+
 /// 主动关闭会话（发送 `session_end` 并释放资源）。
 #[frb(sync)]
 pub fn close_session(session_id: String) {
@@ -386,6 +497,8 @@ impl StatsState {
 
 struct SessionShared {
     channel_open: AtomicBool,
+    audio_muted: Arc<AtomicBool>,
+    audio_volume: Arc<AtomicU32>,
     latest_frame: Mutex<Option<StoredFrame>>,
     input_tx: mpsc::UnboundedSender<InputEvent>,
     stats: Mutex<StatsState>,
@@ -395,6 +508,8 @@ impl SessionShared {
     fn new(input_tx: mpsc::UnboundedSender<InputEvent>) -> Self {
         Self {
             channel_open: AtomicBool::new(false),
+            audio_muted: Arc::new(AtomicBool::new(false)),
+            audio_volume: Arc::new(AtomicU32::new(100)),
             latest_frame: Mutex::new(None),
             input_tx,
             stats: Mutex::new(StatsState::new()),
@@ -413,6 +528,13 @@ struct FileSendCommand {
     response: oneshot::Sender<Result<FfiFileSendResult, String>>,
 }
 
+enum TerminalCommand {
+    Open { cols: u16, rows: u16 },
+    Input(Vec<u8>),
+    Resize { cols: u16, rows: u16 },
+    Close,
+}
+
 struct ActiveFileTransfer {
     file_id: String,
     control: FileTransferControl,
@@ -422,6 +544,8 @@ struct SessionChannels {
     input: mpsc::UnboundedReceiver<InputEvent>,
     file: mpsc::UnboundedReceiver<FileSendCommand>,
     clipboard: mpsc::UnboundedReceiver<String>,
+    terminal: mpsc::UnboundedReceiver<TerminalCommand>,
+    cursor_mode: mpsc::UnboundedReceiver<bool>,
     shutdown: oneshot::Receiver<()>,
 }
 
@@ -431,6 +555,8 @@ struct SessionEntry {
     file_tx: mpsc::UnboundedSender<FileSendCommand>,
     file_control: Mutex<Option<ActiveFileTransfer>>,
     clipboard_tx: mpsc::UnboundedSender<String>,
+    terminal_tx: mpsc::UnboundedSender<TerminalCommand>,
+    cursor_mode_tx: mpsc::UnboundedSender<bool>,
 }
 
 fn base_event(kind: &str, session_id: &str) -> FfiSessionEvent {
@@ -444,6 +570,20 @@ fn base_event(kind: &str, session_id: &str) -> FfiSessionEvent {
         file_sent_bytes: 0,
         file_total_bytes: 0,
         file_chunks_sent: 0,
+        terminal_data: Vec::new(),
+        terminal_backend: String::new(),
+        terminal_error: String::new(),
+        terminal_exit_code: None,
+        terminal_cols: 0,
+        terminal_rows: 0,
+        cursor_x: 0.0,
+        cursor_y: 0.0,
+        cursor_visible: true,
+        cursor_shape_width: 0,
+        cursor_shape_height: 0,
+        cursor_hot_x: 0,
+        cursor_hot_y: 0,
+        cursor_rgba: Vec::new(),
         peer_name: String::new(),
         device_id: String::new(),
         sas_code: String::new(),
@@ -469,6 +609,87 @@ fn emit(event_tx: &mpsc::UnboundedSender<FfiSessionEvent>, event: FfiSessionEven
     let _ = event_tx.send(event);
 }
 
+fn handle_terminal_message(
+    text: &str,
+    session_id: &str,
+    event_tx: &mpsc::UnboundedSender<FfiSessionEvent>,
+) {
+    let Ok(message) = ControlMessage::from_json(text) else {
+        return;
+    };
+    let mut event = match message {
+        ControlMessage::TerminalOpened {
+            cols,
+            rows,
+            backend,
+        } => {
+            let mut event = base_event("terminal_opened", session_id);
+            event.terminal_cols = cols;
+            event.terminal_rows = rows;
+            event.terminal_backend = backend.unwrap_or_default();
+            event
+        }
+        ControlMessage::TerminalOutput { data } => {
+            let mut event = base_event("terminal_output", session_id);
+            event.terminal_data = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap_or_default();
+            event
+        }
+        ControlMessage::TerminalExit { code, error } => {
+            let mut event = base_event("terminal_exit", session_id);
+            event.terminal_exit_code = code;
+            event.terminal_error = error.unwrap_or_default();
+            event
+        }
+        _ => return,
+    };
+    event.label = match event.kind.as_str() {
+        "terminal_opened" => "终端已打开".to_string(),
+        "terminal_exit" => "终端已退出".to_string(),
+        _ => String::new(),
+    };
+    emit(event_tx, event);
+}
+
+fn handle_cursor_message(
+    text: &str,
+    session_id: &str,
+    event_tx: &mpsc::UnboundedSender<FfiSessionEvent>,
+) {
+    let Ok(message) = ControlMessage::from_json(text) else {
+        return;
+    };
+    let event = match message {
+        ControlMessage::Cursor { x, y, visible } => {
+            let mut event = base_event("cursor", session_id);
+            event.cursor_x = f64::from(x);
+            event.cursor_y = f64::from(y);
+            event.cursor_visible = visible;
+            event
+        }
+        ControlMessage::CursorShape {
+            width,
+            height,
+            hot_x,
+            hot_y,
+            rgba,
+        } => {
+            let mut event = base_event("cursor_shape", session_id);
+            event.cursor_shape_width = width;
+            event.cursor_shape_height = height;
+            event.cursor_hot_x = hot_x;
+            event.cursor_hot_y = hot_y;
+            event.cursor_rgba = base64::engine::general_purpose::STANDARD
+                .decode(rgba)
+                .unwrap_or_default();
+            event
+        }
+        _ => return,
+    };
+    emit(event_tx, event);
+}
+
 fn start_session_engine(
     rt: &Runtime,
     request: FfiConnectRequest,
@@ -478,6 +699,8 @@ fn start_session_engine(
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (file_tx, file_rx) = mpsc::unbounded_channel();
     let (clipboard_tx, clipboard_rx) = mpsc::unbounded_channel();
+    let (terminal_tx, terminal_rx) = mpsc::unbounded_channel();
+    let (cursor_mode_tx, cursor_mode_rx) = mpsc::unbounded_channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let shared = Arc::new(SessionShared::new(input_tx));
     let entry = Arc::new(SessionEntry {
@@ -486,6 +709,8 @@ fn start_session_engine(
         file_tx,
         file_control: Mutex::new(None),
         clipboard_tx,
+        terminal_tx,
+        cursor_mode_tx,
     });
     lock(sessions()).insert(session_id.clone(), entry);
     let task_session_id = session_id.clone();
@@ -498,6 +723,8 @@ fn start_session_engine(
                 input: input_rx,
                 file: file_rx,
                 clipboard: clipboard_rx,
+                terminal: terminal_rx,
+                cursor_mode: cursor_mode_rx,
                 shutdown: shutdown_rx,
             },
             &event_tx,
@@ -665,6 +892,8 @@ async fn run_session(
         input: mut input_rx,
         file: mut file_rx,
         clipboard: mut clipboard_rx,
+        terminal: mut terminal_rx,
+        cursor_mode: mut cursor_mode_rx,
         shutdown: mut shutdown_rx,
     } = channels;
     emit(event_tx, {
@@ -704,6 +933,7 @@ async fn run_session(
     });
     let channel = session.channel.clone();
     let file_channel = session.file_channel.clone();
+    let terminal_channel = session.terminal_channel.clone();
     let mut peer_states = session.take_connection_states();
     let media_tracks = session.take_media_tracks();
     let peer_name = session.peer_name.clone();
@@ -725,6 +955,9 @@ async fn run_session(
     let mut input_open = true;
     let mut file_open = true;
     let mut clipboard_open = true;
+    let mut terminal_open = true;
+    let mut terminal_channel_open = true;
+    let mut cursor_mode_open = true;
     let mut ping_ticker = tokio::time::interval(Duration::from_secs(1));
     ping_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut stats_ticker = tokio::time::interval(Duration::from_secs(1));
@@ -779,6 +1012,19 @@ async fn run_session(
                                         event.clipboard = truncate_clipboard(&text);
                                         emit(event_tx, event);
                                     }
+                                }
+                                Ok(
+                                    ControlMessage::TerminalOpened { .. }
+                                    | ControlMessage::TerminalOutput { .. }
+                                    | ControlMessage::TerminalExit { .. },
+                                ) => {
+                                    handle_terminal_message(&text, session_id, event_tx);
+                                }
+                                Ok(
+                                    ControlMessage::Cursor { .. }
+                                    | ControlMessage::CursorShape { .. },
+                                ) => {
+                                    handle_cursor_message(&text, session_id, event_tx);
                                 }
                                 Ok(_) => {}
                                 Err(error) => tracing::debug!(%error, "无法解析控制消息"),
@@ -918,6 +1164,61 @@ async fn run_session(
                     None => clipboard_open = false,
                 }
             }
+            command = terminal_rx.recv(), if terminal_open => {
+                match command {
+                    Some(command) => {
+                        if channel_open {
+                            let message = match command {
+                                TerminalCommand::Open { cols, rows } => {
+                                    ControlMessage::TerminalOpen { cols, rows }
+                                }
+                                TerminalCommand::Input(data) => ControlMessage::TerminalInput {
+                                    data: base64::engine::general_purpose::STANDARD.encode(data),
+                                },
+                                TerminalCommand::Resize { cols, rows } => {
+                                    ControlMessage::TerminalResize { cols, rows }
+                                }
+                                TerminalCommand::Close => ControlMessage::TerminalClose,
+                            };
+                            if let Ok(json) = message.to_json() {
+                                if let Err(error) = channel.send_text(&json).await {
+                                    tracing::warn!(%error, "发送终端控制消息失败");
+                                }
+                            }
+                        }
+                    }
+                    None => terminal_open = false,
+                }
+            }
+            local = cursor_mode_rx.recv(), if cursor_mode_open => {
+                match local {
+                    Some(local) => {
+                        if channel_open {
+                            if let Ok(json) = (ControlMessage::CursorMode { local }).to_json() {
+                                if let Err(error) = channel.send_text(&json).await {
+                                    tracing::warn!(%error, "发送光标模式失败");
+                                }
+                            }
+                        }
+                    }
+                    None => cursor_mode_open = false,
+                }
+            }
+            event = terminal_channel.poll(), if terminal_channel_open => {
+                match event {
+                    Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
+                        let text = String::from_utf8_lossy(&message.data);
+                        handle_terminal_message(&text, session_id, event_tx);
+                    }
+                    Some(DataChannelEvent::OnClose) | None => {
+                        terminal_channel_open = false;
+                    }
+                    Some(DataChannelEvent::OnError) => {
+                        tracing::warn!("终端 DataChannel 报告错误");
+                    }
+                    _ => {}
+                }
+            }
             _ = ping_ticker.tick() => {
                 if channel_open {
                     let ts = now_unix_ms();
@@ -967,6 +1268,260 @@ async fn recv_peer_state(
     }
 }
 
+#[cfg(windows)]
+const AUDIO_JITTER_TARGET_MS: usize = 80;
+
+#[cfg(windows)]
+struct AudioJitterBuffer {
+    samples: VecDeque<f32>,
+    target: usize,
+    base_target: usize,
+    min: usize,
+    max: usize,
+    underflows: u64,
+    started: bool,
+}
+
+#[cfg(windows)]
+impl AudioJitterBuffer {
+    fn new(sample_rate: u32, channels: usize) -> Self {
+        let frame = sample_rate as usize * channels;
+        let target = frame * AUDIO_JITTER_TARGET_MS / 1000;
+        Self {
+            samples: VecDeque::with_capacity(target * 2),
+            target,
+            base_target: target,
+            min: frame * 20 / 1000,
+            max: frame * 400 / 1000,
+            underflows: 0,
+            started: false,
+        }
+    }
+
+    fn push(&mut self, pcm: &[i16]) {
+        if !self.started {
+            self.started = true;
+            self.target = self.base_target;
+            self.underflows = 0;
+        }
+        self.samples
+            .extend(pcm.iter().map(|sample| *sample as f32 / 32768.0));
+        while self.samples.len() > self.max {
+            self.samples.pop_front();
+        }
+    }
+
+    fn pop(&mut self) -> f32 {
+        if !self.started {
+            return 0.0;
+        }
+        if self.target < self.min {
+            self.target = self.min;
+        }
+        if let Some(sample) = self.samples.pop_front() {
+            return sample;
+        }
+        self.underflows = self.underflows.wrapping_add(1);
+        if self.underflows.is_multiple_of(50) {
+            self.target = (self.target + self.target / 10).min(self.max);
+        }
+        0.0
+    }
+}
+
+#[cfg(windows)]
+struct AudioPlayer {
+    _stream: cpal::Stream,
+    jitter: Arc<Mutex<AudioJitterBuffer>>,
+    muted: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+}
+
+#[cfg(windows)]
+impl AudioPlayer {
+    fn new(muted: Arc<AtomicBool>, volume: Arc<AtomicU32>) -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| "没有默认音频输出设备".to_string())?;
+        let supported = match device.default_output_config() {
+            Ok(config)
+                if config.channels() == OPUS_CHANNELS as u16
+                    && config.sample_rate().0 == OPUS_SAMPLE_RATE =>
+            {
+                config
+            }
+            _ => device
+                .supported_output_configs()
+                .map_err(|error| format!("枚举音频输出配置失败: {error}"))?
+                .find(|config| {
+                    config.channels() == OPUS_CHANNELS as u16
+                        && config.min_sample_rate().0 <= OPUS_SAMPLE_RATE
+                        && config.max_sample_rate().0 >= OPUS_SAMPLE_RATE
+                })
+                .map(|config| config.with_sample_rate(cpal::SampleRate(OPUS_SAMPLE_RATE)))
+                .ok_or_else(|| "没有支持 48kHz 立体声的音频输出配置".to_string())?,
+        };
+        let config = supported.config();
+        if config.channels != OPUS_CHANNELS as u16 || config.sample_rate.0 != OPUS_SAMPLE_RATE {
+            return Err(format!(
+                "默认音频设备不是 48kHz 立体声（{}Hz/{}ch）",
+                config.sample_rate.0, config.channels
+            ));
+        }
+        let jitter = Arc::new(Mutex::new(AudioJitterBuffer::new(
+            OPUS_SAMPLE_RATE,
+            OPUS_CHANNELS,
+        )));
+        let err_fn = |error| tracing::warn!(%error, "音频输出错误");
+        let stream = match supported.sample_format() {
+            cpal::SampleFormat::F32 => {
+                let jitter = Arc::clone(&jitter);
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| fill_f32(data, &jitter),
+                    err_fn,
+                    None,
+                )
+            }
+            cpal::SampleFormat::I16 => {
+                let jitter = Arc::clone(&jitter);
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [i16], _| fill_i16(data, &jitter),
+                    err_fn,
+                    None,
+                )
+            }
+            cpal::SampleFormat::U16 => {
+                let jitter = Arc::clone(&jitter);
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [u16], _| fill_u16(data, &jitter),
+                    err_fn,
+                    None,
+                )
+            }
+            format => return Err(format!("不支持的音频采样格式: {format:?}")),
+        }
+        .map_err(|error| format!("创建音频输出流失败: {error}"))?;
+        stream
+            .play()
+            .map_err(|error| format!("启动音频输出失败: {error}"))?;
+        Ok(Self {
+            _stream: stream,
+            jitter,
+            muted,
+            volume,
+        })
+    }
+
+    fn push(&self, pcm: &[i16]) {
+        let gain = audio_gain(
+            self.muted.load(Ordering::Relaxed),
+            self.volume.load(Ordering::Relaxed),
+        );
+        if gain <= 0.0 {
+            return;
+        }
+        if (gain - 1.0).abs() < f32::EPSILON {
+            lock(&self.jitter).push(pcm);
+        } else {
+            let scaled = pcm
+                .iter()
+                .map(|sample| (*sample as f32 * gain) as i16)
+                .collect::<Vec<_>>();
+            lock(&self.jitter).push(&scaled);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn audio_gain(muted: bool, volume: u32) -> f32 {
+    if muted {
+        return 0.0;
+    }
+    volume.min(100) as f32 / 100.0
+}
+
+#[cfg(windows)]
+fn fill_f32(data: &mut [f32], jitter: &Mutex<AudioJitterBuffer>) {
+    let mut jitter = lock(jitter);
+    for sample in data {
+        *sample = jitter.pop();
+    }
+}
+
+#[cfg(windows)]
+fn fill_i16(data: &mut [i16], jitter: &Mutex<AudioJitterBuffer>) {
+    let mut jitter = lock(jitter);
+    for sample in data {
+        *sample = (jitter.pop() * 32767.0).clamp(-32768.0, 32767.0) as i16;
+    }
+}
+
+#[cfg(windows)]
+fn fill_u16(data: &mut [u16], jitter: &Mutex<AudioJitterBuffer>) {
+    let mut jitter = lock(jitter);
+    for sample in data {
+        *sample = ((jitter.pop() * 32767.0) + 32768.0).clamp(0.0, 65535.0) as u16;
+    }
+}
+
+#[cfg(windows)]
+async fn audio_track_loop(
+    session_id: String,
+    track: Arc<dyn webrtc::media_stream::track_remote::TrackRemote>,
+    muted: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+    event_tx: mpsc::UnboundedSender<FfiSessionEvent>,
+) {
+    let player = match AudioPlayer::new(muted, volume) {
+        Ok(player) => player,
+        Err(error) => {
+            let mut event = base_event("info", &session_id);
+            event.label = format!("已协商 Opus 音频轨，但无法播放: {error}");
+            emit(&event_tx, event);
+            return;
+        }
+    };
+    let mut decoder = match OpusAudioDecoder::new() {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            tracing::warn!(%error, "创建 Opus 解码器失败");
+            return;
+        }
+    };
+    let mut event = base_event("info", &session_id);
+    event.label = "Opus 音频轨已开始播放（48kHz 立体声）".to_string();
+    emit(&event_tx, event);
+    loop {
+        match track.poll().await {
+            Some(TrackRemoteEvent::OnRtpPacket(packet)) => {
+                match decoder.decode_frame(&packet.payload) {
+                    Ok(pcm) => player.push(&pcm),
+                    Err(error) => tracing::debug!(%error, "Opus 解码失败"),
+                }
+            }
+            Some(TrackRemoteEvent::OnEnded) | None => break,
+            Some(_) => {}
+        }
+    }
+}
+
+#[cfg(not(windows))]
+async fn audio_track_loop(
+    session_id: String,
+    _track: Arc<dyn webrtc::media_stream::track_remote::TrackRemote>,
+    _muted: Arc<AtomicBool>,
+    _volume: Arc<AtomicU32>,
+    event_tx: mpsc::UnboundedSender<FfiSessionEvent>,
+) {
+    let mut event = base_event("info", &session_id);
+    event.label = "已协商 Opus 音频轨（当前平台未接入音频输出）".to_string();
+    emit(&event_tx, event);
+}
+
 async fn media_receiver_task(
     session_id: String,
     mut tracks: mpsc::UnboundedReceiver<Arc<dyn webrtc::media_stream::track_remote::TrackRemote>>,
@@ -988,9 +1543,14 @@ async fn media_receiver_task(
                 .await;
             }
             RtpCodecKind::Audio => {
-                let mut event = base_event("info", &session_id);
-                event.label = "已协商 Opus 音频轨（主控端解码播放待后续）".to_string();
-                emit(&event_tx, event);
+                audio_track_loop(
+                    session_id.clone(),
+                    track,
+                    Arc::clone(&shared.audio_muted),
+                    Arc::clone(&shared.audio_volume),
+                    event_tx.clone(),
+                )
+                .await;
             }
             _ => {}
         }
@@ -1310,6 +1870,119 @@ mod tests {
             None
         );
         assert!(send_input("missing-session".to_string(), input_event("mouse_move")).is_err());
+    }
+
+    #[test]
+    fn terminal_control_messages_map_to_events() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opened = ControlMessage::TerminalOpened {
+            cols: 120,
+            rows: 32,
+            backend: Some("conpty".to_string()),
+        };
+        handle_terminal_message(&opened.to_json().unwrap(), "s1", &tx);
+        let event = rx.try_recv().expect("应产生 terminal_opened 事件");
+        assert_eq!(event.kind, "terminal_opened");
+        assert_eq!(event.terminal_backend, "conpty");
+        assert_eq!((event.terminal_cols, event.terminal_rows), (120, 32));
+
+        let output = ControlMessage::TerminalOutput {
+            data: base64::engine::general_purpose::STANDARD.encode("hello"),
+        };
+        handle_terminal_message(&output.to_json().unwrap(), "s1", &tx);
+        let event = rx.try_recv().expect("应产生 terminal_output 事件");
+        assert_eq!(event.kind, "terminal_output");
+        assert_eq!(event.terminal_data, b"hello");
+
+        let exit = ControlMessage::TerminalExit {
+            code: Some(7),
+            error: Some("exit".to_string()),
+        };
+        handle_terminal_message(&exit.to_json().unwrap(), "s1", &tx);
+        let event = rx.try_recv().expect("应产生 terminal_exit 事件");
+        assert_eq!(event.kind, "terminal_exit");
+        assert_eq!(event.terminal_exit_code, Some(7));
+        assert_eq!(event.terminal_error, "exit");
+    }
+
+    #[test]
+    fn cursor_control_messages_map_to_events() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cursor = ControlMessage::Cursor {
+            x: 0.25,
+            y: 0.75,
+            visible: false,
+        };
+        handle_cursor_message(&cursor.to_json().unwrap(), "s1", &tx);
+        let event = rx.try_recv().expect("应产生 cursor 事件");
+        assert_eq!(event.kind, "cursor");
+        assert_eq!((event.cursor_x, event.cursor_y), (0.25, 0.75));
+        assert!(!event.cursor_visible);
+
+        let shape = ControlMessage::CursorShape {
+            width: 2,
+            height: 2,
+            hot_x: 1,
+            hot_y: 1,
+            rgba: base64::engine::general_purpose::STANDARD.encode([255u8; 16]),
+        };
+        handle_cursor_message(&shape.to_json().unwrap(), "s1", &tx);
+        let event = rx.try_recv().expect("应产生 cursor_shape 事件");
+        assert_eq!(event.kind, "cursor_shape");
+        assert_eq!(
+            (event.cursor_shape_width, event.cursor_shape_height),
+            (2, 2)
+        );
+        assert_eq!((event.cursor_hot_x, event.cursor_hot_y), (1, 1));
+        assert_eq!(event.cursor_rgba, vec![255u8; 16]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn audio_jitter_buffer_limits_queue_and_handles_underflow() {
+        let mut jitter = AudioJitterBuffer::new(48_000, 2);
+        assert!(jitter.target >= jitter.min);
+        for _ in 0..100 {
+            assert_eq!(jitter.pop(), 0.0);
+        }
+        assert_eq!(jitter.target, jitter.base_target);
+        jitter.push(&vec![1i16; 1920]);
+        assert_eq!(jitter.pop(), 1.0f32 / 32768.0);
+        for _ in 0..1920 {
+            let _ = jitter.pop();
+        }
+        assert_eq!(jitter.pop(), 0.0);
+        jitter.push(&vec![0i16; jitter.max + 10_000]);
+        assert!(jitter.samples.len() <= jitter.max);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn audio_gain_clamps_volume_and_respects_mute() {
+        assert_eq!(audio_gain(false, 0), 0.0);
+        assert_eq!(audio_gain(false, 50), 0.5);
+        assert_eq!(audio_gain(false, 150), 1.0);
+        assert_eq!(audio_gain(true, 100), 0.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "需要 Windows 音频输出端点；手动运行验证 cpal/WASAPI 打开与写入"]
+    fn opens_default_audio_output_and_writes_tone() {
+        let player = AudioPlayer::new(
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU32::new(100)),
+        )
+        .expect("打开默认音频输出失败");
+        let mut pcm = Vec::with_capacity(1920);
+        for index in 0..960 {
+            let sample =
+                ((index as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 6000.0) as i16;
+            pcm.push(sample);
+            pcm.push(sample);
+        }
+        player.push(&pcm);
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
     #[test]
@@ -1718,6 +2391,8 @@ mod tests {
         });
         let (file_tx, _file_rx) = mpsc::unbounded_channel();
         let (clipboard_tx, _clipboard_rx) = mpsc::unbounded_channel();
+        let (terminal_tx, _terminal_rx) = mpsc::unbounded_channel();
+        let (cursor_mode_tx, _cursor_mode_rx) = mpsc::unbounded_channel();
         lock(sessions()).insert(
             session_id.clone(),
             Arc::new(SessionEntry {
@@ -1726,6 +2401,8 @@ mod tests {
                 file_tx,
                 file_control: Mutex::new(None),
                 clipboard_tx,
+                terminal_tx,
+                cursor_mode_tx,
             }),
         );
 

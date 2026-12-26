@@ -6,8 +6,10 @@ use crate::h264::{crop_to_multiple_of_16, video_dimensions, LinuxEncoderKind, Li
 use crate::image::{encode_jpeg, scale_down};
 use crate::privacy::LinuxPrivacyScreen;
 use crate::protocol::{encode_frame_chunks, truncate_clipboard, ControlMessage};
+use crate::terminal::UnixTerminalManager;
 use crate::x11::X11Screen;
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use bytes::BytesMut;
 use mz_core::identity::DeviceIdentity;
 use mz_core::pairing::PairingStore;
@@ -75,6 +77,8 @@ pub struct LinuxHostOptions {
     pub privacy_screen: bool,
     /// 接收每个文件前是否在终端逐文件确认（默认 `true`；与 `require_confirmation` 一致，`--auto-accept` 时默认关闭，可用 `--file-confirm` 强制开启）。
     pub file_confirm: bool,
+    /// 是否允许主控端打开远程终端（默认 `true`；`--no-terminal` 关闭）。
+    pub terminal_enabled: bool,
 }
 
 impl std::fmt::Debug for LinuxHostOptions {
@@ -97,6 +101,7 @@ impl std::fmt::Debug for LinuxHostOptions {
             .field("file_transfer_dir", &self.file_transfer_dir)
             .field("privacy_screen", &self.privacy_screen)
             .field("file_confirm", &self.file_confirm)
+            .field("terminal_enabled", &self.terminal_enabled)
             .finish()
     }
 }
@@ -121,6 +126,7 @@ impl Default for LinuxHostOptions {
             file_transfer_dir: None,
             privacy_screen: false,
             file_confirm: true,
+            terminal_enabled: true,
         }
     }
 }
@@ -343,6 +349,14 @@ struct HostReply {
     file_control: Option<ControlMessage>,
     /// 主控端发来的剪贴板文本（需写入 Linux CLIPBOARD 选区）。
     remote_clipboard: Option<String>,
+    /// 主控端请求打开终端。
+    terminal_open: Option<(u16, u16)>,
+    /// 主控端终端输入（已解码）。
+    terminal_input: Option<Vec<u8>>,
+    /// 主控端终端 resize。
+    terminal_resize: Option<(u16, u16)>,
+    /// 主控端关闭终端。
+    terminal_close: bool,
 }
 
 async fn poll_optional_channel(
@@ -351,6 +365,32 @@ async fn poll_optional_channel(
     match channel {
         Some(channel) => channel.poll().await,
         None => std::future::pending().await,
+    }
+}
+
+fn terminal_output_channel(
+    open: bool,
+    terminal: &Option<Arc<dyn webrtc::data_channel::DataChannel>>,
+    control: &Arc<dyn webrtc::data_channel::DataChannel>,
+) -> Arc<dyn webrtc::data_channel::DataChannel> {
+    if open {
+        terminal.clone().unwrap_or_else(|| control.clone())
+    } else {
+        control.clone()
+    }
+}
+
+async fn send_terminal_message(
+    dc: &Arc<dyn webrtc::data_channel::DataChannel>,
+    message: ControlMessage,
+) {
+    match message.to_json() {
+        Ok(json) => {
+            if let Err(error) = dc.send_text(&json).await {
+                tracing::warn!(%error, "发送终端消息失败");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "序列化终端消息失败"),
     }
 }
 
@@ -380,6 +420,8 @@ async fn handle_session(
     mut session: HostSession,
 ) -> Result<()> {
     let dc = session.channel.clone();
+    let mut terminal_channel = session.take_terminal_channel();
+    let mut terminal_channel_open = false;
     let mut peer_states = session.take_connection_states();
     tracing::info!(
         session_id = %session.session_id,
@@ -511,6 +553,10 @@ async fn handle_session(
             (None, None)
         }
     };
+
+    let terminal = UnixTerminalManager::new();
+    let mut terminal_tick = tokio::time::interval(Duration::from_millis(40));
+    terminal_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut adaptive = AdaptiveBitrate::new(video_bitrate(&tuning));
     let mut seen_gcc_updates: u64 = 0;
@@ -685,6 +731,87 @@ async fn handle_session(
                                         tracing::info!(chars, "已应用主控端剪贴板文本到 Linux CLIPBOARD");
                                     }
                                 }
+                                if let Some((cols, rows)) = reply.terminal_open {
+                                    let target = terminal_output_channel(
+                                        terminal_channel_open,
+                                        &terminal_channel,
+                                        &dc,
+                                    );
+                                    if !options.terminal_enabled {
+                                        send_terminal_message(
+                                            &target,
+                                            ControlMessage::TerminalExit {
+                                                code: None,
+                                                error: Some("远程终端已被被控端禁用".to_string()),
+                                            },
+                                        )
+                                        .await;
+                                    } else {
+                                        match terminal.open(cols, rows) {
+                                        Ok(()) => {
+                                            send_terminal_message(
+                                                &target,
+                                                ControlMessage::TerminalOpened {
+                                                    cols,
+                                                    rows,
+                                                    backend: Some("pty".to_string()),
+                                                },
+                                            )
+                                            .await;
+                                        }
+                                        Err(error) => {
+                                            send_terminal_message(
+                                                &target,
+                                                ControlMessage::TerminalExit {
+                                                    code: None,
+                                                    error: Some(format!("{error:#}")),
+                                                },
+                                            )
+                                            .await;
+                                        }
+                                        }
+                                    }
+                                }
+                                if let Some(data) = reply.terminal_input {
+                                    if let Err(error) = terminal.write(&data) {
+                                        tracing::warn!(%error, "写入 Linux pty 失败");
+                                        terminal.close();
+                                        let target = terminal_output_channel(
+                                            terminal_channel_open,
+                                            &terminal_channel,
+                                            &dc,
+                                        );
+                                        send_terminal_message(
+                                            &target,
+                                            ControlMessage::TerminalExit {
+                                                code: None,
+                                                error: Some(format!("{error:#}")),
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                                if let Some((cols, rows)) = reply.terminal_resize {
+                                    if let Err(error) = terminal.resize(cols, rows) {
+                                        tracing::debug!(%error, "调整 Linux pty 尺寸失败");
+                                    }
+                                }
+                                if reply.terminal_close {
+                                    terminal.close();
+                                    let target = terminal_output_channel(
+                                        terminal_channel_open,
+                                        &terminal_channel,
+                                        &dc,
+                                    );
+                                    send_terminal_message(
+                                        &target,
+                                        ControlMessage::TerminalExit {
+                                            code: None,
+                                            error: None,
+                                        },
+                                    )
+                                    .await;
+                                }
                             }
                             Some(DataChannelEvent::OnClose) | None => {
                                 tracing::info!("DataChannel 已关闭，会话结束");
@@ -692,6 +819,73 @@ async fn handle_session(
                             }
                             Some(DataChannelEvent::OnError) => {
                                 tracing::warn!("DataChannel 报告错误");
+                            }
+                            _ => {}
+                        }
+                    }
+                    event = poll_optional_channel(terminal_channel.clone()) => {
+                        match event {
+                            Some(DataChannelEvent::OnOpen) => {
+                                terminal_channel_open = true;
+                                tracing::debug!("终端 DataChannel 已打开");
+                            }
+                            Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
+                                let text = String::from_utf8_lossy(&message.data);
+                                match ControlMessage::from_json(&text) {
+                                    Ok(ControlMessage::TerminalInput { data }) => {
+                                        match base64::engine::general_purpose::STANDARD.decode(data) {
+                                            Ok(bytes) => {
+                                                if let Err(error) = terminal.write(&bytes) {
+                                                    tracing::warn!(%error, "写入 Linux pty 失败");
+                                                    terminal.close();
+                                                    let target = terminal_channel
+                                                        .clone()
+                                                        .unwrap_or_else(|| dc.clone());
+                                                    send_terminal_message(
+                                                        &target,
+                                                        ControlMessage::TerminalExit {
+                                                            code: None,
+                                                            error: Some(format!("{error:#}")),
+                                                        },
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                            Err(error) => {
+                                                tracing::debug!(%error, "终端输入 base64 解码失败");
+                                            }
+                                        }
+                                    }
+                                    Ok(ControlMessage::TerminalResize { cols, rows }) => {
+                                        if let Err(error) = terminal.resize(cols, rows) {
+                                            tracing::debug!(%error, "调整 Linux pty 尺寸失败");
+                                        }
+                                    }
+                                    Ok(ControlMessage::TerminalClose) => {
+                                        terminal.close();
+                                        let target = terminal_channel
+                                            .clone()
+                                            .unwrap_or_else(|| dc.clone());
+                                        send_terminal_message(
+                                            &target,
+                                            ControlMessage::TerminalExit {
+                                                code: None,
+                                                error: None,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                    Ok(_) => tracing::debug!("忽略终端通道非终端消息"),
+                                    Err(error) => tracing::debug!(%error, "无法解析终端通道消息"),
+                                }
+                            }
+                            Some(DataChannelEvent::OnClose) | None => {
+                                terminal_channel_open = false;
+                                terminal_channel = None;
+                                tracing::debug!("终端 DataChannel 已关闭，输出回退 control");
+                            }
+                            Some(DataChannelEvent::OnError) => {
+                                tracing::warn!("终端 DataChannel 报告错误");
                             }
                             _ => {}
                         }
@@ -742,6 +936,38 @@ async fn handle_session(
                                     Err(err) => tracing::warn!(%err, "序列化剪贴板文本失败"),
                                 }
                             }
+                        }
+                    }
+                    _ = terminal_tick.tick() => {
+                        if !opened {
+                            continue;
+                        }
+                        if terminal.has_pending_output() {
+                            let bytes = terminal.drain_output_chunk(32 * 1024);
+                            if !bytes.is_empty() {
+                                let message = ControlMessage::TerminalOutput {
+                                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                                };
+                                let target = terminal_output_channel(
+                                    terminal_channel_open,
+                                    &terminal_channel,
+                                    &dc,
+                                );
+                                send_terminal_message(&target, message).await;
+                            }
+                        }
+                        if let Ok(Some(code)) = terminal.poll_exit() {
+                            let message = ControlMessage::TerminalExit {
+                                code: Some(code),
+                                error: None,
+                            };
+                            let target = terminal_output_channel(
+                                terminal_channel_open,
+                                &terminal_channel,
+                                &dc,
+                            );
+                            send_terminal_message(&target, message).await;
+                            terminal.close();
                         }
                     }
                     _ = ticker.tick() => {
@@ -931,6 +1157,7 @@ async fn handle_session(
                     }
                 }
     }
+    terminal.close();
     Ok(())
 }
 
@@ -990,6 +1217,21 @@ fn handle_control_message(
             if !text.is_empty() {
                 reply.remote_clipboard = Some(truncate_clipboard(&text));
             }
+        }
+        Ok(ControlMessage::TerminalOpen { cols, rows }) => {
+            reply.terminal_open = Some((cols, rows));
+        }
+        Ok(ControlMessage::TerminalInput { data }) => {
+            match base64::engine::general_purpose::STANDARD.decode(data) {
+                Ok(bytes) => reply.terminal_input = Some(bytes),
+                Err(err) => tracing::debug!(%err, "终端输入 base64 解码失败"),
+            }
+        }
+        Ok(ControlMessage::TerminalResize { cols, rows }) => {
+            reply.terminal_resize = Some((cols, rows));
+        }
+        Ok(ControlMessage::TerminalClose) => {
+            reply.terminal_close = true;
         }
         Ok(
             message @ (ControlMessage::FileOffer { .. }

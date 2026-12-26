@@ -117,14 +117,14 @@ unsafe fn extract_shape(cursor: HCURSOR) -> Option<CursorShape> {
         }
         let color = unsafe { read_color_bitmap(info.hbmColor, width, height)? };
         // 现代 .cur 大多自带 alpha；旧图标 alpha 全 0，需要用 AND mask 还原透明区域。
-        let has_alpha = color.chunks_exact(4).any(|px| px[3] != 0);
+        let has_alpha = color.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
         let mask = if has_alpha {
             None
         } else {
             unsafe { read_monochrome_mask(info.hbmMask, width, height) }
         };
         let mut rgba = vec![0u8; width as usize * height as usize * 4];
-        for (index, pixel) in color.chunks_exact(4).enumerate() {
+        for (index, pixel) in color.as_chunks::<4>().0.iter().enumerate() {
             let alpha = if has_alpha {
                 pixel[3]
             } else if let Some(mask) = &mask {
@@ -142,7 +142,7 @@ unsafe fn extract_shape(cursor: HCURSOR) -> Option<CursorShape> {
             rgba[out + 2] = pixel[0];
             rgba[out + 3] = alpha;
         }
-        if rgba.chunks_exact(4).all(|px| px[3] == 0) {
+        if rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
             return None;
         }
         Some(CursorShape {
@@ -190,14 +190,16 @@ unsafe fn read_color_bitmap(bitmap: HBITMAP, width: u16, height: u16) -> Option<
     if dc.is_null() {
         return None;
     }
-    let mut info = BITMAPINFO::default();
-    info.bmiHeader = BITMAPINFOHEADER {
-        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: i32::from(width),
-        biHeight: -i32::from(height),
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB,
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: i32::from(width),
+            biHeight: -i32::from(height),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
@@ -224,17 +226,19 @@ unsafe fn read_monochrome_mask(bitmap: HBITMAP, width: u16, height: u16) -> Opti
     if dc.is_null() {
         return None;
     }
-    let mut info = BITMAPINFO::default();
-    info.bmiHeader = BITMAPINFOHEADER {
-        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: i32::from(width),
-        biHeight: -i32::from(height),
-        biPlanes: 1,
-        biBitCount: 1,
-        biCompression: BI_RGB,
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: i32::from(width),
+            biHeight: -i32::from(height),
+            biPlanes: 1,
+            biBitCount: 1,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    let stride = (usize::from(width) + 31) / 32 * 4;
+    let stride = usize::from(width).div_ceil(32) * 4;
     let mut pixels = vec![0u8; stride * usize::from(height)];
     let lines = unsafe {
         GetDIBits(
@@ -252,7 +256,7 @@ unsafe fn read_monochrome_mask(bitmap: HBITMAP, width: u16, height: u16) -> Opti
 }
 
 fn mask_bit(mask: &[u8], width: u16, index: usize) -> bool {
-    let stride = (usize::from(width) + 31) / 32 * 4;
+    let stride = usize::from(width).div_ceil(32) * 4;
     let x = index % usize::from(width);
     let y = index / usize::from(width);
     let byte = y * stride + x / 8;

@@ -1,11 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'direct_endpoint.dart';
+import 'history_store.dart';
 import 'host_state.dart';
 import 'native_bridge.dart';
+import 'recent_connection_store.dart';
+import 'settings_store.dart';
+
+export 'recent_connection_store.dart' show RecentConnection;
+export 'history_store.dart' show HistoryEntry;
 import 'native_file_picker.dart';
 import 'native_texture.dart';
 import 'session_diagnostics.dart';
@@ -51,38 +59,6 @@ const remoteMonitors = <RemoteMonitor>[
 ];
 
 /// 最近成功连接的电脑（仅保存地址与显示名，不保存连接码）。
-class RecentConnection {
-  const RecentConnection({
-    required this.name,
-    required this.address,
-    required this.lastConnectedAt,
-  });
-
-  final String name;
-  final String address;
-  final DateTime lastConnectedAt;
-}
-
-class HistoryEntry {
-  const HistoryEntry({
-    required this.name,
-    required this.id,
-    required this.os,
-    required this.date,
-    required this.duration,
-    required this.latency,
-    required this.status,
-  });
-
-  final String name;
-  final String id;
-  final String os;
-  final String date;
-  final String duration;
-  final String latency;
-  final String status;
-}
-
 class ToastMessage {
   const ToastMessage({required this.id, required this.text});
 
@@ -166,6 +142,9 @@ class AppState extends ChangeNotifier {
     Future<void> Function(String text)? writeClipboard,
     NativeFilePicker? filePicker,
     Future<HostRuntimeState?> Function()? readHostState,
+    this.recentStore,
+    this.historyStore,
+    this.settingsStore,
   }) : _hostLookup = hostLookup ?? systemHostLookup,
        _certificateProbe = certificateProbe ?? probeCertificateFingerprint,
        _trustStore = trustStore ?? MemoryDirectTrustStore(),
@@ -176,6 +155,15 @@ class AppState extends ChangeNotifier {
        _filePicker = filePicker ?? const MethodChannelNativeFilePicker(),
        _readHostState = readHostState ?? readDefaultHostState {
     directTrusted.addAll(_trustStore.load());
+    if (recentStore != null) {
+      unawaited(_loadRecentConnections());
+    }
+    if (historyStore != null) {
+      unawaited(_loadHistory());
+    }
+    if (settingsStore != null) {
+      unawaited(_loadSettings());
+    }
   }
 
   final HostLookup _hostLookup;
@@ -187,6 +175,9 @@ class AppState extends ChangeNotifier {
   final Future<void> Function(String text) _writeClipboard;
   final NativeFilePicker _filePicker;
   final Future<HostRuntimeState?> Function() _readHostState;
+  final RecentConnectionStore? recentStore;
+  final HistoryStore? historyStore;
+  final SettingsStore? settingsStore;
 
   /// 意外断开后首次重连的等待时间（仅测试可注入更短值）。
   final Duration reconnectDelay;
@@ -200,6 +191,7 @@ class AppState extends ChangeNotifier {
   bool hostAllowed = true;
   bool remember = true;
   String historyFilter = 'all';
+  String historyQuery = '';
 
   // 本机被控端实时状态（读取被控端发布的本机状态文件）：真实连接码只来自状态文件。
   HostRuntimeState? hostState;
@@ -241,6 +233,8 @@ class AppState extends ChangeNotifier {
   NativeSessionConnection? _nativeConnection;
   StreamSubscription<FfiSessionEvent>? _nativeEvents;
   bool nativeSessionActive = false;
+  bool audioMuted = false;
+  int audioVolume = 100;
 
   // T4.5/T5.6：真实会话意外断开自动重连（最多 3 次，遵循设置项 autoReconnect）。
   // 重连参数（含密码）仅保存在内存，主动断开/最终失败/应用退出时清除。
@@ -262,7 +256,25 @@ class AppState extends ChangeNotifier {
   final List<FileTransferEntry> fileTransfers = [];
   bool sendingFile = false;
   bool fileTransferPaused = false;
+  final List<String> _pendingFilePaths = [];
+  bool _fileQueueDraining = false;
+  int get pendingFileCount => _pendingFilePaths.length;
   String? _activeFileTransferId;
+
+  // P4：真实会话的远程终端（输出/状态仅内存）。
+  bool terminalOpen = false;
+  String terminalOutput = '';
+  String terminalBackend = '';
+  String terminalError = '';
+
+  double remoteCursorX = 0.5;
+  double remoteCursorY = 0.5;
+  bool remoteCursorVisible = true;
+  ui.Image? remoteCursorShape;
+  int remoteCursorWidth = 0;
+  int remoteCursorHeight = 0;
+  int remoteCursorHotX = 0;
+  int remoteCursorHotY = 0;
 
   // T3.5/T4.4：剪贴板文本同步（真实 FFI 会话期间轮询本地剪贴板变化并转发，内容仅在内存、不写日志）
   Timer? _clipboardTimer;
@@ -356,6 +368,20 @@ class AppState extends ChangeNotifier {
   void setField(VoidCallback mutate) {
     mutate();
     notifyListeners();
+    _persistSettings();
+  }
+
+  List<HistoryEntry> get filteredHistory {
+    final query = historyQuery.trim().toLowerCase();
+    return history
+        .where(
+          (entry) =>
+              (historyFilter == 'all' || entry.os == historyFilter) &&
+              (query.isEmpty ||
+                  entry.name.toLowerCase().contains(query) ||
+                  entry.id.toLowerCase().contains(query)),
+        )
+        .toList();
   }
 
   /// 校验连接码格式：6 位临时连接码，或 `MZP1.` 开头的加密永久长令牌。
@@ -583,7 +609,16 @@ class AppState extends ChangeNotifier {
     fileTransfers.clear();
     sendingFile = false;
     fileTransferPaused = false;
+    _pendingFilePaths.clear();
+    _fileQueueDraining = false;
     _activeFileTransferId = null;
+    terminalOpen = false;
+    terminalOutput = '';
+    terminalBackend = '';
+    terminalError = '';
+    remoteCursorShape?.dispose();
+    remoteCursorShape = null;
+    remoteCursorVisible = true;
     nativeSessionActive = false;
     nativeFrameBytes = null;
     nativeFrameFormat = 'jpeg';
@@ -797,7 +832,123 @@ class AppState extends ChangeNotifier {
   void toggleClipboardSync() {
     clipboard = !clipboard;
     notifyListeners();
+    _persistSettings();
     addToast(clipboard ? '剪贴板同步已开启' : '剪贴板同步已关闭');
+  }
+
+  /// 静音/恢复远端音频；不中断音频轨，重连后保持当前设置。
+  void toggleAudioMuted() {
+    audioMuted = !audioMuted;
+    try {
+      _nativeConnection?.setAudioMuted(audioMuted);
+    } catch (_) {
+      // 旧被控端/通道未就绪时仅更新本地 UI 状态。
+    }
+    addToast(audioMuted ? '远端音频已静音' : '远端音频已恢复');
+    notifyListeners();
+    _persistSettings();
+  }
+
+  /// 设置远端音频音量（0–100）；不持久化，重连后沿用当前会话设置。
+  void setAudioVolume(int value) {
+    audioVolume = value.clamp(0, 100);
+    try {
+      _nativeConnection?.setAudioVolume(audioVolume);
+    } catch (_) {
+      // 音频通道未就绪时仅保留本地设置。
+    }
+    notifyListeners();
+    _persistSettings();
+  }
+
+  /// 打开远程终端（Windows 被控端优先 ConPTY）。
+  void openTerminal() {
+    final connection = _nativeConnection;
+    if (connection == null || !nativeSessionActive || connection.isClosed) {
+      addToast('当前没有可用的真实会话，无法打开终端');
+      return;
+    }
+    terminalOutput = '';
+    terminalError = '';
+    try {
+      connection.openTerminal(cols: 100, rows: 30);
+      addToast('正在打开远程终端…');
+      notifyListeners();
+    } catch (error) {
+      addToast('打开终端失败：$error');
+    }
+  }
+
+  /// 发送一行终端输入（自动追加回车）。
+  void sendTerminalLine(String line) {
+    final connection = _nativeConnection;
+    if (connection == null || !nativeSessionActive || connection.isClosed) {
+      addToast('当前没有可用的真实会话');
+      return;
+    }
+    if (!terminalOpen) {
+      addToast('终端尚未打开');
+      return;
+    }
+    try {
+      connection.sendTerminalInput(utf8.encode('$line\r'));
+    } catch (error) {
+      addToast('终端输入发送失败：$error');
+    }
+  }
+
+  void closeTerminal() {
+    final connection = _nativeConnection;
+    if (connection != null && nativeSessionActive && !connection.isClosed) {
+      try {
+        connection.closeTerminal();
+      } catch (_) {
+        // 会话已关闭或终端已退出时忽略。
+      }
+    }
+    terminalOpen = false;
+    _appendTerminal('\n[终端已关闭]\n');
+    notifyListeners();
+  }
+
+  void clearTerminal() {
+    terminalOutput = '';
+    notifyListeners();
+  }
+
+  void _appendTerminal(String text) {
+    if (text.isEmpty) return;
+    terminalOutput += text;
+    if (terminalOutput.length > 180000) {
+      terminalOutput = terminalOutput.substring(terminalOutput.length - 160000);
+    }
+  }
+
+  void _applyRemoteCursorShape(FfiSessionEvent event) {
+    final width = event.cursorShapeWidth;
+    final height = event.cursorShapeHeight;
+    if (width <= 0 || height <= 0) return;
+    final expected = width * height * 4;
+    if (event.cursorRgba.length != expected) return;
+    ui.decodeImageFromPixels(
+      Uint8List.fromList(event.cursorRgba),
+      width,
+      height,
+      ui.PixelFormat.rgba8888,
+      (image) {
+        if (_disposed || !nativeSessionActive) {
+          image.dispose();
+          return;
+        }
+        remoteCursorShape?.dispose();
+        remoteCursorShape = image;
+        remoteCursorWidth = width;
+        remoteCursorHeight = height;
+        remoteCursorHotX = event.cursorHotX;
+        remoteCursorHotY = event.cursorHotY;
+        notifyListeners();
+      },
+    );
   }
 
   void _onNativeEvent(FfiSessionEvent event) {
@@ -833,6 +984,21 @@ class AppState extends ChangeNotifier {
         _statsTick = 0;
         _sessionStartedAt = DateTime.now();
         _startClipboardSync();
+        try {
+          _nativeConnection?.setLocalCursor(true);
+        } catch (_) {
+          // 旧被控端或通道未就绪时保持视频内光标。
+        }
+        try {
+          _nativeConnection?.setAudioMuted(audioMuted);
+        } catch (_) {
+          // 音频通道未就绪时保持默认，不影响会话。
+        }
+        try {
+          _nativeConnection?.setAudioVolume(audioVolume);
+        } catch (_) {
+          // 音频通道未就绪时保持默认音量。
+        }
         _stopDiagnostics();
         diagnostics = SessionDiagnostics.preview.copyWith(
           resolution: nativeFrameWidth != null
@@ -881,6 +1047,37 @@ class AppState extends ChangeNotifier {
         break;
       case 'clipboard':
         _onRemoteClipboard(event.clipboard);
+        break;
+      case 'cursor':
+        remoteCursorX = event.cursorX.clamp(0.0, 1.0);
+        remoteCursorY = event.cursorY.clamp(0.0, 1.0);
+        remoteCursorVisible = event.cursorVisible;
+        notifyListeners();
+        break;
+      case 'cursor_shape':
+        _applyRemoteCursorShape(event);
+        break;
+      case 'terminal_opened':
+        terminalOpen = true;
+        terminalBackend = event.terminalBackend;
+        terminalError = '';
+        _appendTerminal(
+          '\n[终端已打开${terminalBackend.isEmpty ? '' : ' · $terminalBackend'}'
+          ' ${event.terminalCols}×${event.terminalRows}]\n',
+        );
+        notifyListeners();
+        break;
+      case 'terminal_output':
+        _appendTerminal(utf8.decode(event.terminalData, allowMalformed: true));
+        notifyListeners();
+        break;
+      case 'terminal_exit':
+        terminalOpen = false;
+        terminalError = event.terminalError;
+        _appendTerminal(
+          '\n[终端已退出${terminalError.isEmpty ? '' : '：$terminalError'}]\n',
+        );
+        notifyListeners();
         break;
       case 'file_progress':
         _onFileProgress(event);
@@ -1149,6 +1346,55 @@ class AppState extends ChangeNotifier {
   ///
   /// 仅在真实 FFI 会话已连接时可用；发送记录仅保存于内存，不写入磁盘或日志。
   Future<bool> sendFileToHost(String rawPath) async {
+    final added = await sendFilesToHost([rawPath]);
+    return added > 0;
+  }
+
+  /// 批量发送本地文件：按顺序执行，支持拖拽多个文件/文件夹。
+  Future<int> sendFilesToHost(Iterable<String> rawPaths) async {
+    final paths = rawPaths
+        .map((path) => path.trim())
+        .where((path) => path.isNotEmpty)
+        .toList(growable: false);
+    if (paths.isEmpty) {
+      addToast('请填写待发送文件路径');
+      return 0;
+    }
+    final connection = _nativeConnection;
+    if (!nativeSessionActive || connection == null || connection.isClosed) {
+      addToast('当前没有可用的真实会话，无法发送文件');
+      return 0;
+    }
+    _pendingFilePaths.addAll(paths);
+    if (sendingFile || _fileQueueDraining) {
+      addToast('已加入发送队列（${_pendingFilePaths.length} 个文件）');
+      notifyListeners();
+      return paths.length;
+    }
+    await _drainFileQueue();
+    return paths.length;
+  }
+
+  Future<void> _drainFileQueue() async {
+    if (_fileQueueDraining) return;
+    _fileQueueDraining = true;
+    try {
+      while (_pendingFilePaths.isNotEmpty) {
+        if (_disposed || !nativeSessionActive) {
+          _pendingFilePaths.clear();
+          break;
+        }
+        final path = _pendingFilePaths.removeAt(0);
+        if (!_disposed) notifyListeners();
+        await _sendFileNow(path);
+      }
+    } finally {
+      _fileQueueDraining = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<bool> _sendFileNow(String rawPath) async {
     final path = rawPath.trim();
     if (path.isEmpty) {
       addToast('请填写待发送文件路径');
@@ -1157,10 +1403,6 @@ class AppState extends ChangeNotifier {
     final connection = _nativeConnection;
     if (!nativeSessionActive || connection == null || connection.isClosed) {
       addToast('当前没有可用的真实会话，无法发送文件');
-      return false;
-    }
-    if (sendingFile) {
-      addToast('已有文件正在发送，请稍候');
       return false;
     }
     final fileId = 'f-${DateTime.now().microsecondsSinceEpoch}';
@@ -1240,6 +1482,7 @@ class AppState extends ChangeNotifier {
 
   /// T4.8/L11：取消正在进行的文件发送（接收端保留已收分片用于断点续传）。
   void cancelFileTransfer() {
+    _pendingFilePaths.clear();
     final fileId = _activeFileTransferId;
     final connection = _nativeConnection;
     if (fileId == null || connection == null || !sendingFile) return;
@@ -1667,6 +1910,47 @@ class AppState extends ChangeNotifier {
     if (recentConnections.length > 8) {
       recentConnections.removeRange(8, recentConnections.length);
     }
+    final store = recentStore;
+    if (store != null) {
+      unawaited(store.save(recentConnections));
+    }
+  }
+
+  Future<void> _loadRecentConnections() async {
+    final store = recentStore;
+    if (store == null) return;
+    final stored = await store.load();
+    if (stored.isEmpty) return;
+    final current = recentConnections;
+    recentConnections = <RecentConnection>[
+      ...current,
+      ...stored.where(
+        (item) => !current.any((existing) => existing.address == item.address),
+      ),
+    ].take(8).toList();
+    notifyListeners();
+  }
+
+  /// 清空本机最近连接（同时更新持久化文件；不保存连接码）。
+  void clearRecentConnections() {
+    if (recentConnections.isEmpty) return;
+    recentConnections.clear();
+    final store = recentStore;
+    if (store != null) {
+      unawaited(store.save(recentConnections));
+    }
+    addToast('最近连接已清空');
+    notifyListeners();
+  }
+
+  /// 删除单条最近连接（同时更新持久化文件）。
+  void removeRecentConnection(RecentConnection connection) {
+    if (!recentConnections.remove(connection)) return;
+    final store = recentStore;
+    if (store != null) {
+      unawaited(store.save(recentConnections));
+    }
+    notifyListeners();
   }
 
   void _recordHistory() {
@@ -1686,12 +1970,114 @@ class AppState extends ChangeNotifier {
         duration: '$minutes 分 $seconds 秒',
         latency: '${diagnostics.rttMs} ms',
         status: '已结束',
+        recordedAt: DateTime.now(),
       ),
     );
     if (history.length > 20) {
       history.removeRange(20, history.length);
     }
+    final store = historyStore;
+    if (store != null) {
+      unawaited(store.save(history));
+    }
     _sessionStartedAt = null;
+  }
+
+  Future<void> _loadHistory() async {
+    final store = historyStore;
+    if (store == null) return;
+    final stored = await store.load();
+    if (stored.isEmpty) return;
+    final current = history;
+    history = <HistoryEntry>[
+      ...current,
+      ...stored.where(
+        (item) => !current.any(
+          (existing) =>
+              existing.id == item.id &&
+              existing.recordedAt == item.recordedAt,
+        ),
+      ),
+    ].take(20).toList();
+    notifyListeners();
+  }
+
+  Future<void> _loadSettings() async {
+    final store = settingsStore;
+    if (store == null) return;
+    final loaded = await store.load();
+    if (loaded == null) return;
+    remember = loaded.remember;
+    autoReconnect = loaded.autoReconnect;
+    clipboard = loaded.clipboard;
+    audio = loaded.audio;
+    audioMuted = loaded.audioMuted;
+    audioVolume = loaded.audioVolume;
+    quality = loaded.quality;
+    fps = loaded.fps;
+    decode = loaded.decode;
+    hardware = loaded.hardware;
+    notifyListeners();
+  }
+
+  void _persistSettings() {
+    final store = settingsStore;
+    if (store == null) return;
+    unawaited(
+      store.save(
+        DesktopSettings(
+          remember: remember,
+          autoReconnect: autoReconnect,
+          clipboard: clipboard,
+          audio: audio,
+          audioMuted: audioMuted,
+          audioVolume: audioVolume,
+          quality: quality,
+          fps: fps,
+          decode: decode,
+          hardware: hardware,
+        ),
+      ),
+    );
+  }
+
+  /// 恢复本机偏好默认值（不删除最近连接/历史）。
+  void resetSettings() {
+    remember = true;
+    autoReconnect = true;
+    clipboard = true;
+    audio = false;
+    audioMuted = false;
+    audioVolume = 100;
+    quality = 'balanced';
+    fps = '60';
+    decode = 'auto';
+    hardware = true;
+    _persistSettings();
+    addToast('本机设置已恢复默认值');
+    notifyListeners();
+  }
+
+  /// 清空本机会话历史（同时更新持久化文件）。
+  void clearHistory() {
+    if (history.isEmpty) return;
+    history.clear();
+    final store = historyStore;
+    if (store != null) {
+      unawaited(store.save(history));
+    }
+    addToast('会话历史已清空');
+    notifyListeners();
+  }
+
+  /// 删除单条会话历史（同时更新持久化文件）。
+  void removeHistoryEntry(HistoryEntry entry) {
+    if (!history.remove(entry)) return;
+    final store = historyStore;
+    if (store != null) {
+      unawaited(store.save(history));
+    }
+    notifyListeners();
   }
 
   String _guessOs(String name) {

@@ -862,12 +862,14 @@ class DeviceRow extends StatelessWidget {
     required this.subtitle,
     required this.os,
     required this.onConnect,
+    this.onDelete,
   });
 
   final String name;
   final String subtitle;
   final String os;
   final VoidCallback onConnect;
+  final VoidCallback? onDelete;
 
   Color get _osColor => switch (os) {
     'linux' => MzColors.amber,
@@ -917,6 +919,14 @@ class DeviceRow extends StatelessWidget {
             variant: MzButtonVariant.normal,
             onPressed: onConnect,
           ),
+          if (onDelete != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: '删除',
+              icon: const Icon(Icons.close, size: 16),
+              onPressed: onDelete,
+            ),
+          ],
         ],
       ),
     );

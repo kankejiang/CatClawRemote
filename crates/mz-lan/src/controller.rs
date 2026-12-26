@@ -72,6 +72,8 @@ pub struct ControllerSession {
     pub channel: Arc<dyn DataChannel>,
     /// `file` DataChannel：64KB 文件分块传输（T3.9）。
     pub file_channel: Arc<dyn DataChannel>,
+    /// `terminal` DataChannel：终端输出/输入专用（未打开时回退 `control`）。
+    pub terminal_channel: Arc<dyn DataChannel>,
     /// 双方计算一致的 6 位 SAS 确认码（T6.2 起用于确认流程）。
     pub sas_code: String,
     /// 本次会话开始前，被控端公钥是否已在配对记录中（`false` 表示首次配对）。
@@ -317,12 +319,14 @@ pub async fn connect_session_with_media(
 
     let channel = offerer.control();
     let file_channel = offerer.file();
+    let terminal_channel = offerer.terminal();
     Ok(ControllerSession {
         session_id: started.session_id,
         peer_name: started.peer.name.clone(),
         peer: started.peer,
         channel,
         file_channel,
+        terminal_channel,
         sas_code: sas,
         peer_trusted,
         offerer,

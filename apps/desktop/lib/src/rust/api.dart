@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `base_event`, `convert_input`, `copy_latest_rgba_into`, `current_platform`, `decode_access_unit`, `emit`, `load_identity`, `load_pairing`, `lock`, `media_receiver_task`, `new`, `new`, `recompute`, `record_frame`, `recv_peer_state`, `run_session`, `runtime`, `sessions`, `start_session_engine`, `store_frame`, `video_track_loop`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveFileTransfer`, `FileSendCommand`, `FrameCopyOutcome`, `SessionChannels`, `SessionEntry`, `SessionShared`, `StatsState`, `StoredFrame`
+// These functions are ignored because they are not marked as `pub`: `audio_track_loop`, `base_event`, `convert_input`, `copy_latest_rgba_into`, `current_platform`, `decode_access_unit`, `emit`, `fill_f32`, `fill_i16`, `fill_u16`, `handle_cursor_message`, `handle_terminal_message`, `load_identity`, `load_pairing`, `lock`, `media_receiver_task`, `new`, `new`, `new`, `new`, `pop`, `push`, `push`, `recompute`, `record_frame`, `recv_peer_state`, `run_session`, `runtime`, `send_terminal_command`, `sessions`, `start_session_engine`, `store_frame`, `video_track_loop`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveFileTransfer`, `AudioJitterBuffer`, `AudioPlayer`, `FileSendCommand`, `FrameCopyOutcome`, `SessionChannels`, `SessionEntry`, `SessionShared`, `StatsState`, `StoredFrame`, `TerminalCommand`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// 初始化 Rust FFI 层并返回能力信息（幂等、同步）。
@@ -30,6 +30,58 @@ void sendClipboard({required String sessionId, required String text}) => RustLib
     .instance
     .api
     .crateApiSendClipboard(sessionId: sessionId, text: text);
+
+/// 打开远程终端（Windows 被控端优先 ConPTY，失败回退 PowerShell 管道）。
+void openTerminal({
+  required String sessionId,
+  required int cols,
+  required int rows,
+}) => RustLib.instance.api.crateApiOpenTerminal(
+  sessionId: sessionId,
+  cols: cols,
+  rows: rows,
+);
+
+/// 发送终端输入字节（UTF-8 文本或控制字节）。
+void sendTerminalInput({required String sessionId, required List<int> data}) =>
+    RustLib.instance.api.crateApiSendTerminalInput(
+      sessionId: sessionId,
+      data: data,
+    );
+
+/// 调整远程终端尺寸。
+void resizeTerminal({
+  required String sessionId,
+  required int cols,
+  required int rows,
+}) => RustLib.instance.api.crateApiResizeTerminal(
+  sessionId: sessionId,
+  cols: cols,
+  rows: rows,
+);
+
+/// 关闭远程终端。
+void closeTerminal({required String sessionId}) =>
+    RustLib.instance.api.crateApiCloseTerminal(sessionId: sessionId);
+
+/// 请求被控端改用本地光标模式（主控端绘制光标并接收 `cursor`/`cursor_shape`）。
+void setLocalCursor({required String sessionId, required bool enabled}) =>
+    RustLib.instance.api.crateApiSetLocalCursor(
+      sessionId: sessionId,
+      enabled: enabled,
+    );
+
+/// 静音/恢复当前会话的远端音频（不影响音频轨或视频）。
+void setAudioMuted({required String sessionId, required bool muted}) => RustLib
+    .instance
+    .api
+    .crateApiSetAudioMuted(sessionId: sessionId, muted: muted);
+
+/// 设置当前会话远端音频音量（0–100，100 为原始音量）。
+void setAudioVolume({required String sessionId, required int volume}) => RustLib
+    .instance
+    .api
+    .crateApiSetAudioVolume(sessionId: sessionId, volume: volume);
 
 /// 主动关闭会话（发送 `session_end` 并释放资源）。
 void closeSession({required String sessionId}) =>
@@ -315,6 +367,24 @@ class FfiSessionEvent {
   final int fileSentBytes;
   final int fileTotalBytes;
   final int fileChunksSent;
+
+  /// 终端事件（`terminal_opened`/`terminal_output`/`terminal_exit`）。
+  final Uint8List terminalData;
+  final String terminalBackend;
+  final String terminalError;
+  final int? terminalExitCode;
+  final int terminalCols;
+  final int terminalRows;
+
+  /// 本地光标模式（`cursor`/`cursor_shape` 事件）。
+  final double cursorX;
+  final double cursorY;
+  final bool cursorVisible;
+  final int cursorShapeWidth;
+  final int cursorShapeHeight;
+  final int cursorHotX;
+  final int cursorHotY;
+  final Uint8List cursorRgba;
   final String peerName;
   final String deviceId;
   final String sasCode;
@@ -344,6 +414,20 @@ class FfiSessionEvent {
     required this.fileSentBytes,
     required this.fileTotalBytes,
     required this.fileChunksSent,
+    required this.terminalData,
+    required this.terminalBackend,
+    required this.terminalError,
+    this.terminalExitCode,
+    required this.terminalCols,
+    required this.terminalRows,
+    required this.cursorX,
+    required this.cursorY,
+    required this.cursorVisible,
+    required this.cursorShapeWidth,
+    required this.cursorShapeHeight,
+    required this.cursorHotX,
+    required this.cursorHotY,
+    required this.cursorRgba,
     required this.peerName,
     required this.deviceId,
     required this.sasCode,
@@ -375,6 +459,20 @@ class FfiSessionEvent {
       fileSentBytes.hashCode ^
       fileTotalBytes.hashCode ^
       fileChunksSent.hashCode ^
+      terminalData.hashCode ^
+      terminalBackend.hashCode ^
+      terminalError.hashCode ^
+      terminalExitCode.hashCode ^
+      terminalCols.hashCode ^
+      terminalRows.hashCode ^
+      cursorX.hashCode ^
+      cursorY.hashCode ^
+      cursorVisible.hashCode ^
+      cursorShapeWidth.hashCode ^
+      cursorShapeHeight.hashCode ^
+      cursorHotX.hashCode ^
+      cursorHotY.hashCode ^
+      cursorRgba.hashCode ^
       peerName.hashCode ^
       deviceId.hashCode ^
       sasCode.hashCode ^
@@ -408,6 +506,20 @@ class FfiSessionEvent {
           fileSentBytes == other.fileSentBytes &&
           fileTotalBytes == other.fileTotalBytes &&
           fileChunksSent == other.fileChunksSent &&
+          terminalData == other.terminalData &&
+          terminalBackend == other.terminalBackend &&
+          terminalError == other.terminalError &&
+          terminalExitCode == other.terminalExitCode &&
+          terminalCols == other.terminalCols &&
+          terminalRows == other.terminalRows &&
+          cursorX == other.cursorX &&
+          cursorY == other.cursorY &&
+          cursorVisible == other.cursorVisible &&
+          cursorShapeWidth == other.cursorShapeWidth &&
+          cursorShapeHeight == other.cursorShapeHeight &&
+          cursorHotX == other.cursorHotX &&
+          cursorHotY == other.cursorHotY &&
+          cursorRgba == other.cursorRgba &&
           peerName == other.peerName &&
           deviceId == other.deviceId &&
           sasCode == other.sasCode &&

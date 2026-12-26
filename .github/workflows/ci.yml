@@ -34,3 +34,39 @@ jobs:
         run: cargo install cargo-audit --locked
       - name: cargo-audit
         run: cargo audit
+
+  desktop:
+    name: Flutter Desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.4"
+          channel: stable
+          cache: true
+      - name: Pub get
+        working-directory: apps/desktop
+        run: flutter pub get
+      - name: Analyze
+        working-directory: apps/desktop
+        run: flutter analyze
+      - name: Test
+        working-directory: apps/desktop
+        run: flutter test
+
+  linux-pty:
+    name: Linux Unix pty
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libx11-dev libxext-dev libxfixes-dev nasm
+      - name: Unix pty tests
+        run: cargo test -p mz-linux --lib terminal

@@ -6,6 +6,9 @@ import 'pages/host_page.dart';
 import 'pages/session_page.dart';
 import 'pages/settings_page.dart';
 import 'state/app_state.dart';
+import 'state/history_store.dart';
+import 'state/recent_connection_store.dart';
+import 'state/settings_store.dart';
 import 'state/direct_endpoint.dart';
 import 'state/native_bridge.dart';
 import 'theme/mz_theme.dart';
@@ -29,6 +32,9 @@ Future<void> main() async {
       state: AppState(
         nativeBridge: bridge,
         trustStore: defaultDirectTrustStore(),
+        recentStore: FileRecentConnectionStore.defaultStore(),
+        historyStore: FileHistoryStore.defaultStore(),
+        settingsStore: FileSettingsStore.defaultStore(),
       ),
     ),
   );

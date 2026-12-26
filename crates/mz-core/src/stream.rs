@@ -80,8 +80,13 @@ pub enum ControlMessage {
     WatchOnly { enabled: bool },
     /// 主控端 → 被控端：打开远程终端。
     TerminalOpen { cols: u16, rows: u16 },
-    /// 被控端 → 主控端：终端已启动。
-    TerminalOpened { cols: u16, rows: u16 },
+    /// 被控端 → 主控端：终端已启动。`backend` 为 `conpty` / `pipe`（旧字段可选）。
+    TerminalOpened {
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend: Option<String>,
+    },
     /// 主控端 → 被控端：终端输入（base64 字节）。
     TerminalInput { data: String },
     /// 被控端 → 主控端：终端输出（base64 字节）。
@@ -115,6 +120,14 @@ pub enum ControlMessage {
     RefreshWindows,
     /// 双向：剪贴板纯文本（单条最多 [`CLIPBOARD_MAX_CHARS`] 个 UTF-16 码元）。
     Clipboard { text: String },
+    /// 双向：剪贴板图片（JPEG，base64；单条最多 [`CLIPBOARD_IMAGE_MAX_BYTES`] 字节）。
+    ClipboardImage {
+        /// 编码格式；当前固定为 `jpeg`。
+        format: String,
+        width: u16,
+        height: u16,
+        data: String,
+    },
     /// 双向：文件传输请求（发送方 → 接收方）；接收方回复 `FileAccept` 或 `FileReject`。
     FileOffer {
         id: String,
@@ -167,6 +180,7 @@ impl ControlMessage {
             ControlMessage::SelectWindow { .. } => "select_window",
             ControlMessage::RefreshWindows => "refresh_windows",
             ControlMessage::Clipboard { .. } => "clipboard",
+            ControlMessage::ClipboardImage { .. } => "clipboard_image",
             ControlMessage::FileOffer { .. } => "file_offer",
             ControlMessage::FileAccept { .. } => "file_accept",
             ControlMessage::FileReject { .. } => "file_reject",
@@ -250,10 +264,15 @@ impl fmt::Debug for ControlMessage {
                 .field("cols", cols)
                 .field("rows", rows)
                 .finish(),
-            ControlMessage::TerminalOpened { cols, rows } => f
+            ControlMessage::TerminalOpened {
+                cols,
+                rows,
+                backend,
+            } => f
                 .debug_struct("TerminalOpened")
                 .field("cols", cols)
                 .field("rows", rows)
+                .field("backend", backend)
                 .finish(),
             ControlMessage::TerminalInput { data } => f
                 .debug_struct("TerminalInput")
@@ -298,6 +317,18 @@ impl fmt::Debug for ControlMessage {
                 .field("chars", &text.chars().count())
                 .field("text", &REDACTED_SECRET)
                 .finish(),
+            ControlMessage::ClipboardImage {
+                format,
+                width,
+                height,
+                data,
+            } => f
+                .debug_struct("ClipboardImage")
+                .field("format", format)
+                .field("width", width)
+                .field("height", height)
+                .field("bytes", &data.len())
+                .finish(),
             ControlMessage::FileOffer {
                 id,
                 name: _,
@@ -338,6 +369,10 @@ impl fmt::Debug for ControlMessage {
 
 /// 剪贴板文本同步的单条上限（字符数），避免大段文本长时间占用 DataChannel。
 pub const CLIPBOARD_MAX_CHARS: usize = 8000;
+/// 剪贴板图片同步的 JPEG 原始字节上限（base64 后约 213KB，控制在 DataChannel 单条上限内）。
+pub const CLIPBOARD_IMAGE_MAX_BYTES: usize = 160 * 1024;
+/// 剪贴板图片同步的最大边长，超过时先缩放再编码。
+pub const CLIPBOARD_IMAGE_MAX_WIDTH: u16 = 1280;
 
 /// 按 [`CLIPBOARD_MAX_CHARS`] 截断剪贴板文本，保留完整字符边界。
 pub fn truncate_clipboard(text: &str) -> String {
@@ -564,6 +599,7 @@ mod tests {
             ControlMessage::TerminalOpened {
                 cols: 120,
                 rows: 32,
+                backend: Some("conpty".to_string()),
             },
             ControlMessage::TerminalInput {
                 data: "ZWNobyBoaQo=".to_string(),
@@ -604,6 +640,12 @@ mod tests {
             ControlMessage::RefreshWindows,
             ControlMessage::Clipboard {
                 text: "你好，剪贴板 hello".to_string(),
+            },
+            ControlMessage::ClipboardImage {
+                format: "jpeg".to_string(),
+                width: 16,
+                height: 8,
+                data: "aW1hZ2U=".to_string(),
             },
             ControlMessage::FileOffer {
                 id: "f1".to_string(),
@@ -772,6 +814,16 @@ mod tests {
         assert!(!debug.contains("123456"));
         assert!(debug.contains(REDACTED_SECRET));
         assert_eq!(clipboard.kind(), "clipboard");
+
+        let image = ControlMessage::ClipboardImage {
+            format: "jpeg".to_string(),
+            width: 2,
+            height: 2,
+            data: "c2VjcmV0LWltYWdl".to_string(),
+        };
+        let image_debug = format!("{image:?}");
+        assert!(!image_debug.contains("c2VjcmV0LWltYWdl"));
+        assert_eq!(image.kind(), "clipboard_image");
 
         let input = ControlMessage::Input {
             event: InputEvent::Key {

@@ -49,11 +49,12 @@ class _FileTransferDialogState extends State<FileTransferDialog> {
         : 0;
     final paused = entry.status == 'sending' && widget.state.fileTransferPaused;
     final statusLabel = switch (entry.status) {
-      'sending' => paused
-          ? '已暂停'
-          : percent > 0
-          ? '发送中 $percent%'
-          : '发送中',
+      'sending' =>
+        paused
+            ? '已暂停'
+            : percent > 0
+            ? '发送中 $percent%'
+            : '发送中',
       'done' => '已完成',
       'cancelled' => '已取消',
       _ => '失败',
@@ -65,9 +66,8 @@ class _FileTransferDialogState extends State<FileTransferDialog> {
       _ => const Color(0xFFFF7A85),
     };
     final icon = switch (entry.status) {
-      'sending' => paused
-          ? Icons.pause_circle_outline
-          : Icons.hourglass_bottom_outlined,
+      'sending' =>
+        paused ? Icons.pause_circle_outline : Icons.hourglass_bottom_outlined,
       'done' => Icons.check_circle_outline,
       'cancelled' => Icons.cancel_outlined,
       _ => Icons.error_outline,
@@ -221,6 +221,13 @@ class _FileTransferDialogState extends State<FileTransferDialog> {
                     ),
                   ],
                 ),
+                if (widget.state.pendingFileCount > 0) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '队列中还有 ${widget.state.pendingFileCount} 个文件',
+                    style: const TextStyle(fontSize: 11, color: MzColors.dim),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 const Text(
                   '本地文件路径',
@@ -258,7 +265,9 @@ class _FileTransferDialogState extends State<FileTransferDialog> {
                     children: [
                       Expanded(
                         child: MzButton(
-                          label: widget.state.fileTransferPaused ? '继续发送' : '暂停发送',
+                          label: widget.state.fileTransferPaused
+                              ? '继续发送'
+                              : '暂停发送',
                           icon: widget.state.fileTransferPaused
                               ? Icons.play_arrow_outlined
                               : Icons.pause_outlined,
@@ -307,7 +316,8 @@ class _FileTransferDialogState extends State<FileTransferDialog> {
                         padding: const EdgeInsets.symmetric(vertical: 8),
                         child: Divider(height: 1, color: MzColors.line),
                       ),
-                      itemBuilder: (context, index) => _entryTile(entries[index]),
+                      itemBuilder: (context, index) =>
+                          _entryTile(entries[index]),
                     ),
                   ),
                 ],

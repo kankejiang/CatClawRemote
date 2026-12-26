@@ -5,6 +5,52 @@ import '../theme/mz_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/diagnostics_panel.dart';
 
+Future<void> _confirmClearRecent(BuildContext context, AppState state) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('清空最近连接'),
+      content: const Text('将删除本机保存的最近连接地址，不影响已配对电脑。'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('清空'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) state.clearRecentConnections();
+}
+
+Future<void> _confirmDeleteRecent(
+  BuildContext context,
+  AppState state,
+  RecentConnection connection,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('删除最近连接'),
+      content: Text('删除「${connection.name}」这条最近连接？'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('删除'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) state.removeRecentConnection(connection);
+}
+
 /// 连接设备：电脑 IP/域名 + 连接码（6 位临时码或 MZP1. 加密永久长令牌）表单 + 最近连接 + 核心卖点。
 class DevicesPage extends StatefulWidget {
   const DevicesPage({super.key, required this.state});
@@ -322,6 +368,14 @@ class _RecentPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PanelTitle(title: '最近连接', trailing: '${recent.length} 台设备'),
+          if (recent.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => _confirmClearRecent(context, state),
+                child: const Text('清空最近连接'),
+              ),
+            ),
           if (recent.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 18),
@@ -345,6 +399,11 @@ class _RecentPanel extends StatelessWidget {
                         '${recent[i].address} · 上次连接 ${_relativeTime(recent[i].lastConnectedAt)}',
                     os: _guessOs(recent[i].name),
                     onConnect: () => onFillAddress(recent[i]),
+                    onDelete: () => _confirmDeleteRecent(
+                      context,
+                      state,
+                      recent[i],
+                    ),
                   ),
                 ],
               ],

@@ -246,9 +246,19 @@ impl HostSession {
         self.answerer.take_file_channel()
     }
 
+    /// 取出等待 `control` 期间已暂存的 `terminal` DataChannel。
+    pub fn take_terminal_channel(&mut self) -> Option<Arc<dyn DataChannel>> {
+        self.answerer.take_terminal_channel()
+    }
+
     /// 等待主控端的 `file` DataChannel（不存在或超时返回 `None`）。
     pub async fn wait_file_channel(&mut self, limit: Duration) -> Option<Arc<dyn DataChannel>> {
         self.answerer.wait_file_channel(limit).await
+    }
+
+    /// 等待主控端的 `terminal` DataChannel（不存在或超时返回 `None`）。
+    pub async fn wait_terminal_channel(&mut self, limit: Duration) -> Option<Arc<dyn DataChannel>> {
+        self.answerer.wait_terminal_channel(limit).await
     }
 
     /// 取出剩余的 DataChannel 接收端，用于后台等待 `file` 通道而不阻塞 `control`。

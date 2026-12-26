@@ -1,0 +1,20 @@
+Windows 被控端终端 WebRTC 冒烟（2026-12-26）
+
+环境：
+- Windows host: target/debug/mz-host.exe --bind 0.0.0.0:18080 --auto-accept --encoder software
+- 主控端: crates/mz-lan/examples/terminal_smoke.rs（本地回环 ws 会话）
+- 终端: Windows ConPTY，100x30
+
+结果：
+connected session=521c6896-c80a-4c44-9b2a-fe6ac71edbab
+terminal opened 100x30 backend=Some("conpty")
+...
+PS D:\Code\CatClawRemote> echo E2E_TERMINAL_OK
+E2E_TERMINAL_OK
+PS D:\Code\CatClawRemote>
+terminal smoke ok
+
+说明：主控端经 control DataChannel 发送 terminal_open/terminal_input，host 在 terminal
+DataChannel 返回 terminal_opened/terminal_output；命令输出包含 E2E_TERMINAL_OK 即通过。
+宿主环境对 LocalAppData 的 PSReadLine 历史文件访问被拒绝，PowerShell 打印了历史记录告警，
+不影响命令执行与终端通道验证。

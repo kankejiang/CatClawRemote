@@ -205,10 +205,8 @@ impl WindowsScreen {
     }
 
     pub fn window_alive(&self) -> bool {
-        self.window_hwnd.map_or(
-            true,
-            |hwnd| unsafe { IsWindow(hwnd as *mut core::ffi::c_void) } != 0,
-        )
+        self.window_hwnd
+            .is_none_or(|hwnd| unsafe { IsWindow(hwnd as *mut core::ffi::c_void) } != 0)
     }
 
     /// 窗口当前屏幕矩形（仅窗口捕获模式）；用于跟踪窗口移动后的输入映射。

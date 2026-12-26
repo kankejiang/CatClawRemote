@@ -67,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -532,10 +534,18 @@ fun SessionScreen(state: AppState) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "连接中断，正在重连（${state.reconnectAttempt}/${AppState.MAX_RECONNECT_ATTEMPTS}）…",
+                    if (state.waitingForHost) {
+                        "被控端离线，等待上线…（第 ${state.reconnectAttempt} 次尝试）"
+                    } else {
+                        "连接中断，正在重连（${state.reconnectAttempt}/${AppState.MAX_RECONNECT_ATTEMPTS}）…"
+                    },
                     color = Color(0xFFD9E2F0),
                     fontSize = 11.sp,
                 )
+                if (state.waitingForHost) {
+                    Spacer(Modifier.height(6.dp))
+                    MzTextButton("取消等待", onClick = { state.cancelWaitingForHost() })
+                }
             }
         }
 
@@ -1079,9 +1089,14 @@ private fun MonitorOverlay(state: AppState) {
 
 @Composable
 private fun FileTransferOverlay(state: AppState) {
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) state.sendPickedFile(uri)
-    }
+    val launcher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) state.sendPickedFiles(uris)
+        }
+    val folderLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) state.sendPickedFolder(uri)
+        }
     BackHandler {
         if (state.fileSending) state.cancelFileSend() else state.closeFilePanel()
     }
@@ -1117,7 +1132,7 @@ private fun FileTransferOverlay(state: AppState) {
             Spacer(Modifier.height(12.dp))
             if (state.fileName.isEmpty()) {
                 Text(
-                    "选择手机中的文件发送到被控端。接收端需要以 --file-dir 启动并启用文件接收。",
+                    "选择手机中的一个/多个文件或文件夹发送到被控端。接收端需要以 --file-dir 启动并启用文件接收。",
                     color = MzColors.Muted,
                     fontSize = 11.sp,
                 )
@@ -1166,12 +1181,26 @@ private fun FileTransferOverlay(state: AppState) {
                     fontSize = 11.sp,
                 )
             }
+            if (state.fileQueueCount > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "队列中还有 ${state.fileQueueCount} 个文件",
+                    color = MzColors.Dim,
+                    fontSize = 10.sp,
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!state.fileSending) {
+                if (!state.fileSending && !state.fileScanning) {
                     MzTextButton("选择文件", onClick = { launcher.launch(arrayOf("*/*")) })
+                    Spacer(Modifier.width(10.dp))
+                    MzTextButton("选择文件夹", onClick = { folderLauncher.launch(null) })
                 } else {
-                    MzTextButton("取消发送", onClick = { state.cancelFileSend() })
+                    if (state.fileSending) {
+                        MzTextButton("取消发送", onClick = { state.cancelFileSend() })
+                    } else {
+                        Text("正在扫描文件夹…", color = MzColors.Muted, fontSize = 10.sp)
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
@@ -1199,6 +1228,7 @@ private fun formatBytes(bytes: Long): String {
 @Composable
 private fun TerminalOverlay(state: AppState) {
     BackHandler { state.closeTerminal() }
+    val clipboard = LocalClipboardManager.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1212,6 +1242,11 @@ private fun TerminalOverlay(state: AppState) {
                 .padding(horizontal = 18.dp, vertical = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val backendLabel = when (state.terminalBackend) {
+                    "conpty" -> "ConPTY"
+                    "pipe" -> "管道回退"
+                    else -> null
+                }
                 Text(
                     "远程终端",
                     color = Color(0xFFB8F5E4),
@@ -1220,11 +1255,24 @@ private fun TerminalOverlay(state: AppState) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (state.terminalRunning) "PowerShell · 运行中" else "PowerShell",
+                    buildString {
+                        append("PowerShell")
+                        if (backendLabel != null) append(" · $backendLabel")
+                        if (state.terminalRunning) append(" · 运行中")
+                    },
                     color = MzColors.Muted,
                     fontSize = 10.sp,
                 )
                 Spacer(Modifier.weight(1f))
+                MzTextButton(
+                    "复制",
+                    onClick = {
+                        if (state.terminalOutput.isNotEmpty()) {
+                            clipboard.setText(AnnotatedString(state.terminalOutput))
+                        }
+                    },
+                )
+                Spacer(Modifier.width(8.dp))
                 MzTextButton("清屏", onClick = { state.clearTerminalOutput() })
                 Spacer(Modifier.width(8.dp))
                 MzTextButton("关闭", onClick = { state.closeTerminal() })
@@ -1264,6 +1312,15 @@ private fun TerminalOverlay(state: AppState) {
                     keyboardActions = KeyboardActions(onSend = { state.sendTerminalLine() }),
                 )
                 Spacer(Modifier.width(8.dp))
+                MzTextButton(
+                    "粘贴",
+                    onClick = {
+                        val text = clipboard.getText()?.text
+                        if (!text.isNullOrEmpty()) {
+                            state.terminalInput = text.replace("\r", "").replace("\n", " ")
+                        }
+                    },
+                )
                 MzTextButton("↑", onClick = { state.recallTerminalHistory(-1) })
                 MzTextButton("↓", onClick = { state.recallTerminalHistory(1) })
                 Spacer(Modifier.width(4.dp))

@@ -1,18 +1,22 @@
 package com.maozhua.remote.state
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import com.maozhua.remote.net.DirectEndpoint
 import com.maozhua.remote.net.DirectTls
 import com.maozhua.remote.net.DnsResolution
@@ -38,6 +42,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.io.File
 import java.io.InputStream
+import java.io.ByteArrayOutputStream
 
 /** Android 端主控页面。 */
 enum class MzScreen { Home, Devices, Settings, Connecting, Session }
@@ -174,6 +179,7 @@ class AppState(
     var shiftOn by mutableStateOf(false)
     var reconnecting by mutableStateOf(false)
     var reconnectAttempt by mutableStateOf(0)
+    var waitingForHost by mutableStateOf(false)
     var clipboardSync by mutableStateOf(true)
     // 本地画面缩放（1.0–4.0）与平移（归一化偏移），仅影响本地显示与坐标映射
     var zoom by mutableStateOf(1f)
@@ -186,6 +192,7 @@ class AppState(
     private var clipboardManager: ClipboardManager? = null
     private var clipboardListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     private var lastClipboardText: String? = null
+    private var lastClipboardImageRaw: ByteArray? = null
     private var videoEglBase: EglBase? = null
 
     // 会话
@@ -198,6 +205,7 @@ class AppState(
     var watchOnly by mutableStateOf(false)
     var terminalVisible by mutableStateOf(false)
     var terminalRunning by mutableStateOf(false)
+    var terminalBackend by mutableStateOf<String?>(null)
     var terminalInput by mutableStateOf("")
     var terminalOutput by mutableStateOf("")
     var terminalHistory by mutableStateOf<List<String>>(emptyList())
@@ -207,6 +215,8 @@ class AppState(
     var fileSize by mutableStateOf(0L)
     var fileSent by mutableStateOf(0L)
     var fileSpeedBps by mutableStateOf(0L)
+    var fileQueueCount by mutableStateOf(0)
+    var fileScanning by mutableStateOf(false)
     var fileEtaSeconds by mutableStateOf(-1L)
     var fileStatus by mutableStateOf("")
     var fileSending by mutableStateOf(false)
@@ -221,6 +231,8 @@ class AppState(
     var windowPanelVisible by mutableStateOf(false)
     private var pendingFileUri: Uri? = null
     private var pendingFileId: String? = null
+    private val pendingFiles = ArrayDeque<Uri>()
+    private var folderScanGeneration = 0
     @Volatile private var fileCancelRequested = false
     private var fileSendThread: Thread? = null
     private var keepAliveStarted = false
@@ -506,6 +518,7 @@ class AppState(
                 val recovered = reconnecting
                 reconnecting = false
                 reconnectAttempt = 0
+                waitingForHost = false
                 realConnecting = false
                 val params = reconnectParams
                 val fallbackName = params?.url?.let { DirectEndpoint.parse(it)?.host }
@@ -524,6 +537,7 @@ class AppState(
                 watchOnly = false
                 val resumeTerminal = terminalVisible
                 terminalRunning = false
+                terminalBackend = null
                 terminalInput = ""
                 if (!resumeTerminal) terminalOutput = ""
                 terminalVisible = resumeTerminal
@@ -538,6 +552,10 @@ class AppState(
                 fileError = null
                 pendingFileUri = null
                 pendingFileId = null
+                pendingFiles.clear()
+                fileQueueCount = 0
+                fileScanning = false
+                folderScanGeneration += 1
                 fileCancelRequested = false
                 monitors = emptyList()
                 currentMonitor = 0
@@ -593,6 +611,11 @@ class AppState(
                 applyRemoteClipboard(text)
             }
 
+            override fun onClipboardImage(jpeg: ByteArray) {
+                if (session !== created) return
+                applyRemoteClipboardImage(jpeg)
+            }
+
             override fun onCursorPosition(x: Float, y: Float, visible: Boolean) {
                 if (session !== created) return
                 cursorX = x.coerceIn(0f, 1f)
@@ -607,11 +630,17 @@ class AppState(
                 cursorHotY = hotY
             }
 
-            override fun onTerminalOpened(cols: Int, rows: Int) {
+            override fun onTerminalOpened(cols: Int, rows: Int, backend: String?) {
                 if (session !== created) return
                 terminalRunning = true
+                terminalBackend = backend
                 if (terminalOutput.isEmpty()) {
-                    appendTerminalOutput("远程终端已连接（PowerShell ${cols}×${rows}）\n")
+                    val backendLabel = when (backend) {
+                        "conpty" -> "ConPTY"
+                        "pipe" -> "管道回退"
+                        else -> "PowerShell"
+                    }
+                    appendTerminalOutput("远程终端已连接（$backendLabel · ${cols}×${rows}）\n")
                 }
             }
 
@@ -638,6 +667,7 @@ class AppState(
                     fileSending = false
                     fileSent = fileSize
                     fileStatus = "目标文件已存在且内容一致"
+                    finishCurrentFileAndContinue()
                     return
                 }
                 fileSent = offset
@@ -651,6 +681,7 @@ class AppState(
                 fileSending = false
                 fileError = translateFileReason(reason)
                 fileStatus = "接收端拒绝：${fileError}"
+                finishCurrentFileAndContinue()
             }
 
             override fun onFileResult(id: String, ok: Boolean, reason: String?) {
@@ -670,6 +701,7 @@ class AppState(
                     fileEtaSeconds = -1L
                     fileStatus = "发送失败：${fileError}"
                 }
+                finishCurrentFileAndContinue()
             }
 
             override fun onRemoteSizeChanged(width: Int, height: Int) {
@@ -756,17 +788,17 @@ class AppState(
         stopClipboardWatch()
         val params = reconnectParams
         val codeRejected = isNonRetryableFailure(reason)
-        if (!wasConnected || params == null || appContext == null || codeRejected ||
-            reconnectAttempt >= MAX_RECONNECT_ATTEMPTS
-        ) {
+        if (!wasConnected || params == null || appContext == null || codeRejected) {
             val failedRetries = reconnectAttempt
             reconnecting = false
             reconnectAttempt = 0
+            waitingForHost = false
             if (codeRejected) reconnectParams = null
             screen = MzScreen.Home
             keyboardVisible = false
             terminalVisible = false
             terminalRunning = false
+            terminalBackend = null
             terminalOutput = ""
             showToast(
                 if (failedRetries > 0) "重连失败：$reason"
@@ -778,11 +810,19 @@ class AppState(
         }
         reconnectAttempt += 1
         reconnecting = true
+        waitingForHost = reconnectAttempt > MAX_RECONNECT_ATTEMPTS
         screen = MzScreen.Session
         keyboardVisible = false
         val attempt = reconnectAttempt
-        Log.i(TAG, "连接中断（$reason），准备第 $attempt/$MAX_RECONNECT_ATTEMPTS 次重连")
-        showToast("连接中断：$reason，正在重连（$attempt/$MAX_RECONNECT_ATTEMPTS）…")
+        if (waitingForHost) {
+            Log.i(TAG, "被控端未上线，持续等待（第 $attempt 次尝试）")
+            if (attempt == MAX_RECONNECT_ATTEMPTS + 1) {
+                showToast("被控端未上线，正在持续等待…")
+            }
+        } else {
+            Log.i(TAG, "连接中断（$reason），准备第 $attempt/$MAX_RECONNECT_ATTEMPTS 次重连")
+            showToast("连接中断：$reason，正在重连（$attempt/$MAX_RECONNECT_ATTEMPTS）…")
+        }
         scheduleReconnect(attempt)
     }
 
@@ -805,16 +845,18 @@ class AppState(
         shiftOn = false
         reconnecting = false
         reconnectAttempt = 0
+        waitingForHost = false
         stopSessionKeepAlive()
         terminalVisible = false
         terminalRunning = false
+        terminalBackend = null
         terminalOutput = ""
         showToast(message)
     }
 
     private fun scheduleReconnect(attempt: Int) {
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
-        val delayMs = minOf(1500L * attempt, 5000L)
+        val delayMs = reconnectDelayMs(attempt, waitingForHost)
         val runnable = Runnable {
             reconnectRunnable = null
             if (!reconnecting) return@Runnable
@@ -834,6 +876,7 @@ class AppState(
         cancelReconnectTimer()
         reconnecting = false
         reconnectAttempt = 0
+        waitingForHost = false
     }
 
     /** 网络恢复（ConnectivityManager 回调）：若在等待重连则立即重试。 */
@@ -908,6 +951,13 @@ class AppState(
         return try {
             val clip = manager.primaryClip ?: return null
             if (clip.itemCount <= 0) return null
+            val description = manager.primaryClipDescription
+            if (description != null &&
+                !description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) &&
+                !description.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+            ) {
+                return null
+            }
             clip.getItemAt(0).coerceToText(ctx)?.toString()
         } catch (t: Throwable) {
             Log.w(TAG, "读取手机剪贴板失败", t)
@@ -919,6 +969,7 @@ class AppState(
         if (appContext == null) return
         val manager = ensureClipboardManager() ?: return
         lastClipboardText = readLocalClipboard()
+        lastClipboardImageRaw = readLocalClipboardImageBytes()
         if (clipboardListener != null) return
         val listener = ClipboardManager.OnPrimaryClipChangedListener { onLocalClipboardChanged() }
         clipboardListener = listener
@@ -945,13 +996,26 @@ class AppState(
         if (watchOnly) return
         if (!clipboardSync) return
         if (screen != MzScreen.Session || reconnecting) return
-        val text = readLocalClipboard()?.takeIf { it.isNotBlank() } ?: return
-        if (text == lastClipboardText) return
-        lastClipboardText = text
-        val outbound = if (text.length > CLIPBOARD_MAX_CHARS) text.substring(0, CLIPBOARD_MAX_CHARS) else text
-        session?.sendClipboard(outbound)
-        Log.i(TAG, "已发送手机剪贴板到电脑 chars=${outbound.length}")
-        showToast("已发送手机剪贴板到电脑")
+        val text = readLocalClipboard()?.takeIf { it.isNotBlank() }
+        if (text != null) {
+            if (text == lastClipboardText) return
+            lastClipboardText = text
+            lastClipboardImageRaw = null
+            val outbound =
+                if (text.length > CLIPBOARD_MAX_CHARS) text.substring(0, CLIPBOARD_MAX_CHARS) else text
+            session?.sendClipboard(outbound)
+            Log.i(TAG, "已发送手机剪贴板到电脑 chars=${outbound.length}")
+            showToast("已发送手机剪贴板到电脑")
+            return
+        }
+        val raw = readLocalClipboardImageBytes() ?: return
+        if (lastClipboardImageRaw?.contentEquals(raw) == true) return
+        val encoded = encodeClipboardImageJpeg(raw) ?: return
+        lastClipboardText = null
+        lastClipboardImageRaw = raw
+        session?.sendClipboardImage(encoded.first, encoded.second, encoded.third)
+        Log.i(TAG, "已发送手机剪贴板图片到电脑 bytes=${encoded.first.size}")
+        showToast("已发送手机剪贴板图片到电脑")
     }
 
     /** 收到电脑剪贴板：写入 Android 剪贴板并记录去回声。 */
@@ -959,6 +1023,7 @@ class AppState(
         if (!clipboardSync) return
         if (text == lastClipboardText) return
         lastClipboardText = text
+        lastClipboardImageRaw = null
         try {
             ensureClipboardManager()?.setPrimaryClip(ClipData.newPlainText("猫爪远程", text))
         } catch (t: Throwable) {
@@ -968,11 +1033,89 @@ class AppState(
         showToast("已同步电脑剪贴板到手机")
     }
 
+    /** 收到电脑剪贴板图片：保存到缓存目录并通过 FileProvider 写入 Android 剪贴板。 */
+    private fun applyRemoteClipboardImage(jpeg: ByteArray) {
+        if (!clipboardSync) return
+        val ctx = appContext ?: return
+        try {
+            val dir = File(ctx.cacheDir, "clipboard").apply { mkdirs() }
+            dir.listFiles()?.forEach { file -> if (file.isFile) file.delete() }
+            val file = File(dir, "remote-${System.currentTimeMillis()}.jpg")
+            file.writeBytes(jpeg)
+            val uri = FileProvider.getUriForFile(
+                ctx,
+                "${ctx.packageName}.fileprovider",
+                file,
+            )
+            val manager = ensureClipboardManager() ?: return
+            lastClipboardText = null
+            lastClipboardImageRaw = jpeg
+            manager.setPrimaryClip(ClipData.newUri(ctx.contentResolver, "猫爪远程", uri))
+            Log.i(TAG, "已应用电脑剪贴板图片到手机 bytes=${jpeg.size}")
+            showToast("已同步电脑剪贴板图片到手机")
+        } catch (t: Throwable) {
+            Log.w(TAG, "写入手机剪贴板图片失败", t)
+            showToast("剪贴板图片同步失败：${t.message ?: "未知错误"}")
+        }
+    }
+
+    private fun readLocalClipboardImageBytes(): ByteArray? {
+        val manager = ensureClipboardManager() ?: return null
+        val description = manager.primaryClipDescription ?: return null
+        if (!description.hasMimeType("image/*")) return null
+        val clip = manager.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        val uri = clip.getItemAt(0).uri ?: return null
+        val ctx = appContext ?: return null
+        return try {
+            ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (t: Throwable) {
+            Log.w(TAG, "读取剪贴板图片失败", t)
+            null
+        }
+    }
+
+    /** 把本地剪贴板图片缩放到 1280 内并压缩为不超过上限的 JPEG。 */
+    private fun encodeClipboardImageJpeg(raw: ByteArray): Triple<ByteArray, Int, Int>? {
+        return try {
+            val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return null
+            val maxSide = maxOf(bitmap.width, bitmap.height)
+            val scale = if (maxSide > CLIPBOARD_IMAGE_MAX_WIDTH) {
+                CLIPBOARD_IMAGE_MAX_WIDTH.toFloat() / maxSide
+            } else {
+                1f
+            }
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                bitmap
+            }
+            for (quality in listOf(70, 55, 40)) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                val bytes = out.toByteArray()
+                if (bytes.size <= CLIPBOARD_IMAGE_MAX_BYTES) {
+                    return Triple(bytes, scaled.width, scaled.height)
+                }
+            }
+            null
+        } catch (t: Throwable) {
+            Log.w(TAG, "压缩剪贴板图片失败", t)
+            null
+        }
+    }
+
     /** 设置页开关：剪贴板同步（开启时以当前手机剪贴板为基线，避免误发旧内容）。 */
     fun updateClipboardSync(enabled: Boolean) {
         clipboardSync = enabled
         if (enabled && screen == MzScreen.Session) {
             lastClipboardText = readLocalClipboard()
+            lastClipboardImageRaw = readLocalClipboardImageBytes()
         }
         showToast(if (enabled) "剪贴板同步已开启" else "剪贴板同步已关闭")
     }
@@ -1067,6 +1210,12 @@ class AppState(
         keyboardVisible = false
         mods.clear()
         shiftOn = false
+    }
+
+    /** 被控端离线等待期间取消自动重连并回到连接页。 */
+    fun cancelWaitingForHost() {
+        if (!waitingForHost) return
+        backToHome()
     }
 
     /** 把画面显示区域内的归一化坐标换算为远端归一化坐标（考虑本地缩放/平移）。 */
@@ -1220,6 +1369,7 @@ class AppState(
         val active = session ?: return
         terminalVisible = true
         terminalRunning = false
+        terminalBackend = null
         terminalInput = ""
         terminalOutput = ""
         keyboardVisible = false
@@ -1231,6 +1381,7 @@ class AppState(
         session?.closeTerminal()
         terminalVisible = false
         terminalRunning = false
+        terminalBackend = null
     }
 
     fun clearTerminalOutput() {
@@ -1247,7 +1398,10 @@ class AppState(
             return
         }
         if (line.isNotEmpty()) {
-            appendTerminalOutput("> $line\n")
+            // ConPTY/PowerShell 会回显输入，避免重复显示本地 ">" 行；管道终端无回显，保留提示。
+            if (terminalBackend != "conpty") {
+                appendTerminalOutput("> $line\n")
+            }
             if (line.isNotBlank() && terminalHistory.lastOrNull() != line) {
                 terminalHistory = (terminalHistory + line).takeLast(50)
             }
@@ -1281,6 +1435,11 @@ class AppState(
     }
 
     fun closeFilePanel() {
+        if (fileScanning) {
+            folderScanGeneration += 1
+            fileScanning = false
+            fileStatus = ""
+        }
         filePanelVisible = false
     }
 
@@ -1341,10 +1500,142 @@ class AppState(
         showToast(if (audioMuted) "已静音远端声音" else "已恢复远端声音")
     }
 
-    /** 选择文件后：后台计算 SHA-256，再发送 file_offer 等待接收端确认。 */
+    /** 选择文件后：加入发送队列，逐个计算 SHA-256 并发送 file_offer。 */
     fun sendPickedFile(uri: Uri) {
-        if (fileSending) return
-        val active = session ?: return
+        sendPickedFiles(listOf(uri))
+    }
+
+    /** 批量选择文件：按选择顺序逐个发送。 */
+    fun sendPickedFiles(uris: List<Uri>) {
+        if (watchOnly) {
+            showToast("仅观看模式不能发送文件")
+            return
+        }
+        if (uris.isEmpty()) return
+        if (fileSending || fileScanning || pendingFileUri != null) {
+            showToast("已有文件正在发送，请稍后再选")
+            return
+        }
+        pendingFiles.clear()
+        pendingFiles.addAll(uris)
+        fileQueueCount = pendingFiles.size
+        startNextQueuedFile()
+    }
+
+    /** 选择文件夹后递归收集文件，加入发送队列。 */
+    fun sendPickedFolder(treeUri: Uri) {
+        if (watchOnly) {
+            showToast("仅观看模式不能发送文件")
+            return
+        }
+        if (fileSending || fileScanning || pendingFileUri != null) {
+            showToast("已有文件正在发送，请稍后再选")
+            return
+        }
+        fileScanning = true
+        val generation = ++folderScanGeneration
+        fileError = null
+        fileStatus = "正在扫描文件夹…"
+        Thread {
+            val files = try {
+                collectTreeFiles(treeUri, MAX_QUEUE_FILES)
+            } catch (t: Throwable) {
+                Log.w(TAG, "扫描文件夹失败", t)
+                emptyList()
+            }
+            mainHandler.post {
+                if (generation != folderScanGeneration) return@post
+                fileScanning = false
+                if (session == null || screen != MzScreen.Session) {
+                    fileStatus = ""
+                    return@post
+                }
+                if (files.isEmpty()) {
+                    fileStatus = "文件夹中没有可发送的文件"
+                    showToast("文件夹中没有可发送的文件")
+                } else {
+                    showToast("已加入 ${files.size} 个文件")
+                    sendPickedFiles(files)
+                }
+            }
+        }.start()
+    }
+
+    private fun collectTreeFiles(treeUri: Uri, limit: Int): List<Uri> {
+        val resolver = appContext?.contentResolver ?: return emptyList()
+        val result = mutableListOf<Uri>()
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        fun walk(documentId: String) {
+            if (result.size >= limit) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext() && result.size < limit) {
+                    val id = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        walk(id)
+                    } else if (name.isNotBlank()) {
+                        result.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, id))
+                    }
+                }
+            }
+        }
+        walk(rootId)
+        return result
+    }
+
+    private fun startNextQueuedFile() {
+        if (pendingFiles.isEmpty()) {
+            fileQueueCount = 0
+            return
+        }
+        val uri = pendingFiles.removeFirst()
+        fileQueueCount = pendingFiles.size
+        prepareFileSend(uri)
+    }
+
+    /** 当前文件结束（成功/失败/被拒）后清理单文件状态，并排队发送下一个。 */
+    private fun finishCurrentFileAndContinue() {
+        pendingFileUri = null
+        pendingFileId = null
+        fileSendThread = null
+        fileSending = false
+        if (pendingFiles.isEmpty()) {
+            fileQueueCount = 0
+            return
+        }
+        if (session == null || reconnecting || screen != MzScreen.Session) {
+            pendingFiles.clear()
+            fileQueueCount = 0
+            return
+        }
+        fileStatus = "$fileStatus；准备下一个文件…"
+        mainHandler.postDelayed({
+            if (pendingFiles.isNotEmpty() && !fileSending && !reconnecting &&
+                session != null && screen == MzScreen.Session
+            ) {
+                startNextQueuedFile()
+            }
+        }, 350L)
+    }
+
+    private fun prepareFileSend(uri: Uri) {
+        val active = session ?: run {
+            pendingFiles.clear()
+            fileQueueCount = 0
+            return
+        }
         val id = UUID.randomUUID().toString()
         pendingFileUri = uri
         pendingFileId = id
@@ -1376,6 +1667,7 @@ class AppState(
                     fileSending = false
                     fileError = t.message ?: "准备文件失败"
                     fileStatus = "准备文件失败"
+                    finishCurrentFileAndContinue()
                 }
             }
         }.also { it.start() }
@@ -1469,6 +1761,7 @@ class AppState(
                         fileSending = false
                         fileError = t.message ?: "发送文件失败"
                         fileStatus = "发送失败"
+                        finishCurrentFileAndContinue()
                     }
                 }
             }
@@ -1477,9 +1770,15 @@ class AppState(
 
     fun cancelFileSend() {
         if (!fileSending) return
+        pendingFiles.clear()
+        fileQueueCount = 0
         fileCancelRequested = true
         pendingFileId?.let { session?.sendFileCancel(it) }
+        pendingFileUri = null
+        pendingFileId = null
         fileSending = false
+        fileSpeedBps = 0L
+        fileEtaSeconds = -1L
         fileStatus = "已取消（接收端保留断点）"
     }
 
@@ -1714,7 +2013,19 @@ class AppState(
     companion object {
         private const val TAG = "MzRemote"
         const val MAX_RECONNECT_ATTEMPTS = 3
+
+        /** 快速重连 3 次后进入离线等待，间隔 10s 起、最多 30s。 */
+        internal fun reconnectDelayMs(attempt: Int, waitingForHost: Boolean): Long =
+            if (waitingForHost) {
+                (10_000L + 5_000L * (attempt - MAX_RECONNECT_ATTEMPTS - 1).coerceAtLeast(0))
+                    .coerceAtMost(30_000L)
+            } else {
+                minOf(1_500L * attempt, 5_000L)
+            }
         private const val CLIPBOARD_MAX_CHARS = 8000
+        private const val CLIPBOARD_IMAGE_MAX_BYTES = 160 * 1024
+        private const val CLIPBOARD_IMAGE_MAX_WIDTH = 1280
+        private const val MAX_QUEUE_FILES = 100
         const val DEFAULT_DEVICE_NAME = "被控电脑"
         const val MAX_CONNECTION_CODE_LENGTH = 512
         private const val TERMINAL_MAX_CHARS = 80_000

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 bytes = "1"
 jpeg-decoder = "0.3.2"
 jpeg-encoder = "0.7.1"

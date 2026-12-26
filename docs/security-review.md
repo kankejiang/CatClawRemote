@@ -55,8 +55,9 @@
 | 配对记录（公钥、名称、平台、首次/最近 SAS、时间） | Rust `paired-devices.json`（0600）；Android `SharedPreferences device_pairings`（应用私有） | 完整性、可用性 | 按对端公钥索引；不保存私钥/密码；文件/记录格式校验；重连仍必须通过指纹验签；可「忘记」 |
 | 直连网关 TLS 私钥与证书 | 被控端 `direct-key.pem`（Unix 0600）/`direct-cert.pem` | 机密性、完整性 | 首次生成并持久化；客户端固定 SHA-256 指纹，指纹变化拒绝连接 |
 | 直连 TOFU 指纹（Android / PC 主控端） | Android `SharedPreferences direct_tls_tofu`；PC `%LOCALAPPDATA%\CatClawRemote\direct-trust.json`（Windows）/`~/.config/catclaw-remote/direct-trust.json`（Linux，`$XDG_CONFIG_HOME` 优先）/`~/Library/Application Support/CatClawRemote/direct-trust.json`（macOS），按 `host:port` | 完整性 | 首次仅做只读 TLS 探测、不发送凭据，用户核对后保存；后续仅信任固定叶证书指纹；仅允许用户显式清除后重新确认；PC 文件仅存 `host:port` 与规范化 SHA-256、临时文件原子写入、损坏/非法条目 fail-closed（视为未信任） |
-| 会话媒体（屏幕、剪贴板文本）与输入事件 | 内存 / WebRTC DTLS-SRTP / DataChannel | 机密性、完整性 | 端到端 DTLS；剪贴板可关闭且上限 8000 字；不落盘；日志只记录类型/长度，不记录内容 |
-| 剪贴板文本同步（T3.5/T4.4） | 仅进程内存与加密控制 DataChannel；本机系统剪贴板（PC 主控端 Flutter `Clipboard` 轮询/写入；Linux 被控端 X11 `CLIPBOARD` 选区） | 机密性、完整性 | 仅真实会话期间同步；连接基线与连接前内容不主动发送；可关闭（关闭后不发送且忽略远端）；单条上限 8000 UTF-16 码元；日志仅字符数；不写磁盘；Linux X11 读取 200ms 超时并忽略 `INCR` |
+| 会话媒体（屏幕、剪贴板文本/图片）与输入事件 | 内存 / WebRTC DTLS-SRTP / DataChannel | 机密性、完整性 | 端到端 DTLS；剪贴板可关闭且上限 8000 字；不落盘；日志只记录类型/长度，不记录内容 |
+| 剪贴板文本/图片同步（T3.5/T4.4/P2） | 仅进程内存与加密控制 DataChannel；本机系统剪贴板（PC 主控端 Flutter `Clipboard` 轮询/写入；Linux 被控端 X11 `CLIPBOARD` 选区） | 机密性、完整性 | 仅真实会话期间同步；连接基线与连接前内容不主动发送；可关闭（关闭后不发送且忽略远端）；单条上限 8000 UTF-16 码元；日志仅字符数；不写磁盘；Linux X11 读取 200ms 超时并忽略 `INCR` |
+| 远程终端（P4） | Windows ConPTY/PowerShell 子进程内存；加密 `terminal` DataChannel；Flutter Desktop/Android 面板内存 | 机密性、完整性、可用性 | 仅已授权主控端可请求；输入/输出不落盘、不写日志；面板输出仅内存并在断开时清空；`watch_only` 忽略输入；终端进程由 Windows 用户权限启动，不自动提权 |
 | 信令/TURN 凭据 | 被控端内存、信令网关环境变量 | 机密性 | TURN 短期凭证（默认 600s，HMAC-SHA1 REST）；`TurnConfig` 的 `Debug` 已脱敏（本轮修复）；网关日志不输出密码/SDP/TURN secret |
 | DDNS 凭证与状态（T3.11） | Windows DPAPI 加密 `secrets.json`（`%LOCALAPPDATA%\CatClawRemote\ddns\`）；Linux 0600 `secrets.json`；状态 `state-<域名>.json`（仅公网地址/时间，0600） | 机密性、完整性 | 配置只存 `credential_name` 引用；`set-secret` 从 stdin 读取；日志/错误消息不含 Token/TSIG 密钥，HTTP 错误去掉 URL；RFC 2136 使用 TSIG 签名并验签响应；状态/凭证文件原子写入、Unix 0600 |
 | ACME 账户密钥与证书私钥（T1.8） | 证书目录下 `acme-account.json`（ECDSA P-256 私钥 PEM + 账户 URL，Unix 0600）、`direct-cert.pem`（证书链）、`direct-key.pem`（TLS 私钥，Unix 0600） | 机密性、完整性 | 配置文件不含密钥；`Debug` 隐藏私钥、日志/CLI 不输出密钥；JWS ES256 账户密钥仅用于 ACME；HTTP-01 token 仅在签发期间存在；证书/私钥原子写入；直连网关可热重载证书 |

@@ -25,6 +25,48 @@ class _FakeTransport implements NativeSessionTransport {
   String? pausedFileId;
   bool? pausedValue;
 
+  String? openedTerminalSessionId;
+  int? openedTerminalCols;
+  int? openedTerminalRows;
+  List<int>? terminalInput;
+  String? closedTerminalSessionId;
+  bool? localCursorEnabled;
+
+  @override
+  void openTerminal(String sessionId, {int cols = 80, int rows = 24}) {
+    openedTerminalSessionId = sessionId;
+    openedTerminalCols = cols;
+    openedTerminalRows = rows;
+  }
+
+  @override
+  void sendTerminalInput(String sessionId, List<int> data) {
+    terminalInput = data;
+  }
+
+  @override
+  void resizeTerminal(
+    String sessionId, {
+    required int cols,
+    required int rows,
+  }) {}
+
+  @override
+  void closeTerminal(String sessionId) {
+    closedTerminalSessionId = sessionId;
+  }
+
+  @override
+  void setLocalCursor(String sessionId, bool enabled) {
+    localCursorEnabled = enabled;
+  }
+
+  @override
+  void setAudioMuted(String sessionId, bool muted) {}
+
+  @override
+  void setAudioVolume(String sessionId, int volume) {}
+
   @override
   FfiAppInfo appInfo() => const FfiAppInfo(
     name: '猫爪远程 Rust FFI',
@@ -107,6 +149,19 @@ FfiSessionEvent _event(String kind, String sessionId, {String label = ''}) {
     fileSentBytes: 0,
     fileTotalBytes: 0,
     fileChunksSent: 0,
+    terminalData: Uint8List(0),
+    terminalBackend: '',
+    terminalError: '',
+    terminalCols: 0,
+    terminalRows: 0,
+    cursorX: 0.5,
+    cursorY: 0.5,
+    cursorVisible: true,
+    cursorShapeWidth: 0,
+    cursorShapeHeight: 0,
+    cursorHotX: 0,
+    cursorHotY: 0,
+    cursorRgba: Uint8List(0),
     peerName: '',
     deviceId: '',
     sasCode: '',
@@ -202,7 +257,10 @@ void main() {
     connection.sendInput(input);
     expect(transport.sentInput, input);
 
-    final sentFile = await connection.sendFile('/tmp/report.pdf', fileId: 'f-1');
+    final sentFile = await connection.sendFile(
+      '/tmp/report.pdf',
+      fileId: 'f-1',
+    );
     expect(sentFile.name, 'report.pdf');
     expect(transport.sentFileSessionId, 'session-1');
     expect(transport.sentFilePath, '/tmp/report.pdf');
@@ -267,18 +325,9 @@ void main() {
       ),
       throwsStateError,
     );
-    expect(
-      () => connection.sendFile('/tmp/report.pdf'),
-      throwsStateError,
-    );
-    expect(
-      () => connection.sendClipboard('已关闭后不应发送'),
-      throwsStateError,
-    );
-    expect(
-      () => connection.cancelFileTransfer('f-1'),
-      throwsStateError,
-    );
+    expect(() => connection.sendFile('/tmp/report.pdf'), throwsStateError);
+    expect(() => connection.sendClipboard('已关闭后不应发送'), throwsStateError);
+    expect(() => connection.cancelFileTransfer('f-1'), throwsStateError);
     expect(
       () => connection.setFileTransferPaused('f-1', true),
       throwsStateError,
@@ -288,42 +337,45 @@ void main() {
     expect(transport.closeCalls, 0, reason: '已关闭会话不再调用 close_session');
   });
 
-  test('MethodChannelNativeTextureBridge 通过 catclaw/texture 通道注册/通知/注销', () async {
-    const channel = MethodChannel('catclaw/texture');
-    final calls = <MethodCall>[];
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      if (call.method == 'registerTexture') return 7;
-      return null;
-    });
+  test(
+    'MethodChannelNativeTextureBridge 通过 catclaw/texture 通道注册/通知/注销',
+    () async {
+      const channel = MethodChannel('catclaw/texture');
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'registerTexture') return 7;
+        return null;
+      });
 
-    const bridge = MethodChannelNativeTextureBridge();
-    expect(await bridge.register('session-1'), 7);
-    await bridge.markFrame(7);
-    await bridge.unregister(7);
-    expect(calls.map((call) => call.method).toList(), [
-      'registerTexture',
-      'markFrame',
-      'unregisterTexture',
-    ]);
-    expect(calls[0].arguments, {'sessionId': 'session-1'});
-    expect(calls[1].arguments, {'textureId': 7});
-    expect(calls[2].arguments, {'textureId': 7});
+      const bridge = MethodChannelNativeTextureBridge();
+      expect(await bridge.register('session-1'), 7);
+      await bridge.markFrame(7);
+      await bridge.unregister(7);
+      expect(calls.map((call) => call.method).toList(), [
+        'registerTexture',
+        'markFrame',
+        'unregisterTexture',
+      ]);
+      expect(calls[0].arguments, {'sessionId': 'session-1'});
+      expect(calls[1].arguments, {'textureId': 7});
+      expect(calls[2].arguments, {'textureId': 7});
 
-    // 平台异常时安全回退（注册返回 null，通知/注销忽略）。
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      throw PlatformException(code: 'register-failed', message: '失败');
-    });
-    expect(await bridge.register('session-2'), isNull);
-    await bridge.markFrame(7);
-    await bridge.unregister(7);
+      // 平台异常时安全回退（注册返回 null，通知/注销忽略）。
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'register-failed', message: '失败');
+      });
+      expect(await bridge.register('session-2'), isNull);
+      await bridge.markFrame(7);
+      await bridge.unregister(7);
 
-    // 通道缺失（无原生实现）时注册返回 null。
-    messenger.setMockMethodCallHandler(channel, null);
-    expect(await bridge.register('session-3'), isNull);
-  });
+      // 通道缺失（无原生实现）时注册返回 null。
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await bridge.register('session-3'), isNull);
+    },
+  );
 
   test('flutter_rust_bridge 生成绑定可加载真实 mz_ffi 动态库（未找到动态库时跳过）', () async {
     final libraryPath = locateNativeLibrary();

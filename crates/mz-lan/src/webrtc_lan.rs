@@ -635,6 +635,8 @@ pub struct LanAnswerer {
     data_channel_rx: Option<mpsc::UnboundedReceiver<Arc<dyn DataChannel>>>,
     /// 在等待 `control` 期间已到达并暂存的 `file` DataChannel（T3.9）。
     pending_file: Option<Arc<dyn DataChannel>>,
+    /// 在等待 `control` 期间已到达并暂存的 `terminal` DataChannel。
+    pending_terminal: Option<Arc<dyn DataChannel>>,
     video: Option<VideoTrackParts>,
     audio: Option<AudioTrackParts>,
 }
@@ -722,6 +724,7 @@ impl LanAnswerer {
                 data_channel_rx.ok_or_else(|| anyhow!("缺少 DataChannel 接收通道"))?,
             ),
             pending_file: None,
+            pending_terminal: None,
             video,
             audio,
         })
@@ -857,6 +860,10 @@ impl LanAnswerer {
                     tracing::debug!("主控端已创建 file DataChannel");
                     self.pending_file = Some(channel);
                 }
+                "terminal" => {
+                    tracing::debug!("主控端已创建 terminal DataChannel");
+                    self.pending_terminal = Some(channel);
+                }
                 other => tracing::debug!(label = other, "忽略未知 DataChannel"),
             }
         }
@@ -865,6 +872,11 @@ impl LanAnswerer {
     /// 取出等待 `control` 期间已暂存的 `file` DataChannel。
     pub fn take_file_channel(&mut self) -> Option<Arc<dyn DataChannel>> {
         self.pending_file.take()
+    }
+
+    /// 取出等待 `control` 期间已暂存的 `terminal` DataChannel。
+    pub fn take_terminal_channel(&mut self) -> Option<Arc<dyn DataChannel>> {
+        self.pending_terminal.take()
     }
 
     /// 等待主控端的 `file` DataChannel（不存在或超时返回 `None`，不阻塞会话建立）。
@@ -889,7 +901,39 @@ impl LanAnswerer {
             if label == "file" {
                 return Some(channel);
             }
+            if label == "terminal" {
+                self.pending_terminal = Some(channel);
+            }
             tracing::debug!(label = %label, "等待 file DataChannel 时忽略其他通道");
+        }
+    }
+
+    /// 等待主控端的 `terminal` DataChannel（不存在或超时返回 `None`）。
+    pub async fn wait_terminal_channel(&mut self, limit: Duration) -> Option<Arc<dyn DataChannel>> {
+        if let Some(channel) = self.pending_terminal.take() {
+            return Some(channel);
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let channel = {
+                let rx = self.data_channel_rx.as_mut()?;
+                match timeout(remaining, rx.recv()).await {
+                    Ok(Some(channel)) => channel,
+                    _ => return None,
+                }
+            };
+            let label = channel.label().await.unwrap_or_default();
+            if label == "terminal" {
+                return Some(channel);
+            }
+            if label == "file" {
+                self.pending_file = Some(channel);
+            }
+            tracing::debug!(label = %label, "等待 terminal DataChannel 时忽略其他通道");
         }
     }
 
@@ -924,6 +968,7 @@ pub struct LanOfferer {
     state_rx: Option<mpsc::UnboundedReceiver<RTCPeerConnectionState>>,
     control: Arc<dyn DataChannel>,
     file: Arc<dyn DataChannel>,
+    terminal: Arc<dyn DataChannel>,
     media_track_rx: Option<mpsc::UnboundedReceiver<Arc<dyn TrackRemote>>>,
 }
 
@@ -984,12 +1029,18 @@ impl LanOfferer {
             .create_data_channel("file", None)
             .await
             .context("创建 file DataChannel 失败")?;
+        let terminal = built
+            .pc
+            .create_data_channel("terminal", None)
+            .await
+            .context("创建 terminal DataChannel 失败")?;
         Ok(Self {
             pc: built.pc,
             gather_rx: built.gather_rx,
             state_rx: Some(built.state_rx),
             control,
             file,
+            terminal,
             media_track_rx: built.track_rx,
         })
     }
@@ -1042,6 +1093,11 @@ impl LanOfferer {
     /// 返回主控端创建的 `file` DataChannel（64KB 文件分块传输，T3.9）。
     pub fn file(&self) -> Arc<dyn DataChannel> {
         self.file.clone()
+    }
+
+    /// 返回主控端创建的 `terminal` DataChannel（终端输出专用，可选）。
+    pub fn terminal(&self) -> Arc<dyn DataChannel> {
+        self.terminal.clone()
     }
 
     /// 取出 PeerConnection 状态流，用于感知连接失败/关闭。

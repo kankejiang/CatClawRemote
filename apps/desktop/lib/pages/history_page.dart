@@ -4,6 +4,52 @@ import '../state/app_state.dart';
 import '../theme/mz_theme.dart';
 import '../widgets/common.dart';
 
+Future<void> _confirmClearHistory(BuildContext context, AppState state) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('清空会话历史'),
+      content: const Text('将删除本机保存的全部会话摘要，且不可恢复。'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('清空'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) state.clearHistory();
+}
+
+Future<void> _confirmDeleteHistory(
+  BuildContext context,
+  AppState state,
+  HistoryEntry entry,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('删除会话记录'),
+      content: Text('删除「${entry.name}」这条记录？'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('删除'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) state.removeHistoryEntry(entry);
+}
+
 /// 历史记录：按系统筛选本机保存的远程会话记录。
 class HistoryPage extends StatelessWidget {
   const HistoryPage({super.key, required this.state});
@@ -18,11 +64,7 @@ class HistoryPage extends StatelessWidget {
       ('linux', 'Linux'),
       ('mac', 'macOS'),
     ];
-    final rows = state.history
-        .where(
-          (h) => state.historyFilter == 'all' || h.os == state.historyFilter,
-        )
-        .toList();
+    final rows = state.filteredHistory;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(30, 26, 30, 30),
@@ -63,11 +105,26 @@ class HistoryPage extends StatelessWidget {
                       label: label,
                       active: state.historyFilter == value,
                       onTap: () =>
-                          state.setField(() => state.historyFilter = value),
+                        state.setField(() => state.historyFilter = value),
+                    ),
+                  if (state.history.isNotEmpty)
+                    TextButton(
+                      onPressed: () => _confirmClearHistory(context, state),
+                      child: const Text('清空历史'),
                     ),
                 ],
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            onChanged: (value) =>
+                state.setField(() => state.historyQuery = value),
+            decoration: const InputDecoration(
+              isDense: true,
+              prefixIcon: Icon(Icons.search, size: 18),
+              hintText: '搜索设备名称或地址',
+            ),
           ),
           const SizedBox(height: 16),
           if (rows.isEmpty)
@@ -88,6 +145,11 @@ class HistoryPage extends StatelessWidget {
                   _HistoryRow(
                     entry: rows[i],
                     onReconnect: () => state.startConnect(rows[i].name),
+                    onDelete: () => _confirmDeleteHistory(
+                      context,
+                      state,
+                      rows[i],
+                    ),
                   ),
                 ],
               ],
@@ -143,10 +205,15 @@ class _FilterChip extends StatelessWidget {
 }
 
 class _HistoryRow extends StatelessWidget {
-  const _HistoryRow({required this.entry, required this.onReconnect});
+  const _HistoryRow({
+    required this.entry,
+    required this.onReconnect,
+    required this.onDelete,
+  });
 
   final HistoryEntry entry;
   final VoidCallback onReconnect;
+  final VoidCallback onDelete;
 
   Color get _osColor => switch (entry.os) {
     'linux' => MzColors.amber,
@@ -199,6 +266,12 @@ class _HistoryRow extends StatelessWidget {
             icon: Icons.sync,
             size: MzButtonSize.sm,
             onPressed: onReconnect,
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: '删除记录',
+            icon: const Icon(Icons.delete_outline, size: 18),
+            onPressed: onDelete,
           ),
         ],
       ),

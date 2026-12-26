@@ -4,6 +4,27 @@ import '../state/app_state.dart';
 import '../theme/mz_theme.dart';
 import '../widgets/common.dart';
 
+Future<void> _confirmResetSettings(BuildContext context, AppState state) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('恢复默认设置'),
+      content: const Text('将恢复画质、音频、重连等本机偏好默认值，不删除最近连接或历史。'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('恢复'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) state.resetSettings();
+}
+
 /// 设置：画面与性能、连接与体验、网络与直连、关于。
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, required this.state});
@@ -298,6 +319,16 @@ class _AboutPanel extends StatelessWidget {
               label: '检查',
               size: MzButtonSize.sm,
               onPressed: () => state.addToast('当前已是最新版本'),
+            ),
+            showDivider: false,
+          ),
+          SettingRow(
+            title: '恢复默认设置',
+            subtitle: '仅恢复本机偏好，不删除最近连接或历史',
+            trailing: MzButton(
+              label: '恢复',
+              size: MzButtonSize.sm,
+              onPressed: () => _confirmResetSettings(context, state),
             ),
             showDivider: false,
           ),

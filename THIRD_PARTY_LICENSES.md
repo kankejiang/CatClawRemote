@@ -60,6 +60,8 @@ Android 设备身份 Ed25519 使用纯 Kotlin/JVM 实现（`Ed25519.kt`，`java.
 | --- | --- | --- | --- |
 | Flutter SDK | PC 端跨平台前端与渲染 | BSD-3-Clause | 已引入（stable 3.50.4，`apps/desktop`） |
 | material_ui | Flutter Material 组件库 | BSD-3-Clause | 已引入（1.14.0，`apps/desktop`） |
+| desktop_drop | Flutter Desktop OS 文件/文件夹拖拽 | Apache-2.0 | 已引入（0.9.2，`apps/desktop`）；传递依赖 `cross_file`、`crypto`、`ffi`、`mime` 等由 `flutter pub` 管理 |
+| cpal | Windows PC 主控端音频输出（WASAPI） | Apache-2.0 | 已引入（0.16，`crates/mz-ffi`，仅 Windows 目标） |
 | flutter_lints | 静态检查规则 | BSD-3-Clause | 已引入（开发依赖） |
 | flutter_rust_bridge | Flutter ↔ Rust FFI 桥接（Rust 2.13.0 + Dart 2.13.0，`crates/mz-ffi` + 生成的 Dart 绑定；含 codegen 生成工具） | MIT | 已引入（2.13.0，T4.2）；传递依赖由 `cargo deny` 白名单校验（新增 26 个 crate，总 401 个） |
 

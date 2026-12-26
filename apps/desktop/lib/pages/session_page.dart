@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../state/app_state.dart';
@@ -7,13 +10,77 @@ import '../widgets/file_transfer_dialog.dart';
 import '../widgets/native_remote_view.dart';
 import '../widgets/overlays.dart';
 import '../widgets/remote_desktop.dart';
+import '../widgets/terminal_dialog.dart';
 import '../widgets/text_input_dialog.dart';
+
+Future<void> _showAudioVolumeDialog(BuildContext context, AppState state) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        title: const Text('远端音量'),
+        content: SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('${state.audioVolume}%'),
+              Slider(
+                value: state.audioVolume.toDouble(),
+                min: 0,
+                max: 100,
+                divisions: 20,
+                label: '${state.audioVolume}%',
+                onChanged: (value) {
+                  state.setAudioVolume(value.round());
+                  setDialogState(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 /// 远程会话：顶部状态条 + 远端画面 + 底部悬浮工具栏。
 class SessionPage extends StatelessWidget {
   const SessionPage({super.key, required this.state});
 
   final AppState state;
+
+  Future<void> _handleDrop(AppState state, DropDetails details) async {
+    final paths = <String>[];
+    for (final item in details.items) {
+      if (item is DropFileItem && item.localPath != null) {
+        paths.add(item.localPath!);
+      } else if (item is DropDirectoryItem && item.localPath != null) {
+        try {
+          await for (final entry in Directory(
+            item.localPath!,
+          ).list(recursive: true, followLinks: false)) {
+            if (entry is File) paths.add(entry.path);
+            if (paths.length >= 100) break;
+          }
+        } catch (error) {
+          state.addToast('读取拖入文件夹失败：$error');
+        }
+      }
+      if (paths.length >= 100) break;
+    }
+    if (paths.isEmpty) {
+      state.addToast('拖入内容中没有可发送的文件');
+      return;
+    }
+    await state.sendFilesToHost(paths);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,6 +97,14 @@ class SessionPage extends StatelessWidget {
         showTextInputDialog(context, state);
         return;
       }
+      if (key == 'terminal') {
+        showTerminalDialog(context, state);
+        return;
+      }
+      if (key == 'volume') {
+        _showAudioVolumeDialog(context, state);
+        return;
+      }
       const messages = {
         'quality': '画质：均衡 · 1080p · 自动码率',
         'shot': '已保存远端截图到本地',
@@ -44,76 +119,95 @@ class SessionPage extends StatelessWidget {
         children: [
           if (!state.fullscreen) _SessionTopBar(state: state),
           Expanded(
-            child: Container(
-              color: const Color(0xFF05080E),
-              padding: EdgeInsets.all(state.fullscreen ? 0 : 14),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(
-                          state.fullscreen ? 0 : 12,
+            child: _NativeDropTarget(
+              onDrop: (details) => _handleDrop(state, details),
+              child: Container(
+                color: const Color(0xFF05080E),
+                padding: EdgeInsets.all(state.fullscreen ? 0 : 14),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            state.fullscreen ? 0 : 12,
+                          ),
+                          border: state.fullscreen
+                              ? null
+                              : Border.all(
+                                  color: Colors.white.withValues(alpha: 0.1),
+                                ),
                         ),
-                        border: state.fullscreen
-                            ? null
-                            : Border.all(
-                                color: Colors.white.withValues(alpha: 0.1),
+                        clipBehavior: Clip.antiAlias,
+                        child: state.nativeSessionActive
+                            ? NativeRemoteView(state: state)
+                            : state.reconnecting
+                            ? _ReconnectingView(state: state)
+                            : RemoteDesktopMock(
+                                cursorX: state.cursorX,
+                                cursorY: state.cursorY,
+                                onCursorMove: (offset) =>
+                                    state.updateCursor(offset.dx, offset.dy),
+                                resolutionWidth: monitor.width,
+                                resolutionHeight: monitor.height,
+                                monitorLabel: monitor.label,
+                                fitMode: state.fitMode,
                               ),
                       ),
-                      clipBehavior: Clip.antiAlias,
-                      child: state.nativeSessionActive
-                          ? NativeRemoteView(state: state)
-                          : state.reconnecting
-                          ? _ReconnectingView(state: state)
-                          : RemoteDesktopMock(
-                              cursorX: state.cursorX,
-                              cursorY: state.cursorY,
-                              onCursorMove: (offset) =>
-                                  state.updateCursor(offset.dx, offset.dy),
-                              resolutionWidth: monitor.width,
-                              resolutionHeight: monitor.height,
-                              monitorLabel: monitor.label,
-                              fitMode: state.fitMode,
-                            ),
                     ),
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 26,
-                    child: Center(
-                      child: _SessionToolbar(
-                        fullscreen: state.fullscreen,
-                        fitModeLabel: state.fitModeLabel,
-                        relativePointer: state.relativePointer,
-                        onFullscreen: state.toggleFullscreen,
-                        onFitMode: state.cycleFitMode,
-                        onToggleRelativePointer: state.toggleRelativePointer,
-                        onShortcuts: () => showShortcutHelpDialog(context),
-                        onTool: toolToast,
-                        onDiagnostics: state.openDiagnostics,
-                        onDisconnect: state.disconnect,
-                      ),
-                    ),
-                  ),
-                  if (state.diagnosticsOpen)
                     Positioned(
-                      top: 12,
-                      right: 12,
-                      width: 340,
-                      child: SessionDiagnosticsPanel(
-                        state: state,
-                        onClose: state.closeDiagnostics,
+                      left: 0,
+                      right: 0,
+                      bottom: 26,
+                      child: Center(
+                        child: _SessionToolbar(
+                          fullscreen: state.fullscreen,
+                          fitModeLabel: state.fitModeLabel,
+                          relativePointer: state.relativePointer,
+                          audioMuted: state.audioMuted,
+                          onFullscreen: state.toggleFullscreen,
+                          onFitMode: state.cycleFitMode,
+                          onToggleRelativePointer: state.toggleRelativePointer,
+                          onToggleAudio: state.toggleAudioMuted,
+                          onShortcuts: () => showShortcutHelpDialog(context),
+                          onTool: toolToast,
+                          onDiagnostics: state.openDiagnostics,
+                          onDisconnect: state.disconnect,
+                        ),
                       ),
                     ),
-                ],
+                    if (state.diagnosticsOpen)
+                      Positioned(
+                        top: 12,
+                        right: 12,
+                        width: 340,
+                        child: SessionDiagnosticsPanel(
+                          state: state,
+                          onClose: state.closeDiagnostics,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
         ],
       ),
     );
+  }
+}
+
+/// 测试环境没有 desktop_drop 的原生动态库，避免在 widget test 中初始化插件。
+class _NativeDropTarget extends StatelessWidget {
+  const _NativeDropTarget({required this.child, required this.onDrop});
+
+  final Widget child;
+  final OnDropCallback onDrop;
+
+  @override
+  Widget build(BuildContext context) {
+    if (Platform.environment['FLUTTER_TEST'] == 'true') return child;
+    return DropTarget(onDrop: onDrop, child: child);
   }
 }
 
@@ -223,7 +317,9 @@ class _SessionTopBar extends StatelessWidget {
           const SizedBox(width: 9),
           Flexible(
             child: Text(
-              state.deviceCode == endpoint ? state.deviceCode : '${state.deviceCode} · $endpoint',
+              state.deviceCode == endpoint
+                  ? state.deviceCode
+                  : '${state.deviceCode} · $endpoint',
               overflow: TextOverflow.ellipsis,
               style: mzMono(size: 11, color: MzColors.dim),
             ),
@@ -240,7 +336,8 @@ class _SessionTopBar extends StatelessWidget {
           _StatChip(text: '${state.diagnostics.rttMs} ms'),
           const SizedBox(width: 8),
           _StatChip(
-            text: '${state.diagnostics.resolution} · ${state.diagnostics.fps} fps',
+            text:
+                '${state.diagnostics.resolution} · ${state.diagnostics.fps} fps',
           ),
         ],
       ),
@@ -276,7 +373,9 @@ class _MonitorChipState extends State<_MonitorChip> {
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(8),
-            color: _hovered ? Colors.white.withValues(alpha: 0.07) : MzColors.white03,
+            color: _hovered
+                ? Colors.white.withValues(alpha: 0.07)
+                : MzColors.white03,
             border: Border.all(color: MzColors.line),
           ),
           child: Row(
@@ -407,9 +506,11 @@ class _SessionToolbar extends StatelessWidget {
     required this.fullscreen,
     required this.fitModeLabel,
     required this.relativePointer,
+    required this.audioMuted,
     required this.onFullscreen,
     required this.onFitMode,
     required this.onToggleRelativePointer,
+    required this.onToggleAudio,
     required this.onShortcuts,
     required this.onTool,
     required this.onDiagnostics,
@@ -419,9 +520,11 @@ class _SessionToolbar extends StatelessWidget {
   final bool fullscreen;
   final String fitModeLabel;
   final bool relativePointer;
+  final bool audioMuted;
   final VoidCallback onFullscreen;
   final VoidCallback onFitMode;
   final VoidCallback onToggleRelativePointer;
+  final VoidCallback onToggleAudio;
   final VoidCallback onShortcuts;
   final ValueChanged<String> onTool;
   final VoidCallback onDiagnostics;
@@ -475,6 +578,16 @@ class _SessionToolbar extends StatelessWidget {
             onTap: () => onTool('text'),
           ),
           _ToolButton(
+            icon: audioMuted ? Icons.volume_off_outlined : Icons.volume_up_outlined,
+            label: audioMuted ? '取消静音' : '静音',
+            onTap: onToggleAudio,
+          ),
+          _ToolButton(
+            icon: Icons.graphic_eq,
+            label: '音量',
+            onTap: () => onTool('volume'),
+          ),
+          _ToolButton(
             icon: Icons.monitor_heart_outlined,
             label: '诊断',
             onTap: onDiagnostics,
@@ -483,6 +596,11 @@ class _SessionToolbar extends StatelessWidget {
             icon: Icons.folder_outlined,
             label: '文件',
             onTap: () => onTool('file'),
+          ),
+          _ToolButton(
+            icon: Icons.terminal_outlined,
+            label: '终端',
+            onTap: () => onTool('terminal'),
           ),
           Tooltip(
             message: relativePointer

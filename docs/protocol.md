@@ -143,13 +143,14 @@ T1.4 已实现 coturn `use-auth-secret`（REST）凭证签发：
 
 ## 4. DataChannel 消息（SCTP，DTLS 加密）
 
-DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可扩展为部分可靠）。控制消息为 UTF-8 JSON：
+DataChannel 名称：`control`（有序可靠）、`file`（分块传输，可扩展为部分可靠）与 `terminal`（终端输入/输出专用，可选；未建立时回退 `control`）。控制消息为 UTF-8 JSON：
 
 | type | 方向 | 示例 payload | 说明 |
 | --- | --- | --- | --- |
 | `input.mouse` | 主控 → 被控 | `{"action":"move","x":0.512,"y":0.331}` | 绝对坐标归一化 0–1；`action`: `move`/`down`/`up`/`wheel`；`button`: `left`/`right`/`middle`；`delta` 为滚轮量 |
 | `input.key` | 主控 → 被控 | `{"action":"down","code":"ControlLeft"}` | 使用 W3C `KeyboardEvent.code` 命名；`action`: `down`/`up` |
 | `clipboard.text` | 双向 | `{"text":"hello"}` | 纯文本（单条上限 8000 UTF-16 码元，超长截断）；PC 主控端经 Rust FFI `send_clipboard`/`clipboard` 事件接入，Linux 被控端经 X11 `CLIPBOARD` 选区接入（T3.5/T4.4，见 10.39）；受会话权限控制 |
+| `clipboard.image` | 双向 | `{"t":"clipboard_image","format":"jpeg","width":1280,"height":720,"data":"<base64 JPEG>"}` | 剪贴板图片；原始 JPEG ≤160KB（base64 后约 213KB），超过时缩放/降低质量或跳过；Android 用 FileProvider URI 写入剪贴板 |
 | `file.offer` | 双向 | `{"t":"file_offer","id":"f1","name":"a.pdf","size":12345,"sha256":"..."}` | 文件传输请求（接收方回复 `file.accept` 或 `file.reject`） |
 | `file.accept` | 接收 → 发送 | `{"t":"file_accept","id":"f1","offset":131072}` | 接受请求并告知已持久化字节偏移（64KB 对齐，用于断点续传；目标已完整存在时等于文件大小） |
 | `file.reject` | 接收 → 发送 | `{"t":"file_reject","id":"f1","reason":"too_large"}` | 拒绝请求；`reason`: `invalid_id`/`invalid_name`/`invalid_hash`/`busy`/`too_large`/`destination_exists`/`insufficient_space`/`user_rejected`/`io_error`/`file_transfer_disabled` |
@@ -168,13 +169,13 @@ DataChannel 名称：`control`（有序可靠）与 `file`（分块传输，可�
 | `window_list` | 被控 → 主控 | `{"t":"window_list","windows":[{"index":0,"title":"记事本","width":800,"height":600}],"current":-1}` | 可远程捕获的顶层窗口；`current=-1` 表示完整桌面 |
 | `select_window` | 主控 → 被控 | `{"t":"select_window","index":0}` 或 `{"t":"select_window","index":-1}` | 捕获指定窗口/返回完整桌面；被控端切换捕获后端并重建编码器 |
 | `refresh_windows` | 主控 → 被控 | `{"t":"refresh_windows"}` | 重新枚举顶层窗口并返回新的 `window_list` |
-| `terminal_open` | 主控 → 被控 | `{"t":"terminal_open","cols":100,"rows":30}` | 请求打开远程终端（当前 Windows 被控端启动 PowerShell 管道终端） |
-| `terminal_opened` | 被控 → 主控 | `{"t":"terminal_opened","cols":100,"rows":30}` | 终端已启动 |
-| `terminal_input` | 主控 → 被控 | `{"t":"terminal_input","data":"<base64>"}` | 终端输入字节（UTF-8 命令文本或控制字节） |
-| `terminal_output` | 被控 → 主控 | `{"t":"terminal_output","data":"<base64>"}` | 终端输出字节；主控按 UTF-8 解码显示 |
-| `terminal_resize` | 主控 → 被控 | `{"t":"terminal_resize","cols":120,"rows":32}` | 终端尺寸变化；管道终端暂不应用，留待 ConPTY |
+| `terminal_open` | 主控 → 被控 | `{"t":"terminal_open","cols":100,"rows":30}` | 请求打开远程终端（走 `control`；Windows 被控端优先 ConPTY，失败回退 PowerShell 管道） |
+| `terminal_opened` | 被控 → 主控 | `{"t":"terminal_opened","cols":100,"rows":30,"backend":"conpty"}` | 终端已启动；`backend` 可选（`conpty` / `pipe`） |
+| `terminal_input` | 主控 → 被控 | `{"t":"terminal_input","data":"<base64>"}` | 终端输入字节（UTF-8 命令文本或控制字节）；优先走 `terminal`，未建立时走 `control` |
+| `terminal_output` | 被控 → 主控 | `{"t":"terminal_output","data":"<base64>"}` | 终端输出字节（已过滤 ANSI 的纯文本）；按 ≤32KB 分片，每轮最多 128KB，避免阻塞控制通道 |
+| `terminal_resize` | 主控 → 被控 | `{"t":"terminal_resize","cols":120,"rows":32}` | 终端尺寸变化（优先走 `terminal`）；ConPTY 调用 `ResizePseudoConsole`，管道终端只记录 |
 | `terminal_exit` | 被控 → 主控 | `{"t":"terminal_exit","code":0}` 或 `{"t":"terminal_exit","error":"..."}` | 终端退出或启动/运行错误 |
-| `terminal_close` | 主控 → 被控 | `{"t":"terminal_close"}` | 关闭终端进程 |
+| `terminal_close` | 主控 → 被控 | `{"t":"terminal_close"}` | 关闭终端进程（优先走 `terminal`） |
 
 ### 4.1 Linux 端当前实现（`mz-linux`，局域网 X11）
 

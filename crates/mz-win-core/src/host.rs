@@ -2,11 +2,13 @@
 
 use crate::audio::WindowsAudioLoopback;
 use crate::capture::WindowsScreen;
-use crate::clipboard::{read_clipboard_text, write_clipboard_text};
+use crate::clipboard::{
+    read_clipboard_image, read_clipboard_text, write_clipboard_image, write_clipboard_text,
+};
 use crate::cursor::CursorTracker;
 use crate::display::{enumerate_monitors, enumerate_windows, MonitorSelector};
 use crate::h264::{crop_to_multiple_of_16, video_dimensions, H264Encoder};
-use crate::input::{post_window_mouse, WindowMouseEvent, WindowsInput};
+use crate::input::{post_window_mouse, post_window_wheel, WindowMouseEvent, WindowsInput};
 use crate::power::KeepAwake;
 use crate::privacy::WindowsPrivacyScreen;
 use crate::terminal::TerminalManager;
@@ -15,11 +17,11 @@ use base64::Engine as _;
 use bytes::BytesMut;
 use mz_core::audio::{OpusAudioEncoder, DEFAULT_AUDIO_BITRATE_BPS, OPUS_FRAME_MS};
 use mz_core::identity::DeviceIdentity;
-use mz_core::image::{encode_jpeg, scale_down};
+use mz_core::image::{decode_jpeg, encode_jpeg, scale_down, RgbImage};
 use mz_core::pairing::PairingStore;
 use mz_core::stream::{
     encode_frame_chunks, truncate_clipboard, ControlMessage, InputEvent, MonitorDescription,
-    TouchPhase, WindowDescription,
+    TouchPhase, WindowDescription, CLIPBOARD_IMAGE_MAX_BYTES, CLIPBOARD_IMAGE_MAX_WIDTH,
 };
 use mz_core::{Platform, REDACTED_SECRET};
 use mz_lan::frame_flow::{next_frame_deadline, FrameDeduper};
@@ -84,6 +86,8 @@ pub struct WindowsHostOptions {
     pub software_encoder: bool,
     /// 远程会话期间阻止系统休眠/熄屏（命令行 `--keep-awake`）。
     pub keep_awake: bool,
+    /// 是否允许主控端打开远程终端（默认 `true`；`--no-terminal` 关闭）。
+    pub terminal_enabled: bool,
 }
 
 impl std::fmt::Debug for WindowsHostOptions {
@@ -108,6 +112,7 @@ impl std::fmt::Debug for WindowsHostOptions {
             .field("audio_test_tone", &self.audio_test_tone)
             .field("software_encoder", &self.software_encoder)
             .field("keep_awake", &self.keep_awake)
+            .field("terminal_enabled", &self.terminal_enabled)
             .finish()
     }
 }
@@ -134,6 +139,7 @@ impl Default for WindowsHostOptions {
             audio_test_tone: false,
             software_encoder: false,
             keep_awake: false,
+            terminal_enabled: true,
         }
     }
 }
@@ -383,6 +389,8 @@ struct HostMessageReply {
     config_changed: bool,
     /// 主控端发来的剪贴板文本，需要写入 Windows 剪贴板。
     remote_clipboard: Option<String>,
+    /// 主控端发来的剪贴板图片（JPEG 字节），需要写入 Windows 剪贴板。
+    remote_clipboard_image: Option<Vec<u8>>,
     /// 文件传输控制消息（交由 `FileReceiver` 处理或回绝）。
     file_control: Option<ControlMessage>,
     /// 主控端要求切换本地光标绘制。
@@ -433,6 +441,91 @@ async fn send_terminal_message(dc: &Arc<dyn DataChannel>, message: ControlMessag
         }
         Err(err) => tracing::warn!(%err, kind, "序列化终端控制消息失败"),
     }
+}
+
+/// 处理终端独立通道上的输入/关闭/尺寸消息（打开仍走 control，便于统一回执）。
+async fn handle_terminal_channel_message(
+    message: RTCDataChannelMessage,
+    terminal: &TerminalManager,
+    watch_only: bool,
+    dc: &Arc<dyn DataChannel>,
+) {
+    if !message.is_string {
+        return;
+    }
+    let text = String::from_utf8_lossy(&message.data);
+    match ControlMessage::from_json(&text) {
+        Ok(ControlMessage::TerminalInput { data }) => {
+            if watch_only {
+                tracing::debug!("仅观看模式，忽略终端通道输入");
+                return;
+            }
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                tracing::debug!("终端通道收到非法 base64 输入");
+                return;
+            };
+            if let Err(err) = terminal.write(&bytes).await {
+                tracing::warn!(%err, "写入远程终端失败");
+                terminal.close().await;
+                send_terminal_message(
+                    dc,
+                    ControlMessage::TerminalExit {
+                        code: None,
+                        error: Some(format!("{err:#}")),
+                    },
+                )
+                .await;
+            }
+        }
+        Ok(ControlMessage::TerminalResize { cols, rows }) => {
+            if let Err(err) = terminal.resize(cols.max(1), rows.max(1)).await {
+                tracing::warn!(%err, cols, rows, "应用终端通道 resize 失败");
+            }
+        }
+        Ok(ControlMessage::TerminalClose) => {
+            terminal.close().await;
+            send_terminal_message(
+                dc,
+                ControlMessage::TerminalExit {
+                    code: None,
+                    error: None,
+                },
+            )
+            .await;
+        }
+        Ok(other) => tracing::debug!(kind = other.kind(), "忽略终端通道上的非终端消息"),
+        Err(err) => tracing::debug!(%err, "无法解析终端通道消息"),
+    }
+}
+
+/// 终端输出优先走独立 `terminal` DataChannel，未打开时回退控制通道。
+fn terminal_output_channel(
+    terminal_open: bool,
+    terminal: &Option<Arc<dyn DataChannel>>,
+    control: &Arc<dyn DataChannel>,
+) -> Arc<dyn DataChannel> {
+    if terminal_open {
+        terminal.clone().unwrap_or_else(|| control.clone())
+    } else {
+        control.clone()
+    }
+}
+
+/// 把剪贴板图片缩放并编码为不超过 [`CLIPBOARD_IMAGE_MAX_BYTES`] 的 JPEG。
+fn encode_clipboard_image(image: &RgbImage) -> Option<(Vec<u8>, u16, u16)> {
+    let scaled = if image.width > CLIPBOARD_IMAGE_MAX_WIDTH {
+        scale_down(image, CLIPBOARD_IMAGE_MAX_WIDTH)
+    } else {
+        image.clone()
+    };
+    for quality in [70u8, 55, 40, 30] {
+        if let Ok(jpeg) = encode_jpeg(&scaled, quality) {
+            if jpeg.len() <= CLIPBOARD_IMAGE_MAX_BYTES {
+                return Some((jpeg, scaled.width, scaled.height));
+            }
+        }
+    }
+    None
 }
 
 async fn send_monitor_list(dc: &Arc<dyn DataChannel>, screen: &mut WindowsScreen) -> Result<()> {
@@ -636,38 +729,45 @@ async fn handle_session(
         },
         None => None,
     };
-    let pending_file = if file_receiver.is_some() {
+    let want_file = file_receiver.is_some();
+    let pending_file = if want_file {
         session.take_file_channel()
     } else {
         None
     };
-    let pending_channel_rx = if file_receiver.is_some() && pending_file.is_none() {
-        session.take_channel_receiver()
-    } else {
-        None
-    };
+    let pending_terminal = session.take_terminal_channel();
+    let pending_channel_rx = session.take_channel_receiver();
     let (file_dc_tx, mut file_dc_rx) = mpsc::unbounded_channel::<Arc<dyn DataChannel>>();
-    let mut file_dc_rx_open = false;
+    let (terminal_dc_tx, mut terminal_dc_rx) = mpsc::unbounded_channel::<Arc<dyn DataChannel>>();
+    let terminal_router_tx = terminal_dc_tx.clone();
+    let mut file_dc_rx_open = want_file;
+    let mut terminal_dc_rx_open = true;
     if let Some(channel) = pending_file {
         let _ = file_dc_tx.send(channel);
-        file_dc_rx_open = true;
-    } else if let Some(mut channel_rx) = pending_channel_rx {
-        file_dc_rx_open = true;
+        file_dc_rx_open = false;
+    }
+    if let Some(channel) = pending_terminal {
+        let _ = terminal_dc_tx.send(channel);
+    }
+    if let Some(mut channel_rx) = pending_channel_rx {
         tokio::spawn(async move {
             while let Some(channel) = channel_rx.recv().await {
-                if channel
-                    .label()
-                    .await
-                    .map(|label| label == "file")
-                    .unwrap_or(false)
-                {
-                    let _ = file_dc_tx.send(channel);
-                    break;
+                let label = channel.label().await.unwrap_or_default();
+                match label.as_str() {
+                    "file" if want_file => {
+                        let _ = file_dc_tx.send(channel);
+                    }
+                    "terminal" => {
+                        let _ = terminal_router_tx.send(channel);
+                    }
+                    other => tracing::debug!(label = other, "忽略未知 DataChannel"),
                 }
             }
         });
     }
     let mut file_channel: Option<Arc<dyn DataChannel>> = None;
+    let mut terminal_channel: Option<Arc<dyn DataChannel>> = None;
+    let mut terminal_channel_open = false;
     let mut h264: Option<(H264Encoder, mz_lan::VideoSampleSender)> =
         video_sender.and_then(|sender| {
             let (vw, vh) = video_dimensions(screen_size.0, screen_size.1, tuning.max_width);
@@ -727,9 +827,14 @@ async fn handle_session(
     let mut next_clipboard_at = Instant::now() + clipboard_poll;
     // 最近一次同步过的剪贴板文本（无论来自本机还是主控端），用于去回声。
     let mut last_clipboard: Option<String> = None;
+    // 最近一次同步过的剪贴板图片 JPEG 字节，用于去回声。
+    let mut last_clipboard_image: Option<Vec<u8>> = None;
     // 隐私屏：会话建立后在所选显示器上开启，会话结束/出错时由 Drop 自动关闭。
     let mut privacy_screen: Option<WindowsPrivacyScreen> = None;
     let monitor_rect = screen.monitor().rect();
+    // 终端输出分片/每轮上限：避免一次大段输出长时间占用控制 DataChannel。
+    const TERMINAL_OUTPUT_CHUNK_BYTES: usize = 32 * 1024;
+    const TERMINAL_OUTPUT_PER_TICK: usize = 128 * 1024;
 
     loop {
         tokio::select! {
@@ -738,19 +843,27 @@ async fn handle_session(
                     if !opened {
                         continue;
                     }
-                    let output = terminal.drain_output();
-                    for chunk in output.chunks(32 * 1024) {
+                    let output = terminal.drain_output_chunk(TERMINAL_OUTPUT_PER_TICK);
+                    let terminal_out = if terminal_channel_open {
+                        terminal_channel.clone().unwrap_or_else(|| dc.clone())
+                    } else {
+                        dc.clone()
+                    };
+                    for chunk in output.chunks(TERMINAL_OUTPUT_CHUNK_BYTES) {
                         send_terminal_message(
-                            &dc,
+                            &terminal_out,
                             ControlMessage::TerminalOutput {
                                 data: base64::engine::general_purpose::STANDARD.encode(chunk),
                             },
                         )
                         .await;
                     }
+                    if terminal.has_pending_output() {
+                        tracing::debug!("终端输出有积压，留待下一轮继续发送");
+                    }
                     if let Ok(Some(code)) = terminal.poll_exit().await {
                         send_terminal_message(
-                            &dc,
+                            &terminal_out,
                             ControlMessage::TerminalExit {
                                 code: Some(code),
                                 error: None,
@@ -772,9 +885,10 @@ async fn handle_session(
                 event = dc.poll() => {
                     match event {
                         Some(DataChannelEvent::OnOpen) => {
-                            opened = true;
-                            last_ack_at = Instant::now();
-                            last_clipboard = read_clipboard_text();
+                        opened = true;
+                        last_ack_at = Instant::now();
+                        last_clipboard = read_clipboard_text();
+                        last_clipboard_image = None;
                             if h264.is_some() {
                                 tracing::info!("被控端 DataChannel 已打开，使用 H.264 视频轨推送 Windows 屏幕画面");
                             } else {
@@ -938,9 +1052,23 @@ async fn handle_session(
                                 tracing::info!(enabled, "主控端切换仅观看模式");
                             }
                             if let Some((cols, rows)) = reply.terminal_open {
-                                if watch_only {
+                                let terminal_out = terminal_output_channel(
+                                    terminal_channel_open,
+                                    &terminal_channel,
+                                    &dc,
+                                );
+                                if !options.terminal_enabled {
                                     send_terminal_message(
-                                        &dc,
+                                        &terminal_out,
+                                        ControlMessage::TerminalExit {
+                                            code: None,
+                                            error: Some("远程终端已被被控端禁用".to_string()),
+                                        },
+                                    )
+                                    .await;
+                                } else if watch_only {
+                                    send_terminal_message(
+                                        &terminal_out,
                                         ControlMessage::TerminalExit {
                                             code: None,
                                             error: Some("仅观看模式不支持远程终端".to_string()),
@@ -951,16 +1079,28 @@ async fn handle_session(
                                     match terminal.open(cols.max(1), rows.max(1)).await {
                                         Ok(reused) => {
                                             send_terminal_message(
-                                                &dc,
-                                                ControlMessage::TerminalOpened { cols, rows },
+                                                &terminal_out,
+                                                ControlMessage::TerminalOpened {
+                                                    cols,
+                                                    rows,
+                                                    backend: terminal
+                                                        .backend_name()
+                                                        .map(|name| name.to_string()),
+                                                },
                                             )
                                             .await;
-                                            tracing::info!(cols, rows, reused, "远程终端已就绪");
+                                            tracing::info!(
+                                                cols,
+                                                rows,
+                                                reused,
+                                                backend = ?terminal.backend_name(),
+                                                "远程终端已就绪"
+                                            );
                                         }
                                         Err(err) => {
                                             tracing::warn!(%err, "启动远程终端失败");
                                             send_terminal_message(
-                                                &dc,
+                                                &terminal_out,
                                                 ControlMessage::TerminalExit {
                                                     code: None,
                                                     error: Some(format!("{err:#}")),
@@ -977,8 +1117,13 @@ async fn handle_session(
                                 } else if let Err(err) = terminal.write(&data).await {
                                     tracing::warn!(%err, "写入远程终端失败");
                                     terminal.close().await;
-                                    send_terminal_message(
+                                    let terminal_out = terminal_output_channel(
+                                        terminal_channel_open,
+                                        &terminal_channel,
                                         &dc,
+                                    );
+                                    send_terminal_message(
+                                        &terminal_out,
                                         ControlMessage::TerminalExit {
                                             code: None,
                                             error: Some(format!("{err:#}")),
@@ -988,13 +1133,21 @@ async fn handle_session(
                                 }
                             }
                             if let Some((cols, rows)) = reply.terminal_resize {
-                                // Pipe 终端不支持真正的 resize；保留消息，后续换 ConPTY 时启用。
-                                tracing::debug!(cols, rows, "收到终端 resize（管道终端暂不应用）");
+                                if let Err(err) = terminal.resize(cols.max(1), rows.max(1)).await {
+                                    tracing::warn!(%err, cols, rows, "应用终端 resize 失败");
+                                } else {
+                                    tracing::debug!(cols, rows, "已应用终端 resize");
+                                }
                             }
                             if reply.terminal_close {
                                 terminal.close().await;
-                                send_terminal_message(
+                                let terminal_out = terminal_output_channel(
+                                    terminal_channel_open,
+                                    &terminal_channel,
                                     &dc,
+                                );
+                                send_terminal_message(
+                                    &terminal_out,
                                     ControlMessage::TerminalExit {
                                         code: None,
                                         error: None,
@@ -1207,10 +1360,36 @@ async fn handle_session(
                                             "已应用主控端剪贴板文本到 Windows 剪贴板"
                                         );
                                         last_clipboard = Some(text);
+                                        last_clipboard_image = None;
                                     }
                                     Err(err) => {
                                         tracing::warn!(%err, "写入 Windows 剪贴板失败");
                                     }
+                                }
+                            }
+                            if let Some(bytes) = reply.remote_clipboard_image {
+                                match decode_jpeg(&bytes) {
+                                    Ok(image) => match write_clipboard_image(&image) {
+                                        Ok(()) => {
+                                            tracing::info!(
+                                                width = image.width,
+                                                height = image.height,
+                                                "已应用主控端剪贴板图片到 Windows 剪贴板"
+                                            );
+                                            last_clipboard = None;
+                                            // 用同一编码参数重新生成基准，避免下一轮剪贴板轮询把刚写入
+                                            // 的图片再次回发给主控端。
+                                            last_clipboard_image = Some(
+                                                encode_clipboard_image(&image)
+                                                    .map(|(jpeg, _, _)| jpeg)
+                                                    .unwrap_or(bytes),
+                                            );
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(%err, "写入 Windows 剪贴板图片失败");
+                                        }
+                                    },
+                                    Err(err) => tracing::warn!(%err, "解码主控端剪贴板图片失败"),
                                 }
                             }
                             if let Some(file_message) = reply.file_control {
@@ -1297,10 +1476,44 @@ async fn handle_session(
                                 }
                             }
                         }
-                        Some(DataChannelEvent::OnMessage(_)) => {}
+                        Some(DataChannelEvent::OnMessage(message)) => {
+                            let target = terminal_channel.clone().unwrap_or_else(|| dc.clone());
+                            handle_terminal_channel_message(
+                                message,
+                                terminal,
+                                watch_only,
+                                &target,
+                            )
+                            .await;
+                        }
                         Some(DataChannelEvent::OnClose) | None => {
                             tracing::debug!("文件 DataChannel 已关闭");
                             file_channel = None;
+                        }
+                        _ => {}
+                    }
+                }
+                incoming_terminal = terminal_dc_rx.recv(), if terminal_dc_rx_open => {
+                    match incoming_terminal {
+                        Some(channel) => {
+                            tracing::info!("终端 DataChannel 已就绪，终端输出改走独立通道");
+                            terminal_channel = Some(channel);
+                        }
+                        None => tracing::debug!("终端 DataChannel 接收端已关闭"),
+                    }
+                    terminal_dc_rx_open = false;
+                }
+                terminal_event = poll_optional_channel(terminal_channel.clone()) => {
+                    match terminal_event {
+                        Some(DataChannelEvent::OnOpen) => {
+                            terminal_channel_open = true;
+                            tracing::info!("终端 DataChannel 已打开");
+                        }
+                        Some(DataChannelEvent::OnMessage(_)) => {}
+                        Some(DataChannelEvent::OnClose) | None => {
+                            terminal_channel_open = false;
+                            terminal_channel = None;
+                            tracing::debug!("终端 DataChannel 已关闭，终端输出回退 control");
                         }
                         _ => {}
                     }
@@ -1314,6 +1527,7 @@ async fn handle_session(
                         if last_clipboard.as_deref() != Some(text.as_str()) {
                             let outbound = truncate_clipboard(&text);
                             last_clipboard = Some(text);
+                            last_clipboard_image = None;
                             let payload = ControlMessage::Clipboard { text: outbound.clone() }.to_json()?;
                             match dc.send_text(&payload).await {
                                 Ok(()) => tracing::info!(
@@ -1321,6 +1535,29 @@ async fn handle_session(
                                     "已发送 Windows 剪贴板文本到主控端"
                                 ),
                                 Err(err) => tracing::warn!(%err, "发送剪贴板文本失败"),
+                            }
+                        }
+                    } else if let Some(image) = read_clipboard_image() {
+                        if let Some((jpeg, width, height)) = encode_clipboard_image(&image) {
+                            if last_clipboard_image.as_deref() != Some(jpeg.as_slice()) {
+                                let payload = ControlMessage::ClipboardImage {
+                                    format: "jpeg".to_string(),
+                                    width,
+                                    height,
+                                    data: base64::engine::general_purpose::STANDARD.encode(&jpeg),
+                                }
+                                .to_json()?;
+                                match dc.send_text(&payload).await {
+                                    Ok(()) => tracing::info!(
+                                        width,
+                                        height,
+                                        bytes = jpeg.len(),
+                                        "已发送 Windows 剪贴板图片到主控端"
+                                    ),
+                                    Err(err) => tracing::warn!(%err, "发送剪贴板图片失败"),
+                                }
+                                last_clipboard = None;
+                                last_clipboard_image = Some(jpeg);
                             }
                         }
                     }
@@ -1744,7 +1981,7 @@ async fn run_audio_test_tone(sender: AudioSampleSender, mut cancel_rx: watch::Re
             _ = cancel_rx.changed() => break,
             _ = tokio::time::sleep(frame_duration) => {}
         }
-        for sample in pcm.chunks_exact_mut(2) {
+        for sample in pcm.as_chunks_mut::<2>().0.iter_mut() {
             let value = (phase.sin() * 0.18 * 32_767.0) as i16;
             sample[0] = value;
             sample[1] = value;
@@ -1775,6 +2012,7 @@ async fn run_audio_test_tone(sender: AudioSampleSender, mut cancel_rx: watch::Re
     tracing::info!(frames_sent, "音频测试音已停止");
 }
 
+#[allow(clippy::too_many_arguments)]
 /// 处理来自主控端的一条消息；收到新的 `frame_ack` 时返回 `true`。
 fn handle_control_message_routed(
     input: &WindowsInput,
@@ -1829,6 +2067,10 @@ fn handle_control_message_routed(
                             (2, false) => Some(WindowMouseEvent::MiddleUp),
                             (3, true) => Some(WindowMouseEvent::RightDown),
                             (3, false) => Some(WindowMouseEvent::RightUp),
+                            (4, true) => Some(WindowMouseEvent::XButton1Down),
+                            (4, false) => Some(WindowMouseEvent::XButton1Up),
+                            (5, true) => Some(WindowMouseEvent::XButton2Down),
+                            (5, false) => Some(WindowMouseEvent::XButton2Up),
                             _ => None,
                         };
                         if let Some(mapped) = mapped {
@@ -1838,6 +2080,27 @@ fn handle_control_message_routed(
                             true
                         } else {
                             false
+                        }
+                    }
+                    InputEvent::Wheel { dx, dy } => {
+                        let (x, y) = (*last_window_cursor).unwrap_or((0.5, 0.5));
+                        if let Err(err) = post_window_wheel(hwnd, *dx, *dy, x, y, width, height) {
+                            tracing::debug!(%err, "窗口滚轮投递失败");
+                        }
+                        true
+                    }
+                    InputEvent::Key { keysym, down } => {
+                        if crate::input::is_window_foreground(hwnd) {
+                            false
+                        } else {
+                            match crate::input::post_window_key(hwnd, *keysym, *down) {
+                                Ok(()) => true,
+                                Err(err) => {
+                                    // UIPI/权限更高的窗口无法 PostMessage；回退到前台 SendInput。
+                                    tracing::debug!(%err, "窗口键盘投递失败，回退 SendInput");
+                                    false
+                                }
+                            }
                         }
                     }
                     InputEvent::Touch { phase, x, y, .. } => {
@@ -1852,7 +2115,6 @@ fn handle_control_message_routed(
                         }
                         true
                     }
-                    _ => false,
                 };
                 if !routed {
                     if let Err(err) = input.apply_input(&event) {
@@ -1918,6 +2180,21 @@ fn handle_control_message_routed(
         Ok(ControlMessage::Clipboard { text }) => {
             if !text.is_empty() && !watch_only {
                 reply.remote_clipboard = Some(truncate_clipboard(&text));
+            }
+        }
+        Ok(ControlMessage::ClipboardImage { format, data, .. }) => {
+            if !watch_only && format.eq_ignore_ascii_case("jpeg") {
+                match base64::engine::general_purpose::STANDARD.decode(data) {
+                    Ok(bytes) if bytes.len() <= CLIPBOARD_IMAGE_MAX_BYTES => {
+                        reply.remote_clipboard_image = Some(bytes);
+                    }
+                    Ok(bytes) => tracing::debug!(
+                        bytes = bytes.len(),
+                        limit = CLIPBOARD_IMAGE_MAX_BYTES,
+                        "忽略超过上限的剪贴板图片"
+                    ),
+                    Err(err) => tracing::debug!(%err, "剪贴板图片 base64 解码失败"),
+                }
             }
         }
         Ok(

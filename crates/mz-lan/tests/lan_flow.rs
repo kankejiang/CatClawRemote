@@ -2,7 +2,7 @@
 
 use mz_core::identity::DeviceIdentity;
 use mz_core::pairing::PairingStore;
-use mz_lan::{connect_lan, HostConfig, HostHandle};
+use mz_lan::{connect_lan_with_identity, HostConfig, HostHandle};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -42,7 +42,14 @@ async fn lan_datachannel_ping_pong() {
 
     let controller = timeout(
         Duration::from_secs(30),
-        connect_lan(&lan_url, device_id, password, "测试主控"),
+        connect_lan_with_identity(
+            &lan_url,
+            device_id,
+            password,
+            "测试主控",
+            None,
+            Some(test_identity()),
+        ),
     )
     .await
     .expect("主控连接超时")
@@ -154,6 +161,70 @@ async fn host_runtime_accepts_two_sessions_in_a_row() {
     );
     assert_eq!(host_pairing.len(), 1);
     assert_eq!(controller_pairing.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_receives_terminal_datachannel() {
+    use mz_core::Platform;
+    use mz_lan::{connect_session, ControllerConfig, HostRuntime};
+
+    let mut runtime = HostRuntime::start(HostConfig {
+        bind: "0.0.0.0:0".to_string(),
+        device_id: "MZ-LAN-TERM".to_string(),
+        password: "123456".to_string(),
+        name: "终端通道主机".to_string(),
+        platform: Platform::Windows,
+        identity: Some(test_identity()),
+        pairing: Some(PairingStore::in_memory()),
+        require_confirmation: false,
+    })
+    .await
+    .expect("启动 HostRuntime 失败");
+    let lan_ws_url = runtime.info().lan_ws_url;
+
+    let host_task = tokio::spawn(async move {
+        let mut session = timeout(
+            Duration::from_secs(10),
+            runtime.accept_session(Duration::from_secs(10)),
+        )
+        .await
+        .expect("等待主控连接超时")
+        .expect("接受会话失败");
+        let channel = timeout(
+            Duration::from_secs(10),
+            session.wait_terminal_channel(Duration::from_secs(10)),
+        )
+        .await
+        .expect("等待 terminal DataChannel 超时")
+        .expect("主控端未创建 terminal DataChannel");
+        channel.label().await.expect("读取 terminal 标签失败")
+    });
+
+    let controller = timeout(
+        Duration::from_secs(10),
+        connect_session(ControllerConfig {
+            ws_url: lan_ws_url,
+            device_id: "MZ-LAN-TERM".to_string(),
+            password: "123456".to_string(),
+            controller_name: "终端通道主控".to_string(),
+            platform: Platform::Android,
+            tls_fingerprint: None,
+            identity: Some(test_identity()),
+            pairing: Some(PairingStore::in_memory()),
+        }),
+    )
+    .await
+    .expect("主控连接超时")
+    .expect("主控连接失败");
+
+    assert_eq!(
+        timeout(Duration::from_secs(10), host_task)
+            .await
+            .expect("等待主机任务超时")
+            .expect("主机任务异常"),
+        "terminal"
+    );
+    controller.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

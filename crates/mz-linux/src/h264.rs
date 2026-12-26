@@ -86,7 +86,7 @@ impl LinuxEncoderKind {
 }
 
 pub enum LinuxVideoEncoder {
-    OpenH264(LinuxH264Encoder),
+    OpenH264(Box<LinuxH264Encoder>),
     Vaapi(VaapiH264Encoder),
 }
 
@@ -99,9 +99,9 @@ impl LinuxVideoEncoder {
         bitrate: u32,
     ) -> Result<Self> {
         match kind {
-            LinuxEncoderKind::OpenH264 => Ok(Self::OpenH264(LinuxH264Encoder::new(
+            LinuxEncoderKind::OpenH264 => Ok(Self::OpenH264(Box::new(LinuxH264Encoder::new(
                 width, height, fps, bitrate,
-            )?)),
+            )?))),
             LinuxEncoderKind::Vaapi => Ok(Self::Vaapi(VaapiH264Encoder::new(
                 width, height, fps, bitrate,
             )?)),

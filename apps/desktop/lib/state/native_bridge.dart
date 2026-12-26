@@ -35,6 +35,29 @@ abstract class NativeSessionTransport {
 
   void sendClipboard(String sessionId, String text);
 
+  /// 打开远程终端（默认 80×24）。
+  void openTerminal(String sessionId, {int cols = 80, int rows = 24}) {}
+
+  /// 发送终端输入字节。
+  void sendTerminalInput(String sessionId, List<int> data) {}
+
+  /// 调整远程终端尺寸。
+  void resizeTerminal(
+    String sessionId, {
+    required int cols,
+    required int rows,
+  }) {}
+
+  /// 关闭远程终端。
+  void closeTerminal(String sessionId) {}
+
+  /// 请求被控端切换本地光标模式。
+  void setLocalCursor(String sessionId, bool enabled) {}
+
+  void setAudioMuted(String sessionId, bool muted) {}
+
+  void setAudioVolume(String sessionId, int volume) {}
+
   Future<FfiFileSendResult> sendFile(
     String sessionId,
     String path, {
@@ -120,6 +143,37 @@ class FrbNativeTransport implements NativeSessionTransport {
   @override
   void sendClipboard(String sessionId, String text) =>
       rust.sendClipboard(sessionId: sessionId, text: text);
+
+  @override
+  void openTerminal(String sessionId, {int cols = 80, int rows = 24}) =>
+      rust.openTerminal(sessionId: sessionId, cols: cols, rows: rows);
+
+  @override
+  void sendTerminalInput(String sessionId, List<int> data) =>
+      rust.sendTerminalInput(sessionId: sessionId, data: data);
+
+  @override
+  void resizeTerminal(
+    String sessionId, {
+    required int cols,
+    required int rows,
+  }) => rust.resizeTerminal(sessionId: sessionId, cols: cols, rows: rows);
+
+  @override
+  void closeTerminal(String sessionId) =>
+      rust.closeTerminal(sessionId: sessionId);
+
+  @override
+  void setLocalCursor(String sessionId, bool enabled) =>
+      rust.setLocalCursor(sessionId: sessionId, enabled: enabled);
+
+  @override
+  void setAudioMuted(String sessionId, bool muted) =>
+      rust.setAudioMuted(sessionId: sessionId, muted: muted);
+
+  @override
+  void setAudioVolume(String sessionId, int volume) =>
+      rust.setAudioVolume(sessionId: sessionId, volume: volume);
 
   @override
   Future<FfiFileSendResult> sendFile(
@@ -214,6 +268,49 @@ class NativeSessionConnection {
       throw StateError('会话尚未连接或已关闭');
     }
     _transport.sendClipboard(id, text);
+  }
+
+  void openTerminal({int cols = 80, int rows = 24}) {
+    final id = _requireSession();
+    _transport.openTerminal(id, cols: cols, rows: rows);
+  }
+
+  void sendTerminalInput(List<int> data) {
+    final id = _requireSession();
+    _transport.sendTerminalInput(id, data);
+  }
+
+  void resizeTerminal({required int cols, required int rows}) {
+    final id = _requireSession();
+    _transport.resizeTerminal(id, cols: cols, rows: rows);
+  }
+
+  void closeTerminal() {
+    final id = _requireSession();
+    _transport.closeTerminal(id);
+  }
+
+  void setLocalCursor(bool enabled) {
+    final id = _requireSession();
+    _transport.setLocalCursor(id, enabled);
+  }
+
+  void setAudioMuted(bool muted) {
+    final id = _requireSession();
+    _transport.setAudioMuted(id, muted);
+  }
+
+  void setAudioVolume(int volume) {
+    final id = _requireSession();
+    _transport.setAudioVolume(id, volume);
+  }
+
+  String _requireSession() {
+    final id = _sessionId;
+    if (id == null || _closed) {
+      throw StateError('会话尚未连接或已关闭');
+    }
+    return id;
   }
 
   /// 发送本地文件到被控端（64KB 分块 + SHA-256 校验 + 断点续传）；会话未连接/已关闭时抛异常。

@@ -1,0 +1,11 @@
+Windows host --no-terminal 真实 WebRTC 验证（2026-12-27）
+
+环境：
+- mz-host --bind 127.0.0.1:18082 --auto-accept --no-terminal
+- crates/mz-lan/examples/terminal_smoke（本地回环会话）
+
+结果：
+connected session=b17825a1-bac7-47ff-ae5b-f5c5845c8c28
+terminal disabled ok: code=None error=Some("远程终端已被被控端禁用")
+
+说明：主控端发送 terminal_open 后，host 直接返回 terminal_exit，未启动 ConPTY/PowerShell。

@@ -93,12 +93,15 @@ class RemoteSession(
         fun onVideoTrack(track: VideoTrack)
         fun onVideoStats(fps: Float, kbps: Int)
         fun onRtt(rttMs: Int)
-        fun onClipboard(text: String)
+    fun onClipboard(text: String)
+
+    /** 被控端剪贴板图片（JPEG 字节）。 */
+    fun onClipboardImage(jpeg: ByteArray) {}
         /** 被控端在会话开始时上报的真实 Windows 光标位置（归一化 0–1），供触控板相对移动从当前位置继续。 */
         fun onCursorPosition(x: Float, y: Float, visible: Boolean) {}
         /** 被控端上报的真实光标形状；本地绘制时按热点叠加到画面上。 */
         fun onCursorShape(bitmap: Bitmap, hotX: Int, hotY: Int) {}
-        fun onTerminalOpened(cols: Int, rows: Int) {}
+        fun onTerminalOpened(cols: Int, rows: Int, backend: String?) {}
         fun onTerminalOutput(text: String) {}
         fun onTerminalExit(code: Int?, error: String?) {}
         fun onFileAccepted(id: String, offset: Long) {}
@@ -128,6 +131,8 @@ class RemoteSession(
     private var audioMuted = false
     private var fileChannel: DataChannel? = null
     private val fileChannelOpen = AtomicBoolean(false)
+    private var terminalChannel: DataChannel? = null
+    private val terminalChannelOpen = AtomicBoolean(false)
     private var factory: PeerConnectionFactory? = null
     private var factoryEglBase: EglBase? = null
     private var identity: DeviceIdentity? = null
@@ -346,7 +351,7 @@ class RemoteSession(
     }
 
     fun sendTerminalInput(data: ByteArray) {
-        sendText(
+        sendTerminalText(
             JSONObject()
                 .put("t", "terminal_input")
                 .put("data", Base64.encodeToString(data, Base64.NO_WRAP))
@@ -355,7 +360,7 @@ class RemoteSession(
     }
 
     fun closeTerminal() {
-        sendText(JSONObject().put("t", "terminal_close").toString())
+        sendTerminalText(JSONObject().put("t", "terminal_close").toString())
     }
 
     fun sendFileOffer(id: String, name: String, size: Long, sha256: String) {
@@ -427,6 +432,17 @@ class RemoteSession(
         val msg = JSONObject()
             .put("t", "clipboard")
             .put("text", text)
+        sendText(msg.toString())
+    }
+
+    fun sendClipboardImage(jpeg: ByteArray, width: Int, height: Int) {
+        if (jpeg.isEmpty()) return
+        val msg = JSONObject()
+            .put("t", "clipboard_image")
+            .put("format", "jpeg")
+            .put("width", width)
+            .put("height", height)
+            .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
         sendText(msg.toString())
     }
 
@@ -606,6 +622,32 @@ class RemoteSession(
                 }
             })
         } ?: Log.w(TAG, "创建 file DataChannel 失败，文件上传禁用")
+
+        // 终端输出通道：与 control 分开，避免大段日志/编译输出阻塞输入和心跳。
+        val terminalInit = DataChannel.Init().apply {
+            ordered = true
+            protocol = ""
+        }
+        peer.createDataChannel("terminal", terminalInit)?.let { terminal ->
+            terminalChannel = terminal
+            terminal.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) {}
+
+                override fun onStateChange() {
+                    val open = terminal.state() == DataChannel.State.OPEN
+                    terminalChannelOpen.set(open)
+                    Log.i(TAG, "终端 DataChannel 状态: ${terminal.state()}")
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer?) {
+                    if (buffer == null || buffer.binary) return
+                    lastRemoteActivityMs = System.currentTimeMillis()
+                    val bytes = ByteArray(buffer.data.remaining())
+                    buffer.data.get(bytes)
+                    handleControlText(String(bytes, Charsets.UTF_8))
+                }
+            })
+        } ?: Log.w(TAG, "创建 terminal DataChannel 失败，终端输出回退 control")
 
         // Unified Plan 下由显式 recvonly 视频 transceiver 生成 m=video，不再使用旧版约束开关。
         val constraints = MediaConstraints()
@@ -826,6 +868,17 @@ class RemoteSession(
                     }
                 }
             }
+            "clipboard_image" -> {
+                if (!json.optString("format").equals("jpeg", ignoreCase = true)) return
+                val bytes = runCatching {
+                    Base64.decode(json.optString("data"), Base64.DEFAULT)
+                }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    main.post {
+                        if (!stopped.get() && connected.get()) listener.onClipboardImage(bytes)
+                    }
+                }
+            }
             "cursor" -> {
                 val x = json.optDouble("x", Double.NaN).toFloat()
                 val y = json.optDouble("y", Double.NaN).toFloat()
@@ -875,8 +928,11 @@ class RemoteSession(
             "terminal_opened" -> {
                 val cols = json.optInt("cols")
                 val rows = json.optInt("rows")
+                val backend = json.optString("backend").takeIf { it.isNotEmpty() && it != "null" }
                 main.post {
-                    if (!stopped.get() && connected.get()) listener.onTerminalOpened(cols, rows)
+                    if (!stopped.get() && connected.get()) {
+                        listener.onTerminalOpened(cols, rows, backend)
+                    }
                 }
             }
             "terminal_output" -> {
@@ -1076,6 +1132,24 @@ class RemoteSession(
         }
     }
 
+    /** 终端输入/关闭优先走独立 terminal 通道，未打开时回退 control。 */
+    private fun sendTerminalText(text: String) {
+        if (stopped.get() || !dcOpen) return
+        val channel = if (terminalChannelOpen.get()) terminalChannel else dataChannel
+        if (channel == null) return
+        sendExecutor.execute {
+            try {
+                val buffer = DataChannel.Buffer(
+                    ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)),
+                    false,
+                )
+                channel.send(buffer)
+            } catch (t: Throwable) {
+                Log.w(TAG, "terminal DataChannel 发送失败", t)
+            }
+        }
+    }
+
     private fun envelope(type: String, payload: JSONObject): String {
         val env = JSONObject()
             .put("v", "0.1")
@@ -1137,6 +1211,14 @@ class RemoteSession(
         } catch (_: Throwable) {
         }
         fileChannel = null
+        terminalChannelOpen.set(false)
+        try {
+            terminalChannel?.unregisterObserver()
+            terminalChannel?.close()
+            terminalChannel?.dispose()
+        } catch (_: Throwable) {
+        }
+        terminalChannel = null
         try {
             pc?.close()
             pc?.dispose()

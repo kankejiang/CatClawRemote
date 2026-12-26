@@ -77,16 +77,18 @@ async fn main() -> Result<()> {
             "--file-dir" => file_dir = Some(std::path::PathBuf::from(next("--file-dir")?)),
             "--file-confirm" => file_confirm_override = Some(true),
             "--privacy-screen" => options.privacy_screen = true,
+            "--no-terminal" => options.terminal_enabled = false,
             "--auto-accept" => options.require_confirmation = false,
             "-h" | "--help" => {
                 println!(
-                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--permanent-code MZP1....] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--encoder openh264|vaapi] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--auto-accept]"
+                    "用法: mz-linux-host [--bind 0.0.0.0:8080] [--device-id MZ-LINUX] [--permanent-code MZP1....] [--name 名称] [--fps 10] [--max-width 1280] [--quality 65] [--encoder openh264|vaapi] [--identity 身份文件] [--pairing 配对记录文件] [--file-dir 文件接收目录] [--file-confirm] [--ddns-config DDNS配置JSON] [--direct] [--direct-bind 0.0.0.0:8443] [--tls-cert-dir 目录] [--tls-san 名称] [--privacy-screen] [--no-terminal] [--auto-accept]"
                 );
                 println!("默认每次主控连接请求在终端提示 y/N 确认；--auto-accept 跳过确认（仅测试/受信环境）。");
                 println!("--file-dir 启用文件接收（64KB 分块 + SHA-256 校验 + 断点续传，收齐后原子重命名到该目录）。");
                 println!("--file-confirm 每次接收文件前在终端提示 y/N 逐文件确认（默认与连接确认一致：启用人工确认时开启，--auto-accept 时关闭）。");
                 println!("--encoder openh264|vaapi 选择 H.264 编码器：默认 OpenH264 软件；vaapi 使用 /dev/dri/renderD128（可用 MZ_VAAPI_DEVICE 覆盖）。");
                 println!("--privacy-screen 会话期间在本地 X11 屏幕显示全屏黑屏（主控端仍可看到黑色画面并正常操作，会话结束自动关闭）。");
+                println!("--no-terminal 禁止主控端打开远程终端（即使 --auto-accept 也不允许）。");
                 println!("--direct 启用直连 WSS 网关（TLS 自签证书 + SHA-256 指纹固定，默认 0.0.0.0:8443）；主控端使用域名/IP 直连并核对终端显示的指纹。");
                 println!("--permanent-code 指定永久连接码（MZP1. 开头的加密长令牌，可重复使用；未指定时自动生成并保存到本机，重启保持不变）。");
                 println!("每台被控端同时显示永久连接码和临时连接码；临时连接码仅可使用一次，本次会话结束后失效，重启被控端生成新码。");

@@ -18,8 +18,30 @@ class AppStateTest {
         val state = AppState()
         assertEquals("", state.hostAddress)
         assertEquals("", state.connectCode)
+        assertFalse(state.waitingForHost)
+        assertEquals(0, state.fileQueueCount)
+        assertFalse(state.fileScanning)
         assertTrue(state.recentConnections.isEmpty())
         assertTrue(state.pairedHosts.isEmpty())
+    }
+
+    @Test
+    fun reconnectDelay_fastPhaseThenOfflineWait() {
+        assertEquals(1_500L, AppState.reconnectDelayMs(1, waitingForHost = false))
+        assertEquals(4_500L, AppState.reconnectDelayMs(3, waitingForHost = false))
+        assertEquals(5_000L, AppState.reconnectDelayMs(10, waitingForHost = false))
+        assertEquals(10_000L, AppState.reconnectDelayMs(4, waitingForHost = true))
+        assertEquals(15_000L, AppState.reconnectDelayMs(5, waitingForHost = true))
+        assertEquals(30_000L, AppState.reconnectDelayMs(20, waitingForHost = true))
+    }
+
+    @Test
+    fun cancelWaitingForHost_returnsHomeAndClearsState() {
+        val state = AppState()
+        state.waitingForHost = true
+        state.cancelWaitingForHost()
+        assertFalse(state.waitingForHost)
+        assertEquals(MzScreen.Home, state.screen)
     }
 
     @Test

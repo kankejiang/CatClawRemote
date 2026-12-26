@@ -212,7 +212,7 @@ pub fn enumerate_windows() -> Vec<WindowInfo> {
             &mut found as *mut Vec<(isize, String, i32, i32)> as LPARAM,
         );
     }
-    found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    found.sort_by_key(|item| item.1.to_lowercase());
     found
         .into_iter()
         .take(32)
