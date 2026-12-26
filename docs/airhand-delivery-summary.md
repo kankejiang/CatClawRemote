@@ -28,7 +28,7 @@
 
 ## 验证状态
 
-- Android 单测：47/47。
+- Android JVM 单测：37/37（2026-12-26 重跑）。
 - `cargo test -p mz-linux --lib`：11/11。
 - `cargo test -p mz-win-core input`：7 passed，1 个需交互式桌面的前台测试默认 ignored。
 - `mz-core`：55 通过、10 个因受限测试进程无法写 `%TEMP%` 失败。

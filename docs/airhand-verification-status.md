@@ -45,7 +45,7 @@
 - host：`mz-host.exe` 由当前 `main` 构建，启动参数
   `--auto-accept --file-dir ... --encoder software --keep-awake`
 - Android：debug APK 由当前 `main` 构建并安装，已连接 1024×768 画面
-- Android 单测：47/47
+- Android JVM 单测：37/37（2026-12-26 重跑 `:app:testDebugUnitTest`）
 - host 单测：42 通过、3 个环境相关失败（见上）
 
 ### 最终回归检查
