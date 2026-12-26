@@ -44,13 +44,14 @@
 
 - host：`mz-host.exe` 由当前 `main` 构建，启动参数
   `--auto-accept --file-dir ... --encoder software --keep-awake`
-- Android：debug APK 由当前 `main` 构建并安装，已连接 1024×768 画面
+- Android：debug APK 由当前 `main` 构建并安装；本轮设备离线，历史验证为 1024×768 画面可连
 - Android JVM 单测：37/37（2026-12-26 重跑 `:app:testDebugUnitTest`）
-- host 单测：42 通过、3 个环境相关失败（见上）
+- host 单测：42 通过、3 个环境相关失败、1 个需交互式桌面测试默认 ignored
+- Linux：`mz-linux` 11/11；10.0.0.108 KDE + VA-API host 运行中
 
 ### 最终回归检查
 
 - `cargo check -p mz-host -p mz-win-core`：通过
-- Android 主控前台运行，H.264 画面 1024×768，触控/显示器/应用/声音/终端等入口正常
+- 当前 Windows host 在本任务进程下 WGC 被拒，回退 GDI（2300×1080）；产品路径不依赖该测试进程
 - host 日志确认 `远程会话已阻止系统休眠/熄屏`
 - `git status`：工作区干净
