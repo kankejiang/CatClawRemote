@@ -768,15 +768,8 @@ mod tests {
             600,
         )
         .expect("投递窗口点击失败");
-        post_window_mouse(
-            hwnd as isize,
-            WindowMouseEvent::LeftUp,
-            0.5,
-            0.5,
-            800,
-            600,
-        )
-        .expect("投递窗口释放失败");
+        post_window_mouse(hwnd as isize, WindowMouseEvent::LeftUp, 0.5, 0.5, 800, 600)
+            .expect("投递窗口释放失败");
         std::thread::sleep(Duration::from_millis(300));
         let foreground = unsafe { GetForegroundWindow() };
         unsafe {
