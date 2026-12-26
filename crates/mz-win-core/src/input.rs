@@ -134,6 +134,7 @@ pub struct WindowsInput {
     virtual_top: i32,
     virtual_width: i32,
     virtual_height: i32,
+    target_window: Option<isize>,
 }
 
 impl WindowsInput {
@@ -174,6 +175,7 @@ impl WindowsInput {
             virtual_top,
             virtual_width,
             virtual_height,
+            target_window: None,
         })
     }
 
@@ -201,6 +203,7 @@ impl WindowsInput {
             rect.right - rect.left,
             rect.bottom - rect.top,
         )?;
+        self.target_window = Some(hwnd as isize);
         Ok(())
     }
 
@@ -211,6 +214,11 @@ impl WindowsInput {
 
     /// 应用一条来自主控端的输入事件（坐标归一化到目标显示器 0..=1）。
     pub fn apply_input(&self, event: &InputEvent) -> Result<()> {
+        if matches!(event, InputEvent::Key { .. }) {
+            if let Some(hwnd) = self.target_window {
+                force_window_foreground(hwnd as *mut core::ffi::c_void);
+            }
+        }
         match *event {
             InputEvent::MouseMove { x, y } => {
                 let (nx, ny) = normalize_to_virtual(
