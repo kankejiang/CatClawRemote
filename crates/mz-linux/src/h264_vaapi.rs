@@ -224,6 +224,10 @@ impl AuSplitter {
     }
 
     fn flush(&mut self) -> Option<Vec<u8>> {
+        if !self.seen_vcl {
+            self.current.clear();
+            return None;
+        }
         let au = take_joined(&mut self.current);
         self.seen_vcl = false;
         if au.is_empty() {
@@ -288,5 +292,48 @@ fn read_access_units(mut stdout: impl Read, tx: mpsc::Sender<Vec<u8>>) {
     }
     if let Some(au) = splitter.flush() {
         let _ = tx.send(au);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nal(nal_type: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 1, nal_type & 0x1f];
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn splits_access_units_after_vcl_and_sei() {
+        let mut splitter = AuSplitter::new();
+        let mut out = Vec::new();
+        for unit in [
+            nal(7, &[0x11]),
+            nal(8, &[0x22]),
+            nal(6, &[0x33]),
+            nal(5, &[0x44]),
+            nal(6, &[0x55]),
+            nal(1, &[0x66]),
+            nal(6, &[0x77]),
+        ] {
+            out.extend(splitter.push(&unit));
+        }
+        out.extend(splitter.flush());
+        assert_eq!(out.len(), 2, "应得到 IDR 与 P 两个访问单元");
+        assert!(out[0].windows(5).any(|w| w == [0, 0, 0, 1, 5]));
+        assert!(out[1].windows(5).any(|w| w == [0, 0, 0, 1, 1]));
+    }
+
+    #[test]
+    fn splits_on_next_vcl_when_no_sei_follows() {
+        let mut splitter = AuSplitter::new();
+        let mut out = Vec::new();
+        for unit in [nal(5, &[0x11]), nal(1, &[0x22]), nal(1, &[0x33])] {
+            out.extend(splitter.push(&unit));
+        }
+        out.extend(splitter.flush());
+        assert_eq!(out.len(), 3);
     }
 }
