@@ -733,6 +733,63 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要交互式桌面；手动运行以验证远程应用点击前台激活"]
+    fn window_click_forces_foreground() {
+        use std::process::Command;
+        use std::time::Duration;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetForegroundWindow, PostMessageW, WM_CLOSE,
+        };
+
+        fn wide(value: &str) -> Vec<u16> {
+            value.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        let mut target_child = Command::new("notepad.exe")
+            .spawn()
+            .expect("启动 Notepad 失败");
+        std::thread::sleep(Duration::from_secs(2));
+        let class = wide("Notepad");
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        assert!(!hwnd.is_null(), "找不到 Notepad 窗口");
+        // 再启动一个记事本并让它成为前台窗口，验证点击能把目标窗口从后台拉回前台。
+        let mut background_child = Command::new("notepad.exe")
+            .spawn()
+            .expect("启动第二个 Notepad 失败");
+        std::thread::sleep(Duration::from_secs(2));
+        let background = unsafe { GetForegroundWindow() };
+        assert_ne!(background, hwnd, "第二个窗口没有成为前台");
+        post_window_mouse(
+            hwnd as isize,
+            WindowMouseEvent::LeftDown,
+            0.5,
+            0.5,
+            800,
+            600,
+        )
+        .expect("投递窗口点击失败");
+        post_window_mouse(
+            hwnd as isize,
+            WindowMouseEvent::LeftUp,
+            0.5,
+            0.5,
+            800,
+            600,
+        )
+        .expect("投递窗口释放失败");
+        std::thread::sleep(Duration::from_millis(300));
+        let foreground = unsafe { GetForegroundWindow() };
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        let _ = target_child.kill();
+        let _ = target_child.wait();
+        let _ = background_child.kill();
+        let _ = background_child.wait();
+        assert_eq!(foreground, hwnd, "点击后 Notepad 未成为前台窗口");
+    }
+
+    #[test]
     fn maps_mouse_buttons_including_side_buttons() {
         assert_eq!(mouse_button_flags(1, true), Some((MOUSEEVENTF_LEFTDOWN, 0)));
         assert_eq!(
