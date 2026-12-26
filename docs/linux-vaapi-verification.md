@@ -84,4 +84,5 @@ level=31
   - host 日志 `Linux H.264 视频轨已就绪 ... encoder="VA-API"`
   - 客户端显示远端 KDE 桌面（Konsole/Dolphin），Rust FFI 纹理正常
   - 截图见 `docs/screenshots/linux-vaapi/session.png`
-- 已知限制：VA-API 路径暂不支持 PLI 强制 IDR（依赖 2 秒 GOP），动态码率更新不会在进程内生效；头部两帧存在固定延迟。
+- 关键帧：收到 PLI 后下一次编码前重启 ffmpeg 编码器，输出新的 SPS/PPS/IDR；已用 headless 控制器验证首帧解码成功。
+- 已知限制：动态码率更新不会在进程内生效；头部两帧存在固定延迟。
