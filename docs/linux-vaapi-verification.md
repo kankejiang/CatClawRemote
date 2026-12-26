@@ -86,6 +86,7 @@ level=31
   - 截图见 `docs/screenshots/linux-vaapi/session.png`
 - 关键帧：收到 PLI 后下一次编码前重启 ffmpeg 编码器，输出新的 SPS/PPS/IDR；已用 headless 控制器验证首帧解码成功。
 - 连续画面：KDE 内 Konsole 持续刷新文本，10 秒会话收到 **64 帧**（HUD ≈7.0 fps、≈1.7 Mbps），H.264 硬件编码持续输出。
+- 初始化健壮性：启动时执行 VA-API 预检；设备不可用时 host 回退 OpenH264。用 `MZ_VAAPI_DEVICE=/dev/dri/does-not-exist` 实测日志出现回退，控制器仍收到 34 帧 H.264。
 - CPU 对比（同一 KDE 连续文本画面，10 秒会话，1280×576，host + ffmpeg 子进程合计）：
   - XGetImage 路径：VA-API 约 **19.6%**，OpenH264 约 **19.4%**
   - MIT-SHM 路径：VA-API 约 **12.9%**（44 帧），OpenH264 约 **10.7%**（66 帧）
