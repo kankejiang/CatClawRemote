@@ -1,0 +1,78 @@
+# Linux 核显 / VA-API H.264 编码验证（10.0.0.108）
+
+日期：2026-12-26  
+环境：Debian 13 LXC（10.0.0.108，PVE 宿主 10.0.0.100），Intel AlderLake-S GT1 核显（SR-IOV）
+
+## 硬件与驱动
+
+```text
+00:02.0 VGA compatible controller: Intel Corporation AlderLake-S GT1 [8086:4680]
+00:02.1 ... 00:02.7  VGA compatible controller (SR-IOV VF)
+```
+
+- 容器可见 `/dev/dri/renderD128`（root/render 可写）
+- `vainfo` 使用 Intel iHD driver 25.2.3 / libva 2.22.0
+- H.264 编码入口存在：
+
+```text
+VAProfileH264Main                : VAEntrypointEncSliceLP
+VAProfileH264High                : VAEntrypointEncSliceLP
+VAProfileH264ConstrainedBaseline : VAEntrypointEncSliceLP
+```
+
+## ffmpeg VA-API 测试
+
+### 720p 合成画面
+
+```bash
+ffmpeg -vaapi_device /dev/dri/renderD128 \
+  -f lavfi -i testsrc2=size=1280x720:rate=30 \
+  -frames:v 300 -vf format=nv12,hwupload \
+  -c:v h264_vaapi -b:v 4M -f null -
+```
+
+结果：`300 frames`，`speed=22.3x`（编码器本身远高于实时）。
+
+### 1080p 合成画面
+
+```bash
+ffmpeg -vaapi_device /dev/dri/renderD128 \
+  -f lavfi -i testsrc2=size=1920x1080:rate=30 \
+  -frames:v 300 -vf format=nv12,hwupload \
+  -c:v h264_vaapi -b:v 6M -f null -
+```
+
+结果：`300 frames`，`speed=10.5x`。
+
+### Xvfb 桌面抓屏 + 硬件编码
+
+```bash
+ffmpeg -vaapi_device /dev/dri/renderD128 \
+  -f x11grab -video_size 1280x720 -framerate 10 -i :96 -t 5 \
+  -vf format=nv12,hwupload -c:v h264_vaapi -b:v 3M -f null -
+```
+
+结果：5 秒 50 帧，稳定 `10 fps`，`speed≈1x`（受 x11grab 10fps 采集限制）。
+
+### 输出码流校验
+
+720p / 4 Mbps / 2 秒输出到 `/tmp/mz-vaapi-test.h264`，`ffprobe`：
+
+```text
+codec_name=h264
+profile=High
+width=1280
+height=720
+pix_fmt=yuv420p
+has_b_frames=0
+level=31
+```
+
+编码速度 `21.7x`，码流约 1.18 MiB / 2 秒（4.8 Mbps）。
+
+## 结论
+
+- 该 SR-IOV 核显在 Linux 容器中可通过 `/dev/dri/renderD128` 使用 Intel iHD + VA-API 做 H.264 硬件编码。
+- 720p/1080p 合成画面编码性能充足；Xvfb 桌面抓屏路径也正常。
+- 当前 `mz-linux` 被控端仍使用 OpenH264 软件编码；后续可增加 VA-API 编码后端（例如通过 ffmpeg 子进程或 libavcodec/VA-API FFI），再用本机做真实 WebRTC 会话验证。
+- Windows P1 硬件编码仍需带 GPU 的 Windows 环境；本机验证的是 Linux 侧核显能力。
