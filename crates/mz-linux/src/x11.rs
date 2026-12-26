@@ -55,6 +55,8 @@ struct ShmCapture {
 // X11Screen 只在单一异步任务中顺序访问；共享内存指针由该任务独占。
 #[cfg(unix)]
 unsafe impl Send for ShmCapture {}
+#[cfg(unix)]
+unsafe impl Sync for ShmCapture {}
 
 /// 解析 X11 Unicode keysym（`0x01000000 + 码点`）；非 Unicode keysym 或非法码点返回 `None`。
 pub fn unicode_codepoint(keysym: u32) -> Option<u32> {
