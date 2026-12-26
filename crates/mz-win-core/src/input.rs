@@ -6,9 +6,10 @@ use anyhow::{bail, Result};
 use mz_core::stream::{InputEvent, TouchPhase};
 use std::sync::{mpsc, OnceLock};
 use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    SendInput, SetActiveWindow, SetFocus, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
     MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
@@ -21,9 +22,10 @@ use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, GetWindowRect, PostMessageW, SetForegroundWindow, ShowWindow,
-    PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_RESTORE, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE, WM_ACTIVATE,
+    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowThreadProcessId, PostMessageW, SetForegroundWindow, ShowWindow, PT_TOUCH,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE, WM_ACTIVATE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SETFOCUS,
 };
@@ -37,6 +39,38 @@ pub enum WindowMouseEvent {
     MiddleUp,
     RightDown,
     RightUp,
+}
+
+/// 绕过 Windows 前台锁：临时附加当前线程、目标窗口与当前前台线程的输入队列，
+/// 再置前/激活目标窗口。远程应用点击失败通常是因为窗口未真正成为前台窗口。
+fn force_window_foreground(hwnd: *mut core::ffi::c_void) {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let mut target_pid = 0u32;
+        let target_thread = GetWindowThreadProcessId(hwnd, &mut target_pid);
+        let mut foreground_pid = 0u32;
+        let foreground_thread = GetWindowThreadProcessId(foreground, &mut foreground_pid);
+        let current_thread = GetCurrentThreadId();
+        let attach_foreground =
+            foreground_thread != 0 && foreground_thread != current_thread && foreground != hwnd;
+        let attach_target = target_thread != 0 && target_thread != current_thread;
+        if attach_foreground {
+            AttachThreadInput(current_thread, foreground_thread, 1);
+        }
+        if attach_target {
+            AttachThreadInput(current_thread, target_thread, 1);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+        SetFocus(hwnd);
+        if attach_target {
+            AttachThreadInput(current_thread, target_thread, 0);
+        }
+        if attach_foreground {
+            AttachThreadInput(current_thread, foreground_thread, 0);
+        }
+    }
 }
 
 /// 直接把鼠标消息投递到目标窗口（绕过前台窗口与 z-order，用于远程应用窗口捕获）。
@@ -61,6 +95,7 @@ pub fn post_window_mouse(
     };
     if matches!(event, WindowMouseEvent::LeftDown) {
         unsafe {
+            force_window_foreground(hwnd as *mut core::ffi::c_void);
             PostMessageW(hwnd as *mut core::ffi::c_void, WM_ACTIVATE, 1, 0);
             PostMessageW(hwnd as *mut core::ffi::c_void, WM_SETFOCUS, 0, 0);
         }
@@ -155,7 +190,7 @@ impl WindowsInput {
         let mut rect = RECT::default();
         unsafe {
             ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
+            force_window_foreground(hwnd);
             if GetWindowRect(hwnd, &mut rect) == 0 {
                 bail!("读取目标窗口位置失败");
             }
