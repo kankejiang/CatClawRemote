@@ -223,18 +223,21 @@ impl AuSplitter {
         }
     }
 
-    fn flush(&mut self) -> Option<Vec<u8>> {
-        if !self.seen_vcl {
-            self.current.clear();
-            return None;
+    fn flush(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        if !self.buffer.is_empty() {
+            let nal = std::mem::take(&mut self.buffer);
+            self.accept_nal(nal, &mut out);
         }
-        let au = take_joined(&mut self.current);
+        if self.seen_vcl {
+            let au = take_joined(&mut self.current);
+            if !au.is_empty() {
+                out.push(au);
+            }
+        }
+        self.current.clear();
         self.seen_vcl = false;
-        if au.is_empty() {
-            None
-        } else {
-            Some(au)
-        }
+        out
     }
 }
 
@@ -290,7 +293,7 @@ fn read_access_units(mut stdout: impl Read, tx: mpsc::Sender<Vec<u8>>) {
             Err(_) => break,
         }
     }
-    if let Some(au) = splitter.flush() {
+    for au in splitter.flush() {
         let _ = tx.send(au);
     }
 }
