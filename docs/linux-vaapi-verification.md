@@ -89,5 +89,6 @@ level=31
 - CPU 对比（同一 KDE 连续文本画面，10 秒会话，1280×576，host + ffmpeg 子进程合计）：
   - XGetImage 路径：VA-API 约 **19.6%**，OpenH264 约 **19.4%**
   - MIT-SHM 路径：VA-API 约 **12.9%**（44 帧），OpenH264 约 **10.7%**（66 帧）
-  - SHM 截图使总 CPU 明显下降；VA-API 仍略高于 OpenH264，因为 RGB→NV12 与 ffmpeg 管道转换占主导
+- SHM 截图使总 CPU 明显下降；VA-API 仍略高于 OpenH264，因为 RGB→NV12 与 ffmpeg 管道转换占主导
+- 回归：`cargo test -p mz-linux --lib` → **11/11 通过**（含 SHM/X11 剪贴板/隐私屏/VAAPI 切分用例）。
 - 已知限制：动态码率更新不会在进程内生效；头部两帧存在固定延迟。
